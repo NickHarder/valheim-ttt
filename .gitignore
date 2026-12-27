@@ -1,0 +1,15 @@
+# Build artifacts
+bin/
+obj/
+dist/
+staging/
+
+# Local Valheim server / managed assemblies cache
+.valheim-server/
+Environment.props
+
+# OS & IDE files
+.DS_Store
+*.user
+.vs/
+.idea/
