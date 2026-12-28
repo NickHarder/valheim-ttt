@@ -1,0 +1,866 @@
+using System;
+using System.Collections.Generic;
+using Jotunn.Managers;
+using UnityEngine;
+using ValheimTTT.Combat;
+using ValheimTTT.Config;
+using ValheimTTT.Core;
+using ValheimTTT.Death;
+using ValheimTTT.Network;
+
+namespace ValheimTTT.UI
+{
+    public sealed class ScoreboardModal : MonoBehaviour
+    {
+        private static readonly KeyCode[] VoteHotkeys = { KeyCode.Alpha1, KeyCode.Alpha2, KeyCode.Alpha3, KeyCode.Alpha4 };
+
+        private static ScoreboardModal? _instance;
+        private static bool _eventsWired;
+
+        private static readonly List<ScoreboardPlayerView> ExplicitRows = new List<ScoreboardPlayerView>();
+        private static readonly List<string> ExplicitSafeNames = new List<string>();
+        private static readonly List<ScoreboardPlayerView> _displayRowsScratch = new List<ScoreboardPlayerView>(32);
+        private static readonly Dictionary<string, string> _sanitizedNameCache = new Dictionary<string, string>(StringComparer.Ordinal);
+        private static readonly Dictionary<string, TttRole> ConfirmedRolesByName = new Dictionary<string, TttRole>(StringComparer.Ordinal);
+        private static readonly HashSet<ulong> FellowTraitors = new HashSet<ulong>();
+        private static readonly HashSet<ulong> KnownDetectives = new HashSet<ulong>();
+
+        private static RoundSummaryData? _summary;
+        private static MapVoteStatePacket? _mapVoteState;
+        private static int _localVotedArenaIndex = -1;
+        private static TttRole _localRole = TttRole.None;
+        private static bool _localIsDead;
+        private static RoundPhase _phase = RoundPhase.Wait;
+        private static bool _postInputBlocked;
+
+        // Pre-sanitized summary and map-vote caches so OnGUI never runs Regex every frame.
+        private static string _cachedSummaryHeader = string.Empty;
+        private static string _cachedSummaryMetaLine = string.Empty;
+        private static TttGameMode _lastLiveMetaMode = (TttGameMode)255;
+        private static RoundMutator _lastLiveMetaMutators = (RoundMutator)ushort.MaxValue;
+        private static string _lastLiveMetaPreset = string.Empty;
+        private static string _cachedLiveMetaLine = string.Empty;
+        private static readonly List<(string SafeName, string RoleStr, string SurvivedStr, string KillsStr, string KarmaStr)> _cachedSummaryRows =
+            new List<(string, string, string, string, string)>();
+        private static readonly List<(string Title, string Winner, string Detail)> _cachedAccolades =
+            new List<(string, string, string)>();
+        private static readonly List<string> _cachedTimelineLines = new List<string>();
+        private static string _cachedNextArenaLine = string.Empty;
+        private static string _cachedVoteHeader = string.Empty;
+        private static string[] _cachedVoteArenas = Array.Empty<string>();
+
+        private Vector2 _postScrollPos;
+        private Vector2 _timelineScrollPos;
+
+        private GUIStyle? _panelStyle;
+        private GUIStyle? _cardStyle;
+        private GUIStyle? _headerStyle;
+        private GUIStyle? _subHeaderStyle;
+        private GUIStyle? _rowStyle;
+        private GUIStyle? _colHeaderStyle;
+        private Texture2D? _bgTex;
+        private Texture2D? _cardTex;
+
+        private static bool IsEnabled => TttSessionGate.IsActiveOrHeadlessTest;
+
+        public static bool IsPostSummaryInteractive { get; private set; }
+
+        private static bool IsTabScoreboardHeld()
+        {
+            if (!Input.GetKey(KeyCode.Tab))
+            {
+                return false;
+            }
+
+            if ((Chat.instance != null && Chat.instance.HasFocus()) ||
+                Console.IsVisible() ||
+                Menu.IsVisible() ||
+                TextInput.IsVisible())
+            {
+                return false;
+            }
+
+            return true;
+        }
+
+        public static bool IsOpen =>
+            IsEnabled &&
+            ZNet.instance != null &&
+            (IsTabScoreboardHeld() || (_phase == RoundPhase.Post && _summary != null));
+
+        public static void EnsureCreated()
+        {
+            if (_instance != null)
+            {
+                return;
+            }
+
+            var go = new GameObject("ValheimTTT_ScoreboardModal");
+            DontDestroyOnLoad(go);
+            _instance = go.AddComponent<ScoreboardModal>();
+        }
+
+        public static void WireEvents()
+        {
+            if (_eventsWired)
+            {
+                return;
+            }
+
+            _eventsWired = true;
+            UnicastRpcBus.OnRoleAssigned += OnRoleAssigned;
+            UnicastRpcBus.OnRoundStateReceived += OnRoundStateReceived;
+            UnicastRpcBus.OnRoundSummaryReceived += OnRoundSummaryReceived;
+            UnicastRpcBus.OnOpenCorpseUiReceived += OnOpenCorpseUiReceived;
+            UnicastRpcBus.OnRosterSyncReceived += OnRosterSyncReceived;
+            UnicastRpcBus.OnMapVoteOptionsReceived += OnMapVoteOptionsReceived;
+        }
+
+        public static void Reset()
+        {
+            _summary = null;
+            _mapVoteState = null;
+            _localVotedArenaIndex = -1;
+            _localRole = TttRole.None;
+            _localIsDead = false;
+            _phase = RoundPhase.Wait;
+
+            ExplicitRows.Clear();
+            ExplicitSafeNames.Clear();
+            _displayRowsScratch.Clear();
+            _sanitizedNameCache.Clear();
+            ConfirmedRolesByName.Clear();
+            FellowTraitors.Clear();
+            KnownDetectives.Clear();
+            ClearCachedSummary();
+            _lastLiveMetaMode = (TttGameMode)255;
+            _lastLiveMetaMutators = (RoundMutator)ushort.MaxValue;
+            _lastLiveMetaPreset = string.Empty;
+            _cachedLiveMetaLine = string.Empty;
+            _cachedVoteHeader = string.Empty;
+            _cachedVoteArenas = Array.Empty<string>();
+
+            ReleasePostInputBlockIfNeeded();
+        }
+
+        public static void UpdateData(IReadOnlyList<ScoreboardPlayerView> rows, RoundSummaryData? summary)
+        {
+            SetExplicitRows(rows);
+            _summary = summary;
+            CacheSummaryStrings(summary);
+        }
+
+        private static void OnRosterSyncReceived(IReadOnlyList<ScoreboardPlayerView> rows)
+        {
+            SetExplicitRows(rows);
+        }
+
+        private static void SetExplicitRows(IReadOnlyList<ScoreboardPlayerView>? rows)
+        {
+            ExplicitRows.Clear();
+            ExplicitSafeNames.Clear();
+            if (rows == null)
+            {
+                return;
+            }
+
+            for (int i = 0; i < rows.Count; i++)
+            {
+                ScoreboardPlayerView row = rows[i];
+                if (row != null)
+                {
+                    ExplicitRows.Add(row);
+                    ExplicitSafeNames.Add(GetSanitizedNameCached(row.Name));
+                }
+            }
+        }
+
+        private static string GetSanitizedNameCached(string? rawName)
+        {
+            string key = rawName ?? string.Empty;
+            if (_sanitizedNameCache.TryGetValue(key, out string? cached))
+            {
+                return cached;
+            }
+
+            string clean = TttTextSanitizer.SanitizeRichText(key, 36);
+            if (_sanitizedNameCache.Count > 128)
+            {
+                _sanitizedNameCache.Clear();
+            }
+
+            _sanitizedNameCache[key] = clean;
+            return clean;
+        }
+
+        private static void OnMapVoteOptionsReceived(MapVoteStatePacket pkt)
+        {
+            _mapVoteState = pkt;
+            if (pkt == null || pkt.CandidateArenas == null || pkt.CandidateArenas.Length == 0)
+            {
+                _cachedVoteHeader = string.Empty;
+                _cachedVoteArenas = Array.Empty<string>();
+                return;
+            }
+
+            _cachedVoteHeader = string.IsNullOrEmpty(pkt.WinningArena)
+                ? "<b>Vote Next Arena (Click or press 1-4):</b>"
+                : $"<b>Vote Next Arena (Leading: <color=#4CC3FF>{TttTextSanitizer.SanitizeRichText(pkt.WinningArena, 40)}</color>):</b>";
+
+            _cachedVoteArenas = new string[pkt.CandidateArenas.Length];
+            for (int i = 0; i < pkt.CandidateArenas.Length; i++)
+            {
+                _cachedVoteArenas[i] = TttTextSanitizer.SanitizeRichText(pkt.CandidateArenas[i], 36);
+            }
+        }
+
+        private static void OnRoleAssigned(RoleAssignmentPacket pkt)
+        {
+            if (pkt == null)
+            {
+                return;
+            }
+
+            _localRole = pkt.Role;
+            _localIsDead = false;
+            FellowTraitors.Clear();
+            KnownDetectives.Clear();
+
+            if (pkt.FellowTraitorSteamIds != null)
+            {
+                for (int i = 0; i < pkt.FellowTraitorSteamIds.Length; i++)
+                {
+                    FellowTraitors.Add(pkt.FellowTraitorSteamIds[i]);
+                }
+            }
+
+            if (pkt.DetectiveSteamIds != null)
+            {
+                for (int i = 0; i < pkt.DetectiveSteamIds.Length; i++)
+                {
+                    KnownDetectives.Add(pkt.DetectiveSteamIds[i]);
+                }
+            }
+        }
+
+        private static void OnRoundStateReceived(RoundStatePacket pkt)
+        {
+            if (pkt == null)
+            {
+                return;
+            }
+
+            _phase = pkt.Phase;
+            _localIsDead = pkt.LocalIsDead;
+            if (pkt.Phase != RoundPhase.Post)
+            {
+                ReleasePostInputBlockIfNeeded();
+            }
+
+            if (pkt.Phase == RoundPhase.Wait || pkt.Phase == RoundPhase.Prep)
+            {
+                _localRole = TttRole.None;
+                _summary = null;
+                _mapVoteState = null;
+                _localVotedArenaIndex = -1;
+                ExplicitRows.Clear();
+                ExplicitSafeNames.Clear();
+                ConfirmedRolesByName.Clear();
+                FellowTraitors.Clear();
+                KnownDetectives.Clear();
+                ClearCachedSummary();
+                _cachedVoteHeader = string.Empty;
+                _cachedVoteArenas = Array.Empty<string>();
+            }
+        }
+
+        private static void OnRoundSummaryReceived(RoundSummaryData summary)
+        {
+            _summary = summary;
+            _localVotedArenaIndex = -1;
+            CacheSummaryStrings(summary);
+        }
+
+        private static void ClearCachedSummary()
+        {
+            _cachedSummaryHeader = string.Empty;
+            _cachedSummaryMetaLine = string.Empty;
+            _cachedSummaryRows.Clear();
+            _cachedAccolades.Clear();
+            _cachedTimelineLines.Clear();
+            _cachedNextArenaLine = string.Empty;
+        }
+
+        private static void CacheSummaryStrings(RoundSummaryData? summary)
+        {
+            ClearCachedSummary();
+            if (summary == null)
+            {
+                return;
+            }
+
+            string safeReason = TttTextSanitizer.SanitizeRichText(summary.WinReason, 96);
+            string winnerHeadline = summary.Winner switch
+            {
+                WinningTeam.Traitors => "<color=#FF3333>TRAITORS WIN</color>",
+                WinningTeam.Jester => "<color=#FF66CC>JESTER SOLO VICTORY</color>",
+                WinningTeam.Draw => "<color=#FFD24C>DRAW</color>",
+                WinningTeam.Infected => "<color=#55FF66>INFECTED OVERRUN</color>",
+                WinningTeam.Murderer => "<color=#FF4444>MURDERER WINS</color>",
+                WinningTeam.Hunter => "<color=#CC66FF>HUNTER CLAIMS THE ARENA</color>",
+                WinningTeam.Duelist => "<color=#FFD700>DUEL CHAMPION</color>",
+                _ => "<color=#4CFF4C>INNOCENTS WIN</color>"
+            };
+            _cachedSummaryHeader = string.IsNullOrEmpty(safeReason)
+                ? winnerHeadline
+                : $"{winnerHeadline} — {safeReason}";
+
+            string preset = !string.IsNullOrWhiteSpace(summary.PresetLabel)
+                ? summary.PresetLabel
+                : TttEffectiveConfig.Current.PresetLabel;
+            _cachedSummaryMetaLine = TttHudOverlay.BuildModeMutatorPresetPill(summary.ActiveMode, summary.ActiveMutators, preset);
+
+            if (summary.Players != null)
+            {
+                for (int i = 0; i < summary.Players.Count; i++)
+                {
+                    RoundSummaryEntry p = summary.Players[i];
+                    if (p == null)
+                    {
+                        continue;
+                    }
+
+                    string roleStr = FormatRoleColor(p.Role);
+                    string surv = p.Survived ? "<color=#4CFF4C>Yes</color>" : "<color=#FF6666>No</color>";
+                    int delta = p.KarmaAfter - p.KarmaBefore;
+                    string deltaStr = delta >= 0 ? $"+{delta}" : delta.ToString();
+                    string safeName = GetSanitizedNameCached(p.Name);
+                    _cachedSummaryRows.Add((safeName, roleStr, surv, p.Kills.ToString(), $"{p.KarmaAfter} ({deltaStr})"));
+                }
+            }
+
+            if (summary.Accolades != null)
+            {
+                int count = Math.Min(4, summary.Accolades.Count);
+                for (int i = 0; i < count; i++)
+                {
+                    AccoladeEntry acc = summary.Accolades[i];
+                    if (acc == null)
+                    {
+                        continue;
+                    }
+
+                    string title = $"<color=#FFD24C><b>{TttTextSanitizer.SanitizeRichText(acc.Title, 40)}</b></color>";
+                    string winner = $"<b>{TttTextSanitizer.SanitizeRichText(acc.WinnerName, 32)}</b>";
+                    string rawDetail = TttTextSanitizer.SanitizeRichText(acc.Detail, 60);
+                    string detail = string.IsNullOrEmpty(rawDetail) ? string.Empty : $"<color=#CCCCCC>{rawDetail}</color>";
+                    _cachedAccolades.Add((title, winner, detail));
+                }
+            }
+
+            if (summary.KillTimeline != null)
+            {
+                for (int i = 0; i < summary.KillTimeline.Count; i++)
+                {
+                    string safeLine = TttTextSanitizer.SanitizeRichText(summary.KillTimeline[i], 180);
+                    _cachedTimelineLines.Add($"• {safeLine}");
+                }
+            }
+
+            if (!string.IsNullOrEmpty(summary.NextArenaName))
+            {
+                _cachedNextArenaLine =
+                    $"<b>Next Arena:</b> <color=#4CC3FF>{TttTextSanitizer.SanitizeRichText(summary.NextArenaName, 40)}</color>";
+            }
+        }
+
+        private static void OnOpenCorpseUiReceived(CorpseMetadata meta, bool isPublicConfirm, bool hasDna, float dnaRemainingSec)
+        {
+            if (!isPublicConfirm || meta == null || string.IsNullOrEmpty(meta.VictimName))
+            {
+                return;
+            }
+
+            ConfirmedRolesByName[meta.VictimName] = meta.VictimRole;
+        }
+
+        public static bool CanViewerSeeMissingInAction(TttRole viewerRole, bool viewerIsDead)
+        {
+            return viewerIsDead || viewerRole == TttRole.Traitor;
+        }
+
+        internal static PlayerLifeStatus MaskLifeStatus(PlayerLifeStatus rawStatus)
+        {
+            if (rawStatus == PlayerLifeStatus.MissingInAction && !CanViewerSeeMissingInAction(_localRole, _localIsDead))
+            {
+                return PlayerLifeStatus.Alive;
+            }
+
+            return rawStatus;
+        }
+
+        private void Awake()
+        {
+            if (_instance != null && _instance != this)
+            {
+                Destroy(gameObject);
+                return;
+            }
+
+            WireEvents();
+        }
+
+        private void OnDestroy()
+        {
+            ReleasePostInputBlockIfNeeded();
+            if (_bgTex != null)
+            {
+                Destroy(_bgTex);
+                _bgTex = null;
+            }
+
+            if (_cardTex != null)
+            {
+                Destroy(_cardTex);
+                _cardTex = null;
+            }
+        }
+
+        private static bool IsOtherBlockingUiOpen()
+        {
+            if (Chat.instance != null && Chat.instance.HasFocus())
+            {
+                return true;
+            }
+
+            return Console.IsVisible() ||
+                   Menu.IsVisible() ||
+                   TextInput.IsVisible() ||
+                   InventoryGui.IsVisible() ||
+                   BuyMenuModal.IsOpen ||
+                   CorpseInspectModal.IsOpen ||
+                   ShopTransactionService.TttArsenalRuntime.IsDefuseModalOpen;
+        }
+
+        private static void ReleasePostInputBlockIfNeeded()
+        {
+            IsPostSummaryInteractive = false;
+            if (!_postInputBlocked)
+            {
+                return;
+            }
+
+            _postInputBlocked = false;
+            GUIManager.BlockInput(false);
+
+            if (ZNet.instance != null && !IsOtherBlockingUiOpen())
+            {
+                Cursor.lockState = CursorLockMode.Locked;
+                Cursor.visible = false;
+            }
+        }
+
+        private void Update()
+        {
+            bool otherBlocking = IsOtherBlockingUiOpen();
+            bool shouldBeInteractive = IsEnabled &&
+                                       ZNet.instance != null &&
+                                       _phase == RoundPhase.Post &&
+                                       _summary != null &&
+                                       !otherBlocking;
+
+            IsPostSummaryInteractive = shouldBeInteractive;
+            if (shouldBeInteractive)
+            {
+                if (!_postInputBlocked)
+                {
+                    _postInputBlocked = true;
+                    GUIManager.BlockInput(true);
+                }
+
+                if (Cursor.lockState != CursorLockMode.None || !Cursor.visible)
+                {
+                    Cursor.lockState = CursorLockMode.None;
+                    Cursor.visible = true;
+                }
+            }
+            else
+            {
+                ReleasePostInputBlockIfNeeded();
+            }
+
+            if (!IsEnabled || ZNet.instance == null || _phase != RoundPhase.Post || _mapVoteState == null)
+            {
+                return;
+            }
+
+            if (otherBlocking)
+            {
+                return;
+            }
+
+            string[]? candidates = _mapVoteState.CandidateArenas;
+            if (candidates == null || candidates.Length == 0)
+            {
+                return;
+            }
+
+            int maxKeys = Math.Min(VoteHotkeys.Length, candidates.Length);
+            for (int i = 0; i < maxKeys; i++)
+            {
+                if (Input.GetKeyDown(VoteHotkeys[i]))
+                {
+                    CastVote(i);
+                    break;
+                }
+            }
+        }
+
+        private static void CastVote(int index)
+        {
+            _localVotedArenaIndex = index;
+            UnicastRpcBus.SendCastMapVote(index);
+        }
+
+        private void EnsureStyles()
+        {
+            if (_panelStyle != null)
+            {
+                return;
+            }
+
+            _bgTex = new Texture2D(1, 1);
+            _bgTex.SetPixel(0, 0, new Color(0.05f, 0.06f, 0.09f, 0.92f));
+            _bgTex.Apply();
+
+            _cardTex = new Texture2D(1, 1);
+            _cardTex.SetPixel(0, 0, new Color(0.11f, 0.13f, 0.18f, 0.92f));
+            _cardTex.Apply();
+
+            _panelStyle = new GUIStyle(GUI.skin.box)
+            {
+                normal = { background = _bgTex },
+                padding = new RectOffset(16, 16, 14, 14)
+            };
+
+            _cardStyle = new GUIStyle(GUI.skin.box)
+            {
+                normal = { background = _cardTex },
+                padding = new RectOffset(10, 10, 8, 8)
+            };
+
+            _headerStyle = new GUIStyle(GUI.skin.label)
+            {
+                fontSize = 18,
+                fontStyle = FontStyle.Bold,
+                richText = true,
+                alignment = TextAnchor.MiddleCenter,
+                normal = { textColor = Color.white }
+            };
+
+            _subHeaderStyle = new GUIStyle(GUI.skin.label)
+            {
+                fontSize = 13,
+                fontStyle = FontStyle.Bold,
+                richText = true,
+                alignment = TextAnchor.MiddleCenter,
+                normal = { textColor = new Color(0.84f, 0.90f, 1f, 1f) }
+            };
+
+            _colHeaderStyle = new GUIStyle(GUI.skin.label)
+            {
+                fontSize = 14,
+                fontStyle = FontStyle.Bold,
+                richText = true,
+                normal = { textColor = new Color(0.85f, 0.88f, 0.95f, 1f) }
+            };
+
+            _rowStyle = new GUIStyle(GUI.skin.label)
+            {
+                fontSize = 14,
+                richText = true,
+                normal = { textColor = new Color(0.92f, 0.92f, 0.92f, 1f) }
+            };
+        }
+
+        private void OnGUI()
+        {
+            if (!IsOpen)
+            {
+                return;
+            }
+
+            EnsureStyles();
+
+            float width = Mathf.Min(820f, Screen.width - 60f);
+            float height = Mathf.Min(620f, Screen.height - 60f);
+            float x = (Screen.width - width) * 0.5f;
+            float y = (Screen.height - height) * 0.5f;
+
+            GUILayout.BeginArea(new Rect(x, y, width, height), _panelStyle);
+
+            if (_phase == RoundPhase.Post && _summary != null)
+            {
+                RenderPostSummary(_summary);
+            }
+            else
+            {
+                RenderLiveScoreboard();
+            }
+
+            GUILayout.EndArea();
+        }
+
+        private void RenderLiveScoreboard()
+        {
+            GUILayout.Label($"<b>ValheimTTT Scoreboard</b>   —   <color=#FFD24C>{_phase}</color>", _headerStyle);
+
+            RoundStatePacket state = TttHudOverlay.CurrentRoundState;
+            string preset = TttEffectiveConfig.Current.PresetLabel ?? "Classic";
+            if (_lastLiveMetaMode != state.ActiveMode ||
+                _lastLiveMetaMutators != state.ActiveMutators ||
+                !string.Equals(_lastLiveMetaPreset, preset, StringComparison.Ordinal))
+            {
+                _lastLiveMetaMode = state.ActiveMode;
+                _lastLiveMetaMutators = state.ActiveMutators;
+                _lastLiveMetaPreset = preset;
+                _cachedLiveMetaLine = TttHudOverlay.BuildModeMutatorPresetPill(state.ActiveMode, state.ActiveMutators, preset);
+            }
+            GUILayout.Label(_cachedLiveMetaLine, _subHeaderStyle);
+            GUILayout.Space(6f);
+
+            GUILayout.BeginHorizontal();
+            GUILayout.Label("Player", _colHeaderStyle, GUILayout.Width(280f));
+            GUILayout.Label("Status", _colHeaderStyle, GUILayout.Width(130f));
+            GUILayout.Label("Role", _colHeaderStyle, GUILayout.Width(150f));
+            GUILayout.Label("Karma", _colHeaderStyle, GUILayout.Width(90f));
+            GUILayout.EndHorizontal();
+
+            IReadOnlyList<ScoreboardPlayerView> rows = BuildDisplayRows();
+            bool useExplicitSafeNames = ReferenceEquals(rows, ExplicitRows) && ExplicitSafeNames.Count == rows.Count;
+            for (int i = 0; i < rows.Count; i++)
+            {
+                ScoreboardPlayerView row = rows[i];
+                PlayerLifeStatus visibleStatus = MaskLifeStatus(row.Status);
+
+                string statusLabel = visibleStatus switch
+                {
+                    PlayerLifeStatus.Alive => "<color=#4CFF4C>Alive</color>",
+                    PlayerLifeStatus.MissingInAction => "<color=#FFD24C>MIA</color>",
+                    PlayerLifeStatus.ConfirmedDead => "<color=#FF4C4C>Dead</color>",
+                    _ => "Alive"
+                };
+
+                string roleLabel = FormatVisibleRole(row);
+                string safeName = useExplicitSafeNames ? ExplicitSafeNames[i] : GetSanitizedNameCached(row.Name);
+
+                GUILayout.BeginHorizontal();
+                GUILayout.Label(safeName, _rowStyle, GUILayout.Width(280f));
+                GUILayout.Label(statusLabel, _rowStyle, GUILayout.Width(130f));
+                GUILayout.Label(roleLabel, _rowStyle, GUILayout.Width(150f));
+                GUILayout.Label(row.Karma.ToString(), _rowStyle, GUILayout.Width(90f));
+                GUILayout.EndHorizontal();
+            }
+        }
+
+        private void RenderPostSummary(RoundSummaryData summary)
+        {
+            GUILayout.Label(_cachedSummaryHeader, _headerStyle);
+            if (!string.IsNullOrEmpty(_cachedSummaryMetaLine))
+            {
+                GUILayout.Label(_cachedSummaryMetaLine, _subHeaderStyle);
+            }
+            GUILayout.Space(6f);
+
+            _postScrollPos = GUILayout.BeginScrollView(_postScrollPos, GUILayout.ExpandHeight(true));
+
+            // Player roster table with fixed GUILayout.Width columns
+            GUILayout.BeginHorizontal();
+            GUILayout.Label("Player", _colHeaderStyle, GUILayout.Width(240f));
+            GUILayout.Label("Role", _colHeaderStyle, GUILayout.Width(120f));
+            GUILayout.Label("Survived", _colHeaderStyle, GUILayout.Width(90f));
+            GUILayout.Label("Kills", _colHeaderStyle, GUILayout.Width(70f));
+            GUILayout.Label("Karma", _colHeaderStyle, GUILayout.Width(150f));
+            GUILayout.EndHorizontal();
+
+            for (int i = 0; i < _cachedSummaryRows.Count; i++)
+            {
+                var p = _cachedSummaryRows[i];
+                GUILayout.BeginHorizontal();
+                GUILayout.Label(p.SafeName, _rowStyle, GUILayout.Width(240f));
+                GUILayout.Label(p.RoleStr, _rowStyle, GUILayout.Width(120f));
+                GUILayout.Label(p.SurvivedStr, _rowStyle, GUILayout.Width(90f));
+                GUILayout.Label(p.KillsStr, _rowStyle, GUILayout.Width(70f));
+                GUILayout.Label(p.KarmaStr, _rowStyle, GUILayout.Width(150f));
+                GUILayout.EndHorizontal();
+            }
+
+            // Accolade Award Cards
+            if (_cachedAccolades.Count > 0)
+            {
+                GUILayout.Space(10f);
+                GUILayout.Label("<b>Round Accolades:</b>", _colHeaderStyle);
+                GUILayout.BeginHorizontal();
+                for (int i = 0; i < _cachedAccolades.Count; i++)
+                {
+                    var acc = _cachedAccolades[i];
+                    GUILayout.BeginVertical(_cardStyle, GUILayout.ExpandWidth(true));
+                    GUILayout.Label(acc.Title, _rowStyle);
+                    GUILayout.Label(acc.Winner, _rowStyle);
+                    if (!string.IsNullOrEmpty(acc.Detail))
+                    {
+                        GUILayout.Label(acc.Detail, _rowStyle);
+                    }
+                    GUILayout.EndVertical();
+                }
+                GUILayout.EndHorizontal();
+            }
+
+            // Scrollable Full Kill Timeline
+            if (_cachedTimelineLines.Count > 0)
+            {
+                GUILayout.Space(10f);
+                GUILayout.Label("<b>Kill Timeline:</b>", _colHeaderStyle);
+                _timelineScrollPos = GUILayout.BeginScrollView(_timelineScrollPos, GUILayout.Height(125f));
+                for (int i = 0; i < _cachedTimelineLines.Count; i++)
+                {
+                    GUILayout.Label(_cachedTimelineLines[i], _rowStyle);
+                }
+                GUILayout.EndScrollView();
+            }
+
+            // Map Vote Panel
+            if (_mapVoteState != null && _cachedVoteArenas.Length > 0)
+            {
+                GUILayout.Space(10f);
+                GUILayout.Label(_cachedVoteHeader, _colHeaderStyle);
+
+                GUILayout.BeginHorizontal();
+                for (int i = 0; i < _cachedVoteArenas.Length; i++)
+                {
+                    string arena = _cachedVoteArenas[i];
+                    int votes = _mapVoteState.VoteCounts != null && i < _mapVoteState.VoteCounts.Length
+                        ? _mapVoteState.VoteCounts[i]
+                        : 0;
+                    string marker = _localVotedArenaIndex == i ? " ✓" : string.Empty;
+                    if (GUILayout.Button($"[{i + 1}] {arena} ({votes}){marker}", GUILayout.Height(30f)))
+                    {
+                        CastVote(i);
+                    }
+                }
+                GUILayout.EndHorizontal();
+            }
+            else if (!string.IsNullOrEmpty(_cachedNextArenaLine))
+            {
+                GUILayout.Space(8f);
+                GUILayout.Label(_cachedNextArenaLine, _rowStyle);
+            }
+
+            GUILayout.EndScrollView();
+        }
+
+        private IReadOnlyList<ScoreboardPlayerView> BuildDisplayRows()
+        {
+            if (ExplicitRows.Count > 0)
+            {
+                return ExplicitRows;
+            }
+
+            _displayRowsScratch.Clear();
+            ZNet? net = ZNet.instance;
+            if (net == null)
+            {
+                return _displayRowsScratch;
+            }
+
+            var players = net.m_players;
+            for (int i = 0; i < players.Count; i++)
+            {
+                ZNet.PlayerInfo info = players[i];
+                ulong steamId = 0UL;
+                if (info.m_userInfo.m_id.IsValid && !info.m_userInfo.m_id.TryParseAsUInt64(out steamId))
+                {
+                    SteamIdResolver.TryParseSteamId64(info.m_userInfo.m_id.ToString(), out steamId);
+                }
+
+                PlayerLifeStatus status = PlayerLifeStatus.Alive;
+                TttRole revealed = TttRole.None;
+                if (ConfirmedRolesByName.TryGetValue(info.m_name, out TttRole confirmedRole))
+                {
+                    status = PlayerLifeStatus.ConfirmedDead;
+                    revealed = confirmedRole;
+                }
+                else if (KnownDetectives.Contains(steamId))
+                {
+                    revealed = TttRole.Detective;
+                }
+                else if (_localRole == TttRole.Traitor && FellowTraitors.Contains(steamId))
+                {
+                    revealed = TttRole.Traitor;
+                }
+
+                _displayRowsScratch.Add(new ScoreboardPlayerView
+                {
+                    SteamId = steamId,
+                    Name = info.m_name,
+                    Status = status,
+                    RevealedRole = revealed,
+                    Karma = TttEffectiveConfig.Current.StartingKarma,
+                    IsDetective = KnownDetectives.Contains(steamId)
+                });
+            }
+
+            return _displayRowsScratch;
+        }
+
+        private static string FormatVisibleRole(ScoreboardPlayerView row)
+        {
+            if (row.IsDetective || row.RevealedRole == TttRole.Detective)
+            {
+                return "<color=#3B9EFF>Detective</color>";
+            }
+
+            if (row.RevealedRole == TttRole.Traitor &&
+                (row.Status == PlayerLifeStatus.ConfirmedDead || _localRole == TttRole.Traitor || _phase == RoundPhase.Post))
+            {
+                return "<color=#FF3333>Traitor</color>";
+            }
+
+            if (row.RevealedRole == TttRole.Infected &&
+                (row.Status == PlayerLifeStatus.ConfirmedDead || _localRole == TttRole.Infected || _phase == RoundPhase.Post))
+            {
+                return "<color=#55FF66>Infected</color>";
+            }
+
+            if (row.RevealedRole == TttRole.Hunter &&
+                (row.Status == PlayerLifeStatus.ConfirmedDead || _localRole == TttRole.Hunter || _phase == RoundPhase.Post))
+            {
+                return "<color=#CC66FF>Hunter</color>";
+            }
+
+            if ((row.Status == PlayerLifeStatus.ConfirmedDead || _phase == RoundPhase.Post) &&
+                row.RevealedRole != TttRole.None)
+            {
+                return FormatRoleColor(row.RevealedRole);
+            }
+
+            return "<color=#AAAAAA>Unknown</color>";
+        }
+
+        private static string FormatRoleColor(TttRole role)
+        {
+            return role switch
+            {
+                TttRole.Traitor => "<color=#FF3333>Traitor</color>",
+                TttRole.Detective => "<color=#3B9EFF>Detective</color>",
+                TttRole.Innocent => "<color=#4CFF4C>Innocent</color>",
+                TttRole.Jester => "<color=#FF66CC>Jester</color>",
+                TttRole.Glitch => "<color=#FFA64D>Glitch</color>",
+                TttRole.Phantom => "<color=#9B7BFF>Phantom</color>",
+                TttRole.Infected => "<color=#55FF66>Infected</color>",
+                TttRole.Hunter => "<color=#CC66FF>Hunter</color>",
+                _ => "None"
+            };
+        }
+    }
+}

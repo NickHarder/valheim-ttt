@@ -1,0 +1,34 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>net8.0</TargetFramework>
+    <RollForward>LatestMajor</RollForward>
+    <LangVersion>latest</LangVersion>
+    <Nullable>enable</Nullable>
+    <IsPackable>false</IsPackable>
+    <NoWarn>$(NoWarn);NU1702</NoWarn>
+    <ManagedDir Condition="'$(ManagedDir)' == '' and '$(MANAGED_DIR)' != ''">$(MANAGED_DIR)</ManagedDir>
+    <ManagedDir Condition="'$(ManagedDir)' == '' and Exists('$(MSBuildProjectDirectory)/../../.valheim-server/valheim_server_Data/Managed/UnityEngine.CoreModule.dll')">$(MSBuildProjectDirectory)/../../.valheim-server/valheim_server_Data/Managed</ManagedDir>
+    <ManagedDir Condition="'$(ManagedDir)' == '' and Exists('$(MSBuildProjectDirectory)/../../../.valheim-server/valheim_server_Data/Managed/UnityEngine.CoreModule.dll')">$(MSBuildProjectDirectory)/../../../.valheim-server/valheim_server_Data/Managed</ManagedDir>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <PackageReference Include="BepInEx.BaseLib" Version="5.4.20" />
+    <PackageReference Include="HarmonyX" Version="2.10.2" />
+    <PackageReference Include="Microsoft.NET.Test.Sdk" Version="17.11.1" />
+    <PackageReference Include="Mono.Cecil" Version="0.11.6" />
+    <PackageReference Include="xunit" Version="2.9.2" />
+    <PackageReference Include="xunit.runner.visualstudio" Version="2.8.2">
+      <IncludeAssets>runtime; build; native; contentfiles; analyzers; buildtransitive</IncludeAssets>
+      <PrivateAssets>all</PrivateAssets>
+    </PackageReference>
+  </ItemGroup>
+
+  <ItemGroup Condition="Exists('$(ManagedDir)/UnityEngine.CoreModule.dll')">
+    <Reference Include="UnityEngine" HintPath="$(ManagedDir)/UnityEngine.dll" Private="false" Condition="Exists('$(ManagedDir)/UnityEngine.dll')" />
+    <Reference Include="UnityEngine.CoreModule" HintPath="$(ManagedDir)/UnityEngine.CoreModule.dll" Private="false" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\..\src\ValheimTTT\ValheimTTT.csproj" />
+  </ItemGroup>
+</Project>

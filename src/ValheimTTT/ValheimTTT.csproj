@@ -1,0 +1,114 @@
+<Project>
+  <Import Project="Sdk.props" Sdk="Microsoft.NET.Sdk" />
+  <Import Project="$(MSBuildProjectDirectory)\..\..\Environment.props" Condition="Exists('$(MSBuildProjectDirectory)\..\..\Environment.props')" />
+
+  <PropertyGroup>
+    <TargetFramework>net48</TargetFramework>
+    <AssemblyName>ValheimTTT</AssemblyName>
+    <RootNamespace>ValheimTTT</RootNamespace>
+    <Version>3.0.0</Version>
+    <LangVersion>latest</LangVersion>
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
+    <Nullable>enable</Nullable>
+    <Deterministic>true</Deterministic>
+    <GenerateAssemblyInfo>true</GenerateAssemblyInfo>
+    <CopyLocalLockFileAssemblies>true</CopyLocalLockFileAssemblies>
+
+    <!-- Resolve Valheim 1.0 Managed DLLs (supports env var, Environment.props, or local DepotDownloader cache) -->
+    <ManagedDir Condition="'$(ManagedDir)' == '' and '$(MANAGED_DIR)' != ''">$(MANAGED_DIR)</ManagedDir>
+    <ManagedDir Condition="'$(ManagedDir)' == '' and Exists('$(MSBuildProjectDirectory)/../../.valheim-server/valheim_server_Data/Managed/assembly_valheim.dll')">$(MSBuildProjectDirectory)/../../.valheim-server/valheim_server_Data/Managed</ManagedDir>
+    <ManagedDir Condition="'$(ManagedDir)' == '' and Exists('$(MSBuildProjectDirectory)/../../../.valheim-server/valheim_server_Data/Managed/assembly_valheim.dll')">$(MSBuildProjectDirectory)/../../../.valheim-server/valheim_server_Data/Managed</ManagedDir>
+    <ManagedDir Condition="'$(ManagedDir)' == ''">$(MSBuildProjectDirectory)/../../.valheim-server/valheim_server_Data/Managed</ManagedDir>
+
+    <!-- Suppress ILRepack default target so we run an explicit MergeConcentus target -->
+    <DoILRepack>false</DoILRepack>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <AssemblyAttribute Include="System.Runtime.CompilerServices.InternalsVisibleTo">
+      <_Parameter1>ValheimTTT.Tests</_Parameter1>
+    </AssemblyAttribute>
+  </ItemGroup>
+
+  <ItemGroup>
+    <PackageReference Include="BepInEx.Core" Version="5.4.21" PrivateAssets="all" />
+    <PackageReference Include="HarmonyX" Version="2.10.2" PrivateAssets="all" />
+    <PackageReference Include="JotunnLib" Version="2.30.3" ExcludeAssets="build;buildTransitive" PrivateAssets="all" />
+    <PackageReference Include="BepInEx.AssemblyPublicizer.MSBuild" Version="0.4.3" PrivateAssets="all" />
+    <PackageReference Include="BepInEx.Analyzers" Version="1.0.8" PrivateAssets="all" />
+    <PackageReference Include="Microsoft.NETFramework.ReferenceAssemblies" Version="1.0.3" PrivateAssets="all" />
+    <PackageReference Include="Concentus" Version="1.1.7" />
+    <PackageReference Include="ILRepack.Lib.MSBuild.Task" Version="2.0.34.2" PrivateAssets="all" />
+  </ItemGroup>
+
+  <Target Name="ValidateManagedDir" BeforeTargets="ResolveAssemblyReferences">
+    <Error Condition="!Exists('$(ManagedDir)/assembly_valheim.dll')" Text="Valheim 1.0 Managed DLLs not found at '$(ManagedDir)'. Set MANAGED_DIR or -p:ManagedDir=/path/to/Managed containing assembly_valheim.dll." />
+  </Target>
+
+  <ItemGroup Condition="Exists('$(ManagedDir)/assembly_valheim.dll')">
+    <Reference Include="assembly_valheim" HintPath="$(ManagedDir)/assembly_valheim.dll" Publicize="true" Private="false" />
+    <Reference Include="assembly_utils" HintPath="$(ManagedDir)/assembly_utils.dll" Publicize="true" Private="false" />
+    <Reference Include="assembly_guiutils" HintPath="$(ManagedDir)/assembly_guiutils.dll" Publicize="true" Private="false" />
+    <Reference Include="gui_framework" HintPath="$(ManagedDir)/gui_framework.dll" Publicize="true" Private="false" Condition="Exists('$(ManagedDir)/gui_framework.dll')" />
+    <Reference Include="assembly_lux" HintPath="$(ManagedDir)/assembly_lux.dll" Private="false" />
+    <Reference Include="Splatform" HintPath="$(ManagedDir)/Splatform.dll" Publicize="true" Private="false" Condition="Exists('$(ManagedDir)/Splatform.dll')" />
+    <Reference Include="UnityEngine" HintPath="$(ManagedDir)/UnityEngine.dll" Private="false" />
+    <Reference Include="UnityEngine.CoreModule" HintPath="$(ManagedDir)/UnityEngine.CoreModule.dll" Private="false" />
+    <Reference Include="UnityEngine.AudioModule" HintPath="$(ManagedDir)/UnityEngine.AudioModule.dll" Private="false" />
+    <Reference Include="UnityEngine.PhysicsModule" HintPath="$(ManagedDir)/UnityEngine.PhysicsModule.dll" Private="false" />
+    <Reference Include="UnityEngine.UI" HintPath="$(ManagedDir)/UnityEngine.UI.dll" Private="false" />
+    <Reference Include="UnityEngine.UIModule" HintPath="$(ManagedDir)/UnityEngine.UIModule.dll" Private="false" />
+    <Reference Include="UnityEngine.InputLegacyModule" HintPath="$(ManagedDir)/UnityEngine.InputLegacyModule.dll" Private="false" />
+    <Reference Include="UnityEngine.AnimationModule" HintPath="$(ManagedDir)/UnityEngine.AnimationModule.dll" Private="false" />
+    <Reference Include="UnityEngine.IMGUIModule" HintPath="$(ManagedDir)/UnityEngine.IMGUIModule.dll" Private="false" />
+    <Reference Include="UnityEngine.TextRenderingModule" HintPath="$(ManagedDir)/UnityEngine.TextRenderingModule.dll" Private="false" />
+    <Reference Include="UnityEngine.ParticleSystemModule" HintPath="$(ManagedDir)/UnityEngine.ParticleSystemModule.dll" Private="false" Condition="Exists('$(ManagedDir)/UnityEngine.ParticleSystemModule.dll')" />
+    <Reference Include="UnityEngine.ImageConversionModule" HintPath="$(ManagedDir)/UnityEngine.ImageConversionModule.dll" Private="false" Condition="Exists('$(ManagedDir)/UnityEngine.ImageConversionModule.dll')" />
+    <Reference Include="Unity.TextMeshPro" HintPath="$(ManagedDir)/Unity.TextMeshPro.dll" Private="false" />
+    <Reference Include="com.rlabrecque.steamworks.net" HintPath="$(ManagedDir)/com.rlabrecque.steamworks.net.dll" Private="false" Condition="Exists('$(ManagedDir)/com.rlabrecque.steamworks.net.dll')" />
+    <Reference Include="netstandard" HintPath="$(ManagedDir)/netstandard.dll" Private="false" Condition="Exists('$(ManagedDir)/netstandard.dll')" />
+  </ItemGroup>
+
+  <!-- Unity 6000 Managed DLLs reference netstandard 2.1.0.0 (which forwards Span<T>/ReadOnlySpan<T> to mscorlib);
+       replace net48's netstandard.dll and mscorlib.dll with Valheim's Managed equivalents so AudioClip.SetData/GetData overloads resolve cleanly. -->
+  <Target Name="UseValheimNetStandard" AfterTargets="ImplicitlyExpandDesignTimeFacades" Condition="Exists('$(ManagedDir)/netstandard.dll')">
+    <ItemGroup>
+      <ReferencePath Remove="@(ReferencePath)" Condition="'%(Filename)' == 'netstandard' and '%(FullPath)' != '$([System.IO.Path]::GetFullPath(`$(ManagedDir)/netstandard.dll`))'" />
+      <ReferencePath Include="$(ManagedDir)/netstandard.dll" Private="false" />
+      <ReferencePath Remove="@(ReferencePath)" Condition="'%(Filename)' == 'mscorlib' and Exists('$(ManagedDir)/mscorlib.dll')" />
+      <ReferencePath Include="$(ManagedDir)/mscorlib.dll" Private="false" Condition="Exists('$(ManagedDir)/mscorlib.dll')" />
+    </ItemGroup>
+  </Target>
+
+  <ItemGroup>
+    <EmbeddedResource Include="Arena/DefaultArenas/FjordKeep.blueprint" />
+    <EmbeddedResource Include="Arena/DefaultArenas/FjordKeep.entities.json" />
+    <EmbeddedResource Include="Arena/DefaultArenas/MeadhallVillage.blueprint" />
+    <EmbeddedResource Include="Arena/DefaultArenas/MeadhallVillage.entities.json" />
+    <EmbeddedResource Include="Arena/DefaultArenas/DvergrExcavation.blueprint" />
+    <EmbeddedResource Include="Arena/DefaultArenas/DvergrExcavation.entities.json" />
+    <EmbeddedResource Include="Arena/DefaultArenas/DrakkarSkyFleet.blueprint" />
+    <EmbeddedResource Include="Arena/DefaultArenas/DrakkarSkyFleet.entities.json" />
+  </ItemGroup>
+
+  <Import Project="Sdk.targets" Sdk="Microsoft.NET.Sdk" />
+
+  <!-- Override ILRepack.Lib.MSBuild.Task's default ILRepack target so ONLY ValheimTTT.dll + Concentus.dll are merged -->
+  <Target Name="ILRepack" AfterTargets="Build" Condition="Exists('$(OutputPath)Concentus.dll')">
+    <ItemGroup>
+      <InputAssemblies Include="$(OutputPath)$(AssemblyName).dll" />
+      <InputAssemblies Include="$(OutputPath)Concentus.dll" />
+      <LibraryPath Include="$(ManagedDir)" Condition="Exists('$(ManagedDir)')" />
+      <LibraryPath Include="$(OutputPath)" />
+      <LibraryPath Include="@(ReferencePath->'%(RootDir)%(Directory)'->Distinct())" />
+    </ItemGroup>
+    <ILRepack
+      Parallel="true"
+      Internalize="true"
+      InputAssemblies="@(InputAssemblies)"
+      LibraryPath="@(LibraryPath)"
+      TargetKind="Dll"
+      OutputFile="$(OutputPath)$(AssemblyName).dll"
+      DebugInfo="true" />
+  </Target>
+</Project>

@@ -1,0 +1,177 @@
+using System;
+using System.Collections.Generic;
+using ValheimTTT.Core;
+
+namespace ValheimTTT.Config
+{
+    /// <summary>
+    /// Authoritative client & runtime view of the active TTT configuration.
+    /// Clients receive server-authoritative snapshots via TTT_ConfigSync;
+    /// listen-hosts and headless tests fall back to local TttConfig.
+    /// </summary>
+    public static class TttEffectiveConfig
+    {
+        private static readonly object SyncLock = new object();
+        private static TttConfigSnapshotPacket _current = CreateDefaultSnapshot();
+        private static Dictionary<string, ShopItemOverrideEntry> _shopOverridesById =
+            new Dictionary<string, ShopItemOverrideEntry>(StringComparer.OrdinalIgnoreCase);
+
+        public static TttConfigSnapshotPacket Current
+        {
+            get
+            {
+                lock (SyncLock)
+                {
+                    return _current;
+                }
+            }
+        }
+
+        public static bool HasServerSnapshot { get; private set; }
+
+        public static event Action<TttConfigSnapshotPacket>? OnEffectiveConfigChanged;
+
+        public static void ApplyServerSnapshot(TttConfigSnapshotPacket snapshot)
+        {
+            if (snapshot == null)
+            {
+                return;
+            }
+
+            TttConfigSnapshotPacket normalized = CloneSnapshot(snapshot);
+            Dictionary<string, ShopItemOverrideEntry> lookup = BuildOverrideLookup(normalized.ShopOverrides);
+
+            lock (SyncLock)
+            {
+                _current = normalized;
+                _shopOverridesById = lookup;
+                HasServerSnapshot = true;
+            }
+
+            OnEffectiveConfigChanged?.Invoke(normalized);
+        }
+
+        public static void RefreshFromLocalConfig()
+        {
+            TttConfigSnapshotPacket next;
+            lock (SyncLock)
+            {
+                uint nextRev = _current.Revision + 1;
+                next = TttConfig.Instance != null
+                    ? TttConfig.Instance.BuildSnapshot(nextRev)
+                    : CreateDefaultSnapshot();
+                _current = next;
+                _shopOverridesById = BuildOverrideLookup(next.ShopOverrides);
+                HasServerSnapshot = false;
+            }
+
+            OnEffectiveConfigChanged?.Invoke(next);
+        }
+
+        public static void Reset()
+        {
+            TttConfigSnapshotPacket def = CreateDefaultSnapshot();
+            lock (SyncLock)
+            {
+                _current = def;
+                _shopOverridesById = new Dictionary<string, ShopItemOverrideEntry>(StringComparer.OrdinalIgnoreCase);
+                HasServerSnapshot = false;
+            }
+        }
+
+        public static bool TryGetShopOverride(string? itemId, out ShopItemOverrideEntry entry)
+        {
+            if (string.IsNullOrWhiteSpace(itemId))
+            {
+                entry = null!;
+                return false;
+            }
+
+            lock (SyncLock)
+            {
+                return _shopOverridesById.TryGetValue(itemId!.Trim(), out entry!);
+            }
+        }
+
+        private static TttConfigSnapshotPacket CreateDefaultSnapshot()
+        {
+            return new TttConfigSnapshotPacket();
+        }
+
+        private static TttConfigSnapshotPacket CloneSnapshot(TttConfigSnapshotPacket src)
+        {
+            var overrides = new List<ShopItemOverrideEntry>();
+            if (src.ShopOverrides != null)
+            {
+                for (int i = 0; i < src.ShopOverrides.Count; i++)
+                {
+                    ShopItemOverrideEntry e = src.ShopOverrides[i];
+                    if (e == null || string.IsNullOrWhiteSpace(e.ItemId))
+                    {
+                        continue;
+                    }
+
+                    overrides.Add(new ShopItemOverrideEntry
+                    {
+                        ItemId = e.ItemId.Trim(),
+                        Enabled = e.Enabled,
+                        CreditCost = e.CreditCost,
+                        MaxPerRound = e.MaxPerRound
+                    });
+                }
+            }
+
+            return new TttConfigSnapshotPacket
+            {
+                Revision = src.Revision,
+                ServerEnabled = src.ServerEnabled,
+                PresetLabel = string.IsNullOrWhiteSpace(src.PresetLabel) ? "Classic" : src.PresetLabel,
+                MinPlayers = src.MinPlayers,
+                PrepSeconds = src.PrepSeconds,
+                RoundSeconds = src.RoundSeconds,
+                PostSeconds = src.PostSeconds,
+                HasteEnabled = src.HasteEnabled,
+                PostRoundPvpEnabled = src.PostRoundPvpEnabled,
+                ProximityMaxMeters = src.ProximityMaxMeters,
+                TraitorRadioEnabled = src.TraitorRadioEnabled,
+                PrepAllTalkEnabled = src.PrepAllTalkEnabled,
+                RadarIntervalSeconds = src.RadarIntervalSeconds,
+                C4FuseMinSeconds = src.C4FuseMinSeconds,
+                C4FuseMaxSeconds = src.C4FuseMaxSeconds,
+                HealingStationPoolHp = src.HealingStationPoolHp,
+                HealingStationTickHp = src.HealingStationTickHp,
+                NameplateMaxDistance = src.NameplateMaxDistance,
+                NameplateMinAimDot = src.NameplateMinAimDot,
+                DetectiveHaloEnabled = src.DetectiveHaloEnabled,
+                CorpseConfirmMode = src.CorpseConfirmMode,
+                ExtraRolesEnabled = src.ExtraRolesEnabled,
+                StartingKarma = src.StartingKarma,
+                WeaponDamageMultiplier = src.WeaponDamageMultiplier,
+                HeadshotMultiplier = src.HeadshotMultiplier,
+                BodyArmorValue = src.BodyArmorValue,
+                DefaultGameMode = src.DefaultGameMode,
+                ShopOverrides = overrides
+            };
+        }
+
+        private static Dictionary<string, ShopItemOverrideEntry> BuildOverrideLookup(List<ShopItemOverrideEntry>? list)
+        {
+            var map = new Dictionary<string, ShopItemOverrideEntry>(StringComparer.OrdinalIgnoreCase);
+            if (list == null)
+            {
+                return map;
+            }
+
+            for (int i = 0; i < list.Count; i++)
+            {
+                ShopItemOverrideEntry entry = list[i];
+                if (entry != null && !string.IsNullOrWhiteSpace(entry.ItemId))
+                {
+                    map[entry.ItemId.Trim()] = entry;
+                }
+            }
+
+            return map;
+        }
+    }
+}

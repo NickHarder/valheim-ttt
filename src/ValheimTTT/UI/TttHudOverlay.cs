@@ -1,0 +1,1652 @@
+using System;
+using System.Collections.Generic;
+using Jotunn.Managers;
+using UnityEngine;
+using ValheimTTT.Combat;
+using ValheimTTT.Config;
+using ValheimTTT.Core;
+using ValheimTTT.Death;
+using ValheimTTT.Network;
+using ValheimTTT.Spectator;
+
+namespace ValheimTTT.UI
+{
+    public sealed class TttHudOverlay : MonoBehaviour
+    {
+        private static readonly float[] HitmarkerAngles = { 45f, 135f, 225f, 315f };
+        private static readonly List<(Vector3 Position, float RemainingFuse)> _c4Scratch =
+            new List<(Vector3 Position, float RemainingFuse)>(8);
+        private static readonly Dictionary<ZDOID, string> _sanitizedWorldNames =
+            new Dictionary<ZDOID, string>();
+
+        private static TttHudOverlay? _instance;
+        private static bool _eventsWired;
+
+        private static RoundStatePacket _roundState = new RoundStatePacket { Phase = RoundPhase.Wait };
+        private static TttRole _role = TttRole.None;
+        private static int _credits;
+        private static bool _hasGlitchWarning;
+        private static string _voiceStatus = "IDLE";
+        private static string _dnaStatus = string.Empty;
+        private static float _dnaStatusUntilTime;
+        private static string _arenaPresetLabel = string.Empty;
+
+        // Murder Mode Shard Progress & Friendly-Fire Blind Penalty
+        private static int _shardsCollected;
+        private static int _shardsRequired = 5;
+        private static float _blindUntilTime;
+
+        // Config / Keybind Change Invalidation Counters
+        private static bool _keybindEventsWired;
+        private static int _keybindRevision;
+
+        // 4s Center-Screen Role Reveal Banner
+        private static TttRole _bannerRole = TttRole.None;
+        private static string _bannerSubtitle = string.Empty;
+        private static float _bannerUntilTime;
+
+        // 2D Crosshair Hitmarker
+        private static float _hitmarkerUntilTime;
+        private static bool _hitmarkerHeadshot;
+
+        // Event / Credit-Earned Toast
+        private static string _toastMessage = string.Empty;
+        private static float _toastUntilTime;
+
+        // 3D World-to-Screen Overlays (Traitors, DNA, Radar)
+        private static readonly HashSet<ulong> FellowTraitorIds = new HashSet<ulong>();
+        private static bool _hasDnaPingPos;
+        private static Vector3 _dnaPingWorldPos;
+        private static float _dnaPingRemainingSec;
+        private static readonly List<RadarBlipInfo> RadarBlips = new List<RadarBlipInfo>();
+        private static float _radarPingTimestamp = -1000f;
+
+        // Cached Role Reveal 2D Audio
+        private static AudioSource? _roleAudio2D;
+        private static AudioClip? _innocentStingClip;
+        private static AudioClip? _detectiveStingClip;
+        private static AudioClip? _traitorStingClip;
+        private static AudioClip? _jesterStingClip;
+        private static AudioClip? _glitchStingClip;
+        private static AudioClip? _phantomStingClip;
+        private static AudioClip? _infectedStingClip;
+        private static AudioClip? _hunterStingClip;
+
+        // Cached Bottom-Left & Context Strings (avoid per-frame allocations)
+        private static TttGameMode _lastPillMode = (TttGameMode)255;
+        private static RoundMutator _lastPillMutators = (RoundMutator)ushort.MaxValue;
+        private static string _lastPillPreset = string.Empty;
+        private static string _cachedModePillLine = string.Empty;
+
+        private static bool _lastHeaderDead;
+        private static TttRole _lastHeaderRole = TttRole.None;
+        private static TttGameMode _lastHeaderMode = (TttGameMode)255;
+        private static RoundPhase _lastHeaderPhase = (RoundPhase)255;
+        private static int _lastHeaderSec = -1;
+        private static bool _lastHeaderHaste;
+        private static int _lastHeaderWaitPlayers = -1;
+        private static int _lastHeaderMinPlayers = -1;
+        private static string _cachedHeaderLine = string.Empty;
+
+        private static int _lastHpInt = -1;
+        private static int _lastStamInt = -1;
+        private static string _cachedVitalsLine = string.Empty;
+
+        private static TttRole _lastStatusRole = (TttRole)255;
+        private static TttGameMode _lastStatusMode = (TttGameMode)255;
+        private static int _lastStatusCredits = -1;
+        private static bool _lastStatusArmor;
+        private static bool _lastStatusOwnsDisg;
+        private static bool _lastStatusDisgActive;
+        private static bool _lastStatusRadar;
+        private static bool _lastStatusDefuser;
+        private static bool _lastStatusBagged;
+        private static bool _lastStatusGlitchWarning;
+        private static int _lastStatusKeybindRev = -1;
+        private static string _lastStatusVoice = string.Empty;
+        private static string _cachedStatusLine = string.Empty;
+        private static string _cachedBadgesLine = string.Empty;
+
+        private static TttRole _lastKeybindRole = (TttRole)255;
+        private static TttGameMode _lastKeybindMode = (TttGameMode)255;
+        private static bool _lastKeybindRadioEnabled = true;
+        private static int _lastKeybindRev = -1;
+        private static string _cachedKeybindLine = string.Empty;
+
+        private static int _lastShardsCollected = -1;
+        private static int _lastShardsRequired = -1;
+        private static string _cachedShardsLine = string.Empty;
+
+        private static bool _lastSpecOrbiting;
+        private static string _lastSpecTargetName = string.Empty;
+        private static HealthBracket _lastSpecBracket = (HealthBracket)255;
+        private static TttRole _lastSpecRole = (TttRole)255;
+        private static string _cachedSpecLine = string.Empty;
+
+        private GUIStyle? _panelStyle;
+        private GUIStyle? _titleStyle;
+        private GUIStyle? _bodyStyle;
+        private GUIStyle? _smallStyle;
+        private GUIStyle? _pillStyle;
+        private GUIStyle? _bannerTitleStyle;
+        private GUIStyle? _bannerSubStyle;
+        private GUIStyle? _toastStyle;
+        private GUIStyle? _markerStyle;
+        private GUIStyle? _contextBarStyle;
+        private Texture2D? _bgTex;
+        private Texture2D? _whiteTex;
+
+        private static bool IsEnabled => TttSessionGate.IsActiveOrHeadlessTest;
+
+        public static TttRole LocalRole => _role;
+        public static RoundStatePacket CurrentRoundState => _roundState;
+        public static int LocalCredits => _credits;
+
+        public static void Reset()
+        {
+            _roundState = new RoundStatePacket { Phase = RoundPhase.Wait };
+            _role = TttRole.None;
+            _credits = 0;
+            _hasGlitchWarning = false;
+            _voiceStatus = "IDLE";
+            _dnaStatus = string.Empty;
+            _dnaStatusUntilTime = 0f;
+            _arenaPresetLabel = string.Empty;
+            _shardsCollected = 0;
+            _shardsRequired = 5;
+            _blindUntilTime = 0f;
+            _bannerRole = TttRole.None;
+            _bannerSubtitle = string.Empty;
+            _bannerUntilTime = 0f;
+            _hitmarkerUntilTime = 0f;
+            _hitmarkerHeadshot = false;
+            _toastMessage = string.Empty;
+            _toastUntilTime = 0f;
+            _hasDnaPingPos = false;
+            _dnaPingWorldPos = Vector3.zero;
+            _dnaPingRemainingSec = 0f;
+            _radarPingTimestamp = -1000f;
+            FellowTraitorIds.Clear();
+            RadarBlips.Clear();
+            _c4Scratch.Clear();
+            _sanitizedWorldNames.Clear();
+
+            _lastPillMode = (TttGameMode)255;
+            _lastPillMutators = (RoundMutator)ushort.MaxValue;
+            _lastPillPreset = string.Empty;
+            _lastHeaderPhase = (RoundPhase)255;
+            _lastHeaderMode = (TttGameMode)255;
+            _lastHeaderWaitPlayers = -1;
+            _lastHeaderMinPlayers = -1;
+            _lastHpInt = -1;
+            _lastStamInt = -1;
+            _lastStatusRole = (TttRole)255;
+            _lastStatusMode = (TttGameMode)255;
+            _lastStatusKeybindRev = -1;
+            _lastKeybindRole = (TttRole)255;
+            _lastKeybindMode = (TttGameMode)255;
+            _lastKeybindRev = -1;
+            _lastShardsCollected = -1;
+            _lastShardsRequired = -1;
+            _lastSpecBracket = (HealthBracket)255;
+            _cachedModePillLine = string.Empty;
+            _cachedHeaderLine = string.Empty;
+            _cachedVitalsLine = string.Empty;
+            _cachedStatusLine = string.Empty;
+            _cachedBadgesLine = string.Empty;
+            _cachedKeybindLine = string.Empty;
+            _cachedShardsLine = string.Empty;
+            _cachedSpecLine = string.Empty;
+
+            FirstPersonEnforcerPatches.IsSpectating = false;
+        }
+
+        public static void EnsureCreated()
+        {
+            if (_instance != null)
+            {
+                return;
+            }
+
+            var go = new GameObject("ValheimTTT_HudOverlay");
+            DontDestroyOnLoad(go);
+            _instance = go.AddComponent<TttHudOverlay>();
+        }
+
+        public static void WireEvents()
+        {
+            EnsureKeybindSubscriptions();
+
+            if (_eventsWired)
+            {
+                return;
+            }
+
+            _eventsWired = true;
+            UnicastRpcBus.OnRoleAssigned += OnRoleAssigned;
+            UnicastRpcBus.OnRoundStateReceived += OnRoundStateReceived;
+            UnicastRpcBus.OnCreditsUpdated += OnCreditsUpdated;
+            UnicastRpcBus.OnDnaPingReceived += OnDnaPingReceived;
+            UnicastRpcBus.OnRadarPingReceived += OnRadarPingReceived;
+            UnicastRpcBus.OnShardProgressReceived += UpdateShardProgress;
+            UnicastRpcBus.OnArenaSyncReceived += OnArenaSyncReceived;
+            TttEffectiveConfig.OnEffectiveConfigChanged += OnEffectiveConfigChanged;
+            ReticleHealthBracketPatches.WireEvents();
+            ShopTransactionService.WireEvents();
+        }
+
+        private static void EnsureKeybindSubscriptions()
+        {
+            if (_keybindEventsWired || TttConfig.Instance == null)
+            {
+                return;
+            }
+
+            _keybindEventsWired = true;
+            TttConfig cfg = TttConfig.Instance;
+            cfg.ProximityPushToTalkKey.SettingChanged += OnKeybindSettingChanged;
+            cfg.TraitorRadioPushToTalkKey.SettingChanged += OnKeybindSettingChanged;
+            cfg.BuyMenuKey.SettingChanged += OnKeybindSettingChanged;
+            cfg.InventoryKey.SettingChanged += OnKeybindSettingChanged;
+            cfg.DisguiserKey.SettingChanged += OnKeybindSettingChanged;
+            cfg.CorpseBagKey.SettingChanged += OnKeybindSettingChanged;
+            cfg.CorpseDragKey.SettingChanged += OnKeybindSettingChanged;
+        }
+
+        private static void OnKeybindSettingChanged(object sender, EventArgs args)
+        {
+            _keybindRevision++;
+        }
+
+        private static void OnEffectiveConfigChanged(TttConfigSnapshotPacket snapshot)
+        {
+            _lastHeaderMinPlayers = -1;
+            _lastPillPreset = string.Empty;
+            _lastKeybindRev = -1;
+        }
+
+        private static void OnArenaSyncReceived(ArenaSyncPacket pkt)
+        {
+            if (pkt != null && !string.IsNullOrWhiteSpace(pkt.PresetLabel))
+            {
+                _arenaPresetLabel = pkt.PresetLabel;
+                _lastPillPreset = string.Empty;
+            }
+        }
+
+        public static void UpdateState(RoundStatePacket roundState, TttRole role, int credits, string voiceStatus)
+        {
+            _roundState = roundState ?? new RoundStatePacket();
+            _role = role;
+            _credits = credits;
+            _voiceStatus = string.IsNullOrWhiteSpace(voiceStatus) ? "IDLE" : voiceStatus;
+            FirstPersonEnforcerPatches.IsSpectating = _roundState.LocalIsDead;
+        }
+
+        public static void UpdateVoiceStatus(string voiceStatus)
+        {
+            _voiceStatus = string.IsNullOrWhiteSpace(voiceStatus) ? "IDLE" : voiceStatus;
+        }
+
+        public static void UpdateShardProgress(ShardProgressPacket pkt)
+        {
+            if (pkt == null)
+            {
+                return;
+            }
+
+            _shardsCollected = Mathf.Max(0, pkt.Collected);
+            _shardsRequired = pkt.Required > 0 ? pkt.Required : 5;
+            _blindUntilTime = pkt.BlindRemainingSeconds > 0f
+                ? Time.unscaledTime + pkt.BlindRemainingSeconds
+                : 0f;
+        }
+
+        public static void NotifyHitmarker(bool isHeadshot)
+        {
+            _hitmarkerHeadshot = isHeadshot;
+            _hitmarkerUntilTime = Time.unscaledTime + 0.18f;
+        }
+
+        public static void NotifyToast(string msg, float duration = 4f)
+        {
+            if (string.IsNullOrWhiteSpace(msg))
+            {
+                return;
+            }
+
+            _toastMessage = TttTextSanitizer.SanitizeRichText(msg, 140);
+            _toastUntilTime = Time.unscaledTime + Mathf.Max(0.5f, duration);
+        }
+
+        private static void OnRoleAssigned(RoleAssignmentPacket pkt)
+        {
+            if (pkt == null)
+            {
+                return;
+            }
+
+            _role = pkt.Role;
+            _credits = pkt.Credits;
+            _hasGlitchWarning = pkt.Role == TttRole.Traitor && pkt.HasGlitchWarning;
+            _dnaStatus = string.Empty;
+            _hasDnaPingPos = false;
+            RadarBlips.Clear();
+            FellowTraitorIds.Clear();
+
+            if (pkt.FellowTraitorSteamIds != null)
+            {
+                for (int i = 0; i < pkt.FellowTraitorSteamIds.Length; i++)
+                {
+                    FellowTraitorIds.Add(pkt.FellowTraitorSteamIds[i]);
+                }
+            }
+
+            _bannerRole = pkt.Role;
+            _bannerUntilTime = Time.unscaledTime + 4.0f;
+            _bannerSubtitle = BuildRoleBannerSubtitle(pkt.Role, _hasGlitchWarning, _roundState.ActiveMode);
+
+            FirstPersonEnforcerPatches.IsSpectating = false;
+            PlayRoleRevealSting(pkt.Role);
+        }
+
+        private static void PlayRoleRevealSting(TttRole role)
+        {
+            if (role == TttRole.None || GUIManager.IsHeadless())
+            {
+                return;
+            }
+
+            try
+            {
+                AudioClip? clip = GetOrCreateRoleStingClip(role);
+                if (clip == null)
+                {
+                    return;
+                }
+
+                if (_roleAudio2D == null)
+                {
+                    var go = new GameObject("ValheimTTT_StingAudio2D");
+                    DontDestroyOnLoad(go);
+                    AudioSource src = go.AddComponent<AudioSource>();
+                    src.spatialBlend = 0f;
+                    src.playOnAwake = false;
+                    src.loop = false;
+                    src.bypassEffects = true;
+                    src.bypassListenerEffects = true;
+                    src.bypassReverbZones = true;
+                    _roleAudio2D = src;
+                }
+
+                _roleAudio2D.PlayOneShot(clip, 0.72f);
+            }
+            catch
+            {
+                // Ignore audio cue failures in headless/dedicated environments.
+            }
+        }
+
+        private static AudioClip? GetOrCreateRoleStingClip(TttRole role)
+        {
+            switch (role)
+            {
+                case TttRole.Innocent:
+                    _innocentStingClip ??= BuildHornChordClip("TTT_StingInnocent", 0.55f, new[] { 293.66f, 440.00f, 587.33f });
+                    return _innocentStingClip;
+                case TttRole.Detective:
+                    _detectiveStingClip ??= BuildHornChordClip("TTT_StingDetective", 0.65f, new[] { 349.23f, 440.00f, 523.25f, 698.46f });
+                    return _detectiveStingClip;
+                case TttRole.Traitor:
+                    _traitorStingClip ??= BuildHornChordClip("TTT_StingTraitor", 0.75f, new[] { 146.83f, 207.65f, 311.13f });
+                    return _traitorStingClip;
+                case TttRole.Jester:
+                    _jesterStingClip ??= BuildHornChordClip("TTT_StingJester", 0.65f, new[] { 392.00f, 493.88f, 554.37f, 739.99f });
+                    return _jesterStingClip;
+                case TttRole.Glitch:
+                    _glitchStingClip ??= BuildHornChordClip("TTT_StingGlitch", 0.60f, new[] { 293.66f, 415.30f, 587.33f });
+                    return _glitchStingClip;
+                case TttRole.Phantom:
+                    _phantomStingClip ??= BuildHornChordClip("TTT_StingPhantom", 0.70f, new[] { 220.00f, 261.63f, 329.63f, 415.30f });
+                    return _phantomStingClip;
+                case TttRole.Infected:
+                    _infectedStingClip ??= BuildHornChordClip("TTT_StingInfected", 0.75f, new[] { 130.81f, 164.81f, 196.00f, 246.94f });
+                    return _infectedStingClip;
+                case TttRole.Hunter:
+                    _hunterStingClip ??= BuildHornChordClip("TTT_StingHunter", 0.75f, new[] { 155.56f, 220.00f, 311.13f, 369.99f });
+                    return _hunterStingClip;
+                default:
+                    return null;
+            }
+        }
+
+        private static AudioClip BuildHornChordClip(string name, float durationSec, float[] freqs)
+        {
+            const int sampleRate = 22050;
+            int len = Mathf.Max(256, Mathf.RoundToInt(sampleRate * durationSec));
+            float[] samples = new float[len];
+            float invCount = 1f / Math.Max(1, freqs.Length);
+
+            for (int i = 0; i < len; i++)
+            {
+                float t = i / (float)sampleRate;
+                float attack = Mathf.Clamp01(t / 0.045f);
+                float decay = Mathf.Exp(-t * 3.2f);
+                float env = attack * decay;
+
+                float sum = 0f;
+                for (int f = 0; f < freqs.Length; f++)
+                {
+                    float w = 2f * Mathf.PI * freqs[f] * t;
+                    // Brass-like warm harmonic stack (fundamental + 2nd + 3rd harmonic).
+                    sum += (Mathf.Sin(w) * 0.65f + Mathf.Sin(2f * w) * 0.25f + Mathf.Sin(3f * w) * 0.10f);
+                }
+
+                samples[i] = Mathf.Clamp(sum * invCount * env * 0.65f, -1f, 1f);
+            }
+
+            AudioClip clip = AudioClip.Create(name, len, 1, sampleRate, stream: false);
+            clip.SetData(samples, 0);
+            return clip;
+        }
+
+        private static string BuildRoleBannerSubtitle(TttRole role, bool hasGlitchWarning, TttGameMode mode)
+        {
+            if (role == TttRole.Infected)
+            {
+                string radioKey = TttConfig.Instance?.TraitorRadioPushToTalkKey.Value ?? "G";
+                return TttEffectiveConfig.Current.TraitorRadioEnabled
+                    ? $"DRAUGR INFECTED — Infect all Survivors! [{radioKey}] Hive Radio"
+                    : "DRAUGR INFECTED — Infect all Survivors!";
+            }
+
+            if (role == TttRole.Hunter)
+            {
+                return "NIFLHEIM HUNTER — Stalk and eliminate all Vikings!";
+            }
+
+            if (mode == TttGameMode.Murder)
+            {
+                return role switch
+                {
+                    TttRole.Traitor => "MURDERER — Eliminate all Bystanders and the Lawbringer in secret.",
+                    TttRole.Detective => "LAWBRINGER — Identify and shoot the Murderer. Friendly fire blinds you!",
+                    _ => "BYSTANDER — Survive the Murderer and collect 5 Rune Shards for a crossbow!"
+                };
+            }
+
+            if (mode == TttGameMode.Infection && role == TttRole.Innocent)
+            {
+                return "SURVIVOR — Hold out against the Draugr Outbreak until time runs out!";
+            }
+
+            if (mode == TttGameMode.Hunter && role == TttRole.Innocent)
+            {
+                return "SURVIVOR — Watch for the cloaked Niflheim Hunter and survive!";
+            }
+
+            if (mode == TttGameMode.Duel)
+            {
+                return "VALHALLA DUEL — Outfight your rivals to claim the arena!";
+            }
+
+            if (role == TttRole.Innocent)
+            {
+                return "Trust no one. Identify and eliminate all Traitors.";
+            }
+
+            if (role == TttRole.Detective)
+            {
+                return "Lead the Innocents. Inspect corpses and track killer DNA.";
+            }
+
+            if (role == TttRole.Jester)
+            {
+                return "JESTER — Deal 0 damage. Trick an Innocent into killing you to win solo!";
+            }
+
+            if (role == TttRole.Glitch)
+            {
+                return "GLITCH (Innocent) — Traitors see you as [T]! Expose them!";
+            }
+
+            if (role == TttRole.Phantom)
+            {
+                return "PHANTOM (Innocent) — Haunt your killer with black smoke; revive at 50 HP when they die!";
+            }
+
+            if (role == TttRole.Traitor)
+            {
+                List<string> allies = ResolveFellowTraitorNames();
+                if (hasGlitchWarning)
+                {
+                    if (allies.Count > 0)
+                    {
+                        return $"<color=#FFA64D>[GLITCH MOLE WARNING]</color> Suspect allies: {string.Join(", ", allies)}";
+                    }
+
+                    return "<color=#FFA64D>[GLITCH MOLE WARNING]</color> A Glitch is masquerading as [T]!";
+                }
+
+                if (allies.Count > 0)
+                {
+                    return $"Fellow Traitors: {string.Join(", ", allies)}";
+                }
+
+                return "You are the lone Traitor. Eliminate all Innocents.";
+            }
+
+            return string.Empty;
+        }
+
+        private static List<string> ResolveFellowTraitorNames()
+        {
+            var names = new List<string>();
+            if (ZNet.instance == null || ZNet.instance.m_players == null || FellowTraitorIds.Count == 0)
+            {
+                return names;
+            }
+
+            ulong localSid = 0UL;
+            if (Player.m_localPlayer != null)
+            {
+                ReticleHealthBracketPatches.TryResolveSteamId(Player.m_localPlayer, out localSid);
+            }
+
+            var players = ZNet.instance.m_players;
+            for (int i = 0; i < players.Count; i++)
+            {
+                ZNet.PlayerInfo info = players[i];
+                ulong sid = 0UL;
+                if (info.m_userInfo.m_id.IsValid && !info.m_userInfo.m_id.TryParseAsUInt64(out sid))
+                {
+                    SteamIdResolver.TryParseSteamId64(info.m_userInfo.m_id.ToString(), out sid);
+                }
+
+                if (sid != 0UL && sid != localSid && FellowTraitorIds.Contains(sid))
+                {
+                    names.Add(TttTextSanitizer.SanitizeRichText(info.m_name, 40));
+                }
+            }
+
+            return names;
+        }
+
+        private static void OnRoundStateReceived(RoundStatePacket pkt)
+        {
+            if (pkt == null)
+            {
+                return;
+            }
+
+            _roundState = pkt;
+            if (_bannerRole != TttRole.None && Time.unscaledTime <= _bannerUntilTime)
+            {
+                _bannerSubtitle = BuildRoleBannerSubtitle(_bannerRole, _hasGlitchWarning, pkt.ActiveMode);
+            }
+
+            if (pkt.Phase == RoundPhase.Wait || pkt.Phase == RoundPhase.Prep)
+            {
+                _role = TttRole.None;
+                _credits = 0;
+                _hasGlitchWarning = false;
+                _dnaStatus = string.Empty;
+                _hasDnaPingPos = false;
+                _shardsCollected = 0;
+                _shardsRequired = 5;
+                _blindUntilTime = 0f;
+                _bannerUntilTime = 0f;
+                FellowTraitorIds.Clear();
+                RadarBlips.Clear();
+                _sanitizedWorldNames.Clear();
+                VikingArsenalFactory.ClearAllSmokeClouds();
+            }
+
+            FirstPersonEnforcerPatches.IsSpectating = pkt.LocalIsDead;
+        }
+
+        private static void OnCreditsUpdated(int credits, string reasonCode)
+        {
+            int previous = _credits;
+            _credits = credits;
+
+            if (string.Equals(reasonCode, "round_start", StringComparison.OrdinalIgnoreCase))
+            {
+                return;
+            }
+
+            if (reasonCode != null && reasonCode.StartsWith("PURCHASE:", StringComparison.OrdinalIgnoreCase))
+            {
+                string itemId = reasonCode.Substring("PURCHASE:".Length);
+                ShopItemDef? def = VikingArsenalFactory.FindShopItem(itemId);
+                string label = def != null ? def.DisplayName : itemId;
+                NotifyToast($"Equipped {label} ({credits} CR left)", 3.0f);
+                return;
+            }
+
+            int delta = credits - previous;
+            if (delta > 0)
+            {
+                string reasonText = reasonCode switch
+                {
+                    "confirmed_traitor" => "Confirmed Traitor",
+                    "innocent_casualties_35pct" => "Attrition Milestone",
+                    _ => TttTextSanitizer.SanitizeRichText(reasonCode, 48)
+                };
+                NotifyToast(
+                    string.IsNullOrEmpty(reasonText)
+                        ? $"+{delta} Credit Earned ({credits} CR)"
+                        : $"+{delta} Credit: {reasonText} ({credits} CR)",
+                    4.0f);
+            }
+        }
+
+        private static void OnDnaPingReceived(float x, float y, float z, float remainingSec, bool expired)
+        {
+            if (expired)
+            {
+                _hasDnaPingPos = false;
+                _dnaStatus = "DNA Trace Expired";
+                _dnaStatusUntilTime = Time.unscaledTime + 4f;
+                NotifyToast("DNA Trace Expired", 3.0f);
+                return;
+            }
+
+            _hasDnaPingPos = true;
+            _dnaPingWorldPos = new Vector3(x, y, z);
+            _dnaPingRemainingSec = remainingSec;
+
+            Player? local = Player.m_localPlayer;
+            float dist = local != null
+                ? Vector3.Distance(local.transform.position, _dnaPingWorldPos)
+                : 0f;
+            _dnaStatus = $"DNA Ping: {dist:0}m ({remainingSec:0}s)";
+            _dnaStatusUntilTime = Time.unscaledTime + 6f;
+        }
+
+        private static void OnRadarPingReceived(IReadOnlyList<RadarBlipInfo> blips)
+        {
+            RadarBlips.Clear();
+            if (blips != null)
+            {
+                for (int i = 0; i < blips.Count; i++)
+                {
+                    if (blips[i] != null)
+                    {
+                        RadarBlips.Add(blips[i]);
+                    }
+                }
+            }
+
+            _radarPingTimestamp = Time.unscaledTime;
+        }
+
+        private void Awake()
+        {
+            if (_instance != null && _instance != this)
+            {
+                Destroy(gameObject);
+                return;
+            }
+
+            WireEvents();
+        }
+
+        private void OnDestroy()
+        {
+            if (_bgTex != null)
+            {
+                Destroy(_bgTex);
+                _bgTex = null;
+            }
+
+            if (_whiteTex != null)
+            {
+                Destroy(_whiteTex);
+                _whiteTex = null;
+            }
+        }
+
+        private void EnsureStyles()
+        {
+            if (_panelStyle != null)
+            {
+                return;
+            }
+
+            _bgTex = new Texture2D(1, 1);
+            _bgTex.SetPixel(0, 0, new Color(0.07f, 0.08f, 0.10f, 0.84f));
+            _bgTex.Apply();
+
+            _whiteTex = new Texture2D(1, 1);
+            _whiteTex.SetPixel(0, 0, Color.white);
+            _whiteTex.Apply();
+
+            _panelStyle = new GUIStyle(GUI.skin.box)
+            {
+                normal = { background = _bgTex },
+                padding = new RectOffset(12, 12, 10, 10)
+            };
+
+            _titleStyle = new GUIStyle(GUI.skin.label)
+            {
+                fontSize = 17,
+                fontStyle = FontStyle.Bold,
+                richText = true,
+                normal = { textColor = Color.white }
+            };
+
+            _bodyStyle = new GUIStyle(GUI.skin.label)
+            {
+                fontSize = 13,
+                richText = true,
+                normal = { textColor = new Color(0.92f, 0.92f, 0.92f, 1f) }
+            };
+
+            _smallStyle = new GUIStyle(GUI.skin.label)
+            {
+                fontSize = 11,
+                richText = true,
+                normal = { textColor = new Color(0.76f, 0.78f, 0.82f, 1f) }
+            };
+
+            _pillStyle = new GUIStyle(GUI.skin.label)
+            {
+                fontSize = 11,
+                fontStyle = FontStyle.Bold,
+                richText = true,
+                normal = { textColor = new Color(0.84f, 0.90f, 1f, 1f) }
+            };
+
+            _bannerTitleStyle = new GUIStyle(GUI.skin.label)
+            {
+                fontSize = 32,
+                fontStyle = FontStyle.Bold,
+                richText = true,
+                alignment = TextAnchor.MiddleCenter,
+                normal = { textColor = Color.white }
+            };
+
+            _bannerSubStyle = new GUIStyle(GUI.skin.label)
+            {
+                fontSize = 16,
+                richText = true,
+                alignment = TextAnchor.MiddleCenter,
+                normal = { textColor = new Color(0.95f, 0.95f, 0.95f, 1f) }
+            };
+
+            _toastStyle = new GUIStyle(GUI.skin.box)
+            {
+                fontSize = 15,
+                fontStyle = FontStyle.Bold,
+                richText = true,
+                alignment = TextAnchor.MiddleCenter,
+                normal = { background = _bgTex, textColor = new Color(1f, 0.86f, 0.35f, 1f) },
+                padding = new RectOffset(14, 14, 8, 8)
+            };
+
+            _markerStyle = new GUIStyle(GUI.skin.label)
+            {
+                fontSize = 13,
+                fontStyle = FontStyle.Bold,
+                richText = true,
+                alignment = TextAnchor.MiddleCenter,
+                normal = { textColor = Color.white }
+            };
+
+            _contextBarStyle = new GUIStyle(GUI.skin.box)
+            {
+                fontSize = 13,
+                fontStyle = FontStyle.Bold,
+                richText = true,
+                alignment = TextAnchor.MiddleCenter,
+                normal = { background = _bgTex, textColor = new Color(0.94f, 0.95f, 0.98f, 1f) },
+                padding = new RectOffset(12, 12, 5, 5)
+            };
+        }
+
+        private void OnGUI()
+        {
+            if (!IsEnabled || ZNet.instance == null || Player.m_localPlayer == null)
+            {
+                return;
+            }
+
+            if (Hud.instance != null && Hud.IsPieceSelectionVisible())
+            {
+                return;
+            }
+
+            EnsureKeybindSubscriptions();
+            EnsureStyles();
+
+            if (Event.current != null && Event.current.type == EventType.Repaint)
+            {
+                DrawMurderBlindOverlay();
+                DrawWorldMarkers();
+                DrawCrosshairHitmarker();
+                DrawToast();
+                DrawSpectatorBar();
+                DrawActiveGadgetPrompt();
+            }
+
+            DrawRoleRevealBanner();
+            DrawBottomLeftHudPanel();
+        }
+
+        private void DrawMurderBlindOverlay()
+        {
+            if (_whiteTex == null || _blindUntilTime <= 0f)
+            {
+                return;
+            }
+
+            float remaining = _blindUntilTime - Time.unscaledTime;
+            if (remaining <= 0f)
+            {
+                _blindUntilTime = 0f;
+                return;
+            }
+
+            float fade = remaining < 0.8f ? Mathf.Clamp01(remaining / 0.8f) : 1f;
+            Color prev = GUI.color;
+            GUI.color = new Color(0.02f, 0.02f, 0.04f, 0.90f * fade);
+            GUI.DrawTexture(new Rect(0f, 0f, Screen.width, Screen.height), _whiteTex);
+            GUI.color = new Color(1f, 1f, 1f, fade);
+
+            const float w = 480f;
+            const float h = 42f;
+            Rect rect = new Rect((Screen.width - w) * 0.5f, Screen.height * 0.42f, w, h);
+            GUI.Box(rect, $"<color=#FF4444><b>BLINDED — Friendly Fire Penalty ({remaining:0.0}s)</b></color>", _contextBarStyle);
+            GUI.color = prev;
+        }
+
+        private void DrawBottomLeftHudPanel()
+        {
+            const float width = 376f;
+            const float height = 192f;
+            float x = 18f;
+            float y = Screen.height - height - 18f;
+
+            GUILayout.BeginArea(new Rect(x, y, width, height), _panelStyle);
+
+            string presetLabel = !string.IsNullOrWhiteSpace(TttEffectiveConfig.Current.PresetLabel)
+                ? TttEffectiveConfig.Current.PresetLabel
+                : _arenaPresetLabel;
+            if (_lastPillMode != _roundState.ActiveMode ||
+                _lastPillMutators != _roundState.ActiveMutators ||
+                !string.Equals(_lastPillPreset, presetLabel, StringComparison.Ordinal))
+            {
+                _lastPillMode = _roundState.ActiveMode;
+                _lastPillMutators = _roundState.ActiveMutators;
+                _lastPillPreset = presetLabel ?? string.Empty;
+                _cachedModePillLine = BuildModeMutatorPresetPill(_roundState.ActiveMode, _roundState.ActiveMutators, _lastPillPreset);
+            }
+            GUILayout.Label(_cachedModePillLine, _pillStyle);
+
+            int waitCount = _roundState.Phase == RoundPhase.Wait ? ResolveConnectedPlayerCount() : 0;
+            int minPlayers = Mathf.Max(1, TttEffectiveConfig.Current.MinPlayers);
+            int secCeil = Mathf.Max(0, Mathf.CeilToInt(_roundState.RemainingSeconds));
+            if (_lastHeaderDead != _roundState.LocalIsDead ||
+                _lastHeaderRole != _role ||
+                _lastHeaderMode != _roundState.ActiveMode ||
+                _lastHeaderPhase != _roundState.Phase ||
+                _lastHeaderSec != secCeil ||
+                _lastHeaderHaste != _roundState.IsHaste ||
+                _lastHeaderWaitPlayers != waitCount ||
+                _lastHeaderMinPlayers != minPlayers)
+            {
+                _lastHeaderDead = _roundState.LocalIsDead;
+                _lastHeaderRole = _role;
+                _lastHeaderMode = _roundState.ActiveMode;
+                _lastHeaderPhase = _roundState.Phase;
+                _lastHeaderSec = secCeil;
+                _lastHeaderHaste = _roundState.IsHaste;
+                _lastHeaderWaitPlayers = waitCount;
+                _lastHeaderMinPlayers = minPlayers;
+
+                string roleBadge = FormatRoleBadge(_roundState.LocalIsDead, _role, _roundState.ActiveMode);
+                string timerText = FormatPhaseTimer(_roundState, waitCount, minPlayers);
+                _cachedHeaderLine = $"{roleBadge}   <color=#D9D9D9>{timerText}</color>";
+            }
+            GUILayout.Label(_cachedHeaderLine, _titleStyle);
+
+            Player local = Player.m_localPlayer;
+            int hpInt = Mathf.RoundToInt(Mathf.Clamp(local.GetHealth(), 0f, CombatMath.NormalizedHp));
+            int stamInt = Mathf.RoundToInt(Mathf.Clamp(local.GetStamina(), 0f, CombatMath.NormalizedStamina));
+            if (_lastHpInt != hpInt || _lastStamInt != stamInt)
+            {
+                _lastHpInt = hpInt;
+                _lastStamInt = stamInt;
+                _cachedVitalsLine = $"HP: <b>{hpInt}/100</b>   Stamina: <b>{stamInt}/100</b>";
+            }
+            GUILayout.Label(_cachedVitalsLine, _bodyStyle);
+
+            bool hasArmor = VitalsNormalizationPatches.LocalHasBodyArmor;
+            bool ownsDisg = ShopTransactionService.LocalOwnsDisguiser;
+            bool disgActive = ShopTransactionService.LocalDisguiserActive;
+            bool ownsRadar = ShopTransactionService.LocalOwnsRadar;
+            bool ownsDefuser = ShopTransactionService.LocalOwnsDefuser;
+            bool carryingBag = TttCorpseComponent.LocalCarryingBaggedCorpse;
+            if (_lastStatusRole != _role ||
+                _lastStatusMode != _roundState.ActiveMode ||
+                _lastStatusCredits != _credits ||
+                _lastStatusArmor != hasArmor ||
+                _lastStatusOwnsDisg != ownsDisg ||
+                _lastStatusDisgActive != disgActive ||
+                _lastStatusRadar != ownsRadar ||
+                _lastStatusDefuser != ownsDefuser ||
+                _lastStatusBagged != carryingBag ||
+                _lastStatusGlitchWarning != _hasGlitchWarning ||
+                _lastStatusKeybindRev != _keybindRevision ||
+                !string.Equals(_lastStatusVoice, _voiceStatus, StringComparison.Ordinal))
+            {
+                _lastStatusRole = _role;
+                _lastStatusMode = _roundState.ActiveMode;
+                _lastStatusCredits = _credits;
+                _lastStatusArmor = hasArmor;
+                _lastStatusOwnsDisg = ownsDisg;
+                _lastStatusDisgActive = disgActive;
+                _lastStatusRadar = ownsRadar;
+                _lastStatusDefuser = ownsDefuser;
+                _lastStatusBagged = carryingBag;
+                _lastStatusGlitchWarning = _hasGlitchWarning;
+                _lastStatusKeybindRev = _keybindRevision;
+                _lastStatusVoice = _voiceStatus;
+
+                string creditPart = (_roundState.ActiveMode == TttGameMode.ClassicTtt &&
+                                     (_role == TttRole.Traitor || _role == TttRole.Detective))
+                    ? $"Credits: <color=#FFD24C><b>{_credits}</b></color>   "
+                    : string.Empty;
+                string coloredVoice = FormatVoiceStatusColored(_voiceStatus);
+                _cachedStatusLine = $"{creditPart}Voice: {coloredVoice}";
+
+                string disgKey = TttConfig.Instance?.DisguiserKey.Value ?? "B";
+                string bagKey = TttConfig.Instance?.CorpseBagKey.Value ?? "J";
+                string badges = string.Empty;
+                if (_role == TttRole.Traitor && _hasGlitchWarning) badges += "<color=#FFA64D>[GLITCH MOLE WARNING]</color> ";
+                if (_role == TttRole.Jester) badges += "<color=#FF66CC>[0 DMG — BAIT INNOCENTS]</color> ";
+                if (_role == TttRole.Glitch) badges += "<color=#FFA64D>[DISGUISED AS T]</color> ";
+                if (_role == TttRole.Phantom) badges += "<color=#9B7BFF>[HAUNT ON DEATH]</color> ";
+                if (_role == TttRole.Infected) badges += "<color=#55FF66>[DRAUGR HIVE]</color> ";
+                if (_role == TttRole.Hunter) badges += "<color=#CC66FF>[SHADOW CLOAK]</color> ";
+                if (hasArmor) badges += "<color=#66CCFF>[ARMOR]</color> ";
+                if (ownsDisg)
+                {
+                    badges += disgActive
+                        ? $"<color=#CC77FF>[{disgKey}: DISG ON]</color> "
+                        : $"<color=#888888>[{disgKey}: DISG OFF]</color> ";
+                }
+                if (ownsRadar) badges += "<color=#66FF88>[RADAR]</color> ";
+                if (ownsDefuser) badges += "<color=#4DA6FF>[DEFUSER]</color> ";
+                if (carryingBag) badges += $"<color=#FF9966>[BODY BAGGED — {bagKey} to Dump]</color> ";
+                _cachedBadgesLine = badges.TrimEnd();
+            }
+
+            GUILayout.Label(_cachedStatusLine, _bodyStyle);
+
+            if (_roundState.ActiveMode == TttGameMode.Murder && _roundState.Phase == RoundPhase.Active && !_roundState.LocalIsDead)
+            {
+                if (_lastShardsCollected != _shardsCollected || _lastShardsRequired != _shardsRequired)
+                {
+                    _lastShardsCollected = _shardsCollected;
+                    _lastShardsRequired = _shardsRequired;
+                    _cachedShardsLine = $"<color=#4CE0FF><b>Rune Shards: {_shardsCollected} / {_shardsRequired}</b></color>";
+                }
+                GUILayout.Label(_cachedShardsLine, _bodyStyle);
+            }
+            else if (!string.IsNullOrEmpty(_dnaStatus) && Time.unscaledTime <= _dnaStatusUntilTime)
+            {
+                GUILayout.Label($"<color=#55B6FF>{_dnaStatus}</color>", _bodyStyle);
+            }
+            else if (!string.IsNullOrEmpty(_cachedBadgesLine))
+            {
+                GUILayout.Label(_cachedBadgesLine, _smallStyle);
+            }
+
+            bool radioEnabled = TttEffectiveConfig.Current.TraitorRadioEnabled;
+            if (_lastKeybindRole != _role ||
+                _lastKeybindMode != _roundState.ActiveMode ||
+                _lastKeybindRadioEnabled != radioEnabled ||
+                _lastKeybindRev != _keybindRevision)
+            {
+                _lastKeybindRole = _role;
+                _lastKeybindMode = _roundState.ActiveMode;
+                _lastKeybindRadioEnabled = radioEnabled;
+                _lastKeybindRev = _keybindRevision;
+
+                string voiceKey = TttConfig.Instance?.ProximityPushToTalkKey.Value ?? "V";
+                string radioKey = TttConfig.Instance?.TraitorRadioPushToTalkKey.Value ?? "G";
+                string buyKey = TttConfig.Instance?.BuyMenuKey.Value ?? "C";
+                string invKey = TttConfig.Instance?.InventoryKey.Value ?? "I";
+                bool allowShop = _roundState.ActiveMode == TttGameMode.ClassicTtt;
+
+                if (_role == TttRole.Traitor)
+                {
+                    string radioPart = radioEnabled ? $" | [{radioKey}] Radio (T)" : string.Empty;
+                    string shopPart = allowShop ? $" | [{buyKey}] Shop" : string.Empty;
+                    _cachedKeybindLine = $"[{voiceKey}] Voice{radioPart}{shopPart} | [{invKey}] Inv | [Tab] Score";
+                }
+                else if (_role == TttRole.Infected)
+                {
+                    string radioPart = radioEnabled ? $" | [{radioKey}] Hive Radio" : string.Empty;
+                    _cachedKeybindLine = $"[{voiceKey}] Voice{radioPart} | [{invKey}] Inv | [Tab] Score";
+                }
+                else if (_role == TttRole.Detective && allowShop)
+                {
+                    _cachedKeybindLine = $"[{voiceKey}] Voice | [{buyKey}] Shop | [{invKey}] Inv | [Tab] Score";
+                }
+                else
+                {
+                    _cachedKeybindLine = $"[{voiceKey}] Voice | [{invKey}] Inv | [Tab] Score";
+                }
+            }
+
+            GUILayout.Label(_cachedKeybindLine, _smallStyle);
+
+            GUILayout.EndArea();
+        }
+
+        private void DrawSpectatorBar()
+        {
+            if (!SilentDeathPatches.IsLocalPlayerSpectating)
+            {
+                return;
+            }
+
+            var status = SpectatorDronePatches.GetHudStatus();
+            if (_lastSpecOrbiting != status.IsOrbiting ||
+                _lastSpecBracket != status.TargetBracket ||
+                _lastSpecRole != status.TargetRole ||
+                !string.Equals(_lastSpecTargetName, status.TargetName, StringComparison.Ordinal))
+            {
+                _lastSpecOrbiting = status.IsOrbiting;
+                _lastSpecTargetName = status.TargetName ?? string.Empty;
+                _lastSpecBracket = status.TargetBracket;
+                _lastSpecRole = status.TargetRole;
+
+                if (status.IsOrbiting)
+                {
+                    string safeName = TttTextSanitizer.SanitizeRichText(_lastSpecTargetName, 32);
+                    string hex = CombatMath.GetHealthBracketHexColor(status.TargetBracket);
+                    string bracketLabel = CombatMath.GetHealthBracketLabel(status.TargetBracket);
+                    string roleSuffix = status.TargetRole switch
+                    {
+                        TttRole.Traitor => " <color=#FF3333>[T]</color>",
+                        TttRole.Detective => " <color=#3B9EFF>[D]</color>",
+                        TttRole.Innocent => " <color=#4CFF4C>[I]</color>",
+                        TttRole.Jester => " <color=#FF66CC>[J]</color>",
+                        TttRole.Glitch => " <color=#FFA64D>[G]</color>",
+                        TttRole.Phantom => " <color=#9B7BFF>[P]</color>",
+                        TttRole.Infected => " <color=#55FF66>[Z]</color>",
+                        TttRole.Hunter => " <color=#CC66FF>[H]</color>",
+                        _ => string.Empty
+                    };
+                    _cachedSpecLine =
+                        $"<color=#FFD24C>SPECTATING</color> [ORBIT: <b>{safeName}</b>{roleSuffix} (<color={hex}>{bracketLabel}</color>)] — WASD/Space/Ctrl Fly | Shift Boost | LMB/RMB Orbit | E Inspect Corpse";
+                }
+                else
+                {
+                    _cachedSpecLine =
+                        "<color=#FFD24C>SPECTATING</color> [FREE CAM] — WASD/Space/Ctrl Fly | Shift Boost | LMB/RMB Orbit | E Inspect Corpse";
+                }
+            }
+
+            float w = Mathf.Min(860f, Screen.width - 36f);
+            const float h = 32f;
+            Rect rect = new Rect((Screen.width - w) * 0.5f, 14f, w, h);
+            GUI.Box(rect, _cachedSpecLine, _contextBarStyle);
+        }
+
+        private void DrawActiveGadgetPrompt()
+        {
+            if (_roundState.LocalIsDead || SilentDeathPatches.IsLocalPlayerSpectating)
+            {
+                return;
+            }
+
+            Player? local = Player.m_localPlayer;
+            if (local == null || local.IsDead())
+            {
+                return;
+            }
+
+            ItemDrop.ItemData? held = local.GetCurrentWeapon();
+            string? prompt = ResolveHeldGadgetPrompt(held);
+            if (string.IsNullOrEmpty(prompt))
+            {
+                return;
+            }
+
+            float w = Mathf.Min(560f, Screen.width - 40f);
+            const float h = 30f;
+            Rect rect = new Rect((Screen.width - w) * 0.5f, Screen.height - 64f, w, h);
+            GUI.Box(rect, prompt, _contextBarStyle);
+        }
+
+        private static string? ResolveHeldGadgetPrompt(ItemDrop.ItemData? weapon)
+        {
+            if (weapon == null)
+            {
+                return null;
+            }
+
+            if (VikingArsenalFactory.IsItemMatch(weapon, "TTT_Crowbar", "Viking Crowbar"))
+            {
+                return "<color=#FFD24C>Viking Crowbar:</color> [LMB] Swing (18) | [MMB] Heavy Shove (8s CD)";
+            }
+
+            if (VikingArsenalFactory.IsItemMatch(weapon, TttShopItemIds.Teleporter, "Bifrost Rune Teleporter"))
+            {
+                return "<color=#66CCFF>Bifrost Teleporter:</color> [RMB] Mark Recall | [LMB] Warp to Mark (20s CD)";
+            }
+
+            if (VikingArsenalFactory.IsItemMatch(weapon, TttShopItemIds.Binoculars, "Watcher Binoculars"))
+            {
+                return "<color=#4DA6FF>Watcher Binoculars:</color> Hold [RMB] Zoom | [E] Remote Corpse ID (26m LOS)";
+            }
+
+            if (VikingArsenalFactory.IsItemMatch(weapon, TttShopItemIds.FlareGun, "Muspelheim Flare Gun"))
+            {
+                return "<color=#FF7744>Muspelheim Flare Gun:</color> [LMB] Burn Corpse (<=15m, Single-Use)";
+            }
+
+            if (VikingArsenalFactory.IsItemMatch(weapon, TttShopItemIds.CorpseMine, "Draugr Corpse Booby-Trap"))
+            {
+                return "<color=#FF4C4C>Corpse Booby-Trap:</color> [LMB] Rig Unconfirmed Corpse (<=4.5m)";
+            }
+
+            if (VikingArsenalFactory.IsItemMatch(weapon, TttShopItemIds.Harpoon, "Kraken Abyssal Harpoon"))
+            {
+                return "<color=#66E0FF>Abyssal Harpoon:</color> [MMB] Throw (250 dmg, 1-Use) | [LMB] Poke (28)";
+            }
+
+            if (VikingArsenalFactory.IsItemMatch(weapon, TttShopItemIds.GoldenCrossbow, "Odin's Golden Judgment"))
+            {
+                return "<color=#FFD24C>Golden Judgment:</color> [LMB] Smite Traitor / Backfire on Innocent (1-Shot)";
+            }
+
+            if (VikingArsenalFactory.IsItemMatch(weapon, TttShopItemIds.RunicC4, "Runic C4"))
+            {
+                int fuse = Mathf.RoundToInt(BuyMenuModal.SelectedC4FuseSeconds);
+                return $"<color=#FF4C4C>Runic C4:</color> [LMB] Plant {fuse}s Timed Explosive";
+            }
+
+            if (VikingArsenalFactory.IsItemMatch(weapon, TttShopItemIds.Decoy, "Loki Decoy Totem"))
+            {
+                return "<color=#CC77FF>Loki Decoy Totem:</color> [LMB] Deploy DNA & Radar Decoy";
+            }
+
+            if (VikingArsenalFactory.IsItemMatch(weapon, TttShopItemIds.HealingStation, "Runic Healing Station"))
+            {
+                int poolHp = Mathf.RoundToInt(TttEffectiveConfig.Current.HealingStationPoolHp);
+                return $"<color=#4CE0FF>Healing Station:</color> [LMB] Deploy {poolHp} HP Shared Healing Pool";
+            }
+
+            if (VikingArsenalFactory.IsItemMatch(weapon, TttShopItemIds.MisfireCrossbow, "Cursed Loki Misfire Arbalest"))
+            {
+                return "<color=#FF4C4C>Misfire Arbalest:</color> [LMB] Deploy Rigged Floor Arbalest Trap";
+            }
+
+            if (VikingArsenalFactory.IsItemMatch(weapon, TttShopItemIds.DnaScanner, "Odin's Rune DNA Scanner"))
+            {
+                return "<color=#4DA6FF>DNA Scanner:</color> Inspect Corpse [E] -> Sample Killer DNA";
+            }
+
+            if (VikingArsenalFactory.IsItemMatch(weapon, TttShopItemIds.AssassinDagger, "Runic Assassin Dagger"))
+            {
+                return "<color=#FF4C4C>Assassin Dagger:</color> [LMB] Silent Backstab from Behind (1-Use)";
+            }
+
+            if (VikingArsenalFactory.IsItemMatch(weapon, TttShopItemIds.FrostCrossbow, "Frost Cryo-Taser"))
+            {
+                return "<color=#66E0FF>Frost Cryo-Taser:</color> [LMB] Slow & Freeze Target (2 Shots)";
+            }
+
+            if (VikingArsenalFactory.IsItemMatch(weapon, TttWeaponIds.Discombobulator, "Discombobulator"))
+            {
+                return "<color=#66CCFF>Discombobulator:</color> [LMB] Throw Knockback Impulse Orb";
+            }
+
+            return null;
+        }
+
+        private static int ResolveConnectedPlayerCount()
+        {
+            ZNet? znet = ZNet.instance;
+            if (znet != null && znet.m_players != null && znet.m_players.Count > 0)
+            {
+                return znet.m_players.Count;
+            }
+
+            return Player.m_localPlayer != null ? 1 : 0;
+        }
+
+        private void DrawRoleRevealBanner()
+        {
+            if (_bannerRole == TttRole.None || Time.unscaledTime > _bannerUntilTime)
+            {
+                return;
+            }
+
+            float remaining = _bannerUntilTime - Time.unscaledTime;
+            float alpha = remaining < 0.7f ? Mathf.Clamp01(remaining / 0.7f) : 1f;
+
+            Color prev = GUI.color;
+            GUI.color = new Color(1f, 1f, 1f, alpha);
+
+            const float w = 620f;
+            const float h = 104f;
+            Rect rect = new Rect((Screen.width - w) * 0.5f, Screen.height * 0.24f, w, h);
+            GUILayout.BeginArea(rect, _panelStyle);
+
+            string title = FormatRoleBannerTitle(_bannerRole, _roundState.ActiveMode);
+
+            GUILayout.Label(title, _bannerTitleStyle);
+            if (!string.IsNullOrEmpty(_bannerSubtitle))
+            {
+                GUILayout.Label(_bannerSubtitle, _bannerSubStyle);
+            }
+
+            GUILayout.EndArea();
+            GUI.color = prev;
+        }
+
+        private static string FormatRoleBannerTitle(TttRole role, TttGameMode mode)
+        {
+            if (role == TttRole.Infected)
+            {
+                return "<color=#55FF66>DRAUGR INFECTED</color>";
+            }
+
+            if (role == TttRole.Hunter)
+            {
+                return "<color=#CC66FF>NIFLHEIM HUNTER</color>";
+            }
+
+            if (mode == TttGameMode.Murder)
+            {
+                return role switch
+                {
+                    TttRole.Traitor => "<color=#FF4444>MURDERER</color>",
+                    TttRole.Detective => "<color=#3B9EFF>LAWBRINGER</color>",
+                    TttRole.Innocent => "<color=#4CFF4C>BYSTANDER</color>",
+                    _ => string.Empty
+                };
+            }
+
+            if (mode == TttGameMode.Infection && role == TttRole.Innocent)
+            {
+                return "<color=#4CFF4C>SURVIVOR</color>";
+            }
+
+            if (mode == TttGameMode.Hunter && role == TttRole.Innocent)
+            {
+                return "<color=#4CFF4C>SURVIVOR</color>";
+            }
+
+            if (mode == TttGameMode.Duel && role != TttRole.None)
+            {
+                return "<color=#FFD700>DUELIST</color>";
+            }
+
+            return role switch
+            {
+                TttRole.Innocent => "<color=#4CFF4C>YOU ARE INNOCENT</color>",
+                TttRole.Detective => "<color=#3B9EFF>YOU ARE A DETECTIVE</color>",
+                TttRole.Traitor => "<color=#FF3333>YOU ARE A TRAITOR</color>",
+                TttRole.Jester => "<color=#FF66CC>YOU ARE THE JESTER</color>",
+                TttRole.Glitch => "<color=#FFA64D>YOU ARE THE GLITCH</color>",
+                TttRole.Phantom => "<color=#9B7BFF>YOU ARE THE PHANTOM</color>",
+                _ => string.Empty
+            };
+        }
+
+        private void DrawToast()
+        {
+            if (string.IsNullOrEmpty(_toastMessage) || Time.unscaledTime > _toastUntilTime)
+            {
+                return;
+            }
+
+            float remaining = _toastUntilTime - Time.unscaledTime;
+            float alpha = remaining < 0.5f ? Mathf.Clamp01(remaining / 0.5f) : 1f;
+            Color prev = GUI.color;
+            GUI.color = new Color(1f, 1f, 1f, alpha);
+
+            const float w = 360f;
+            const float h = 38f;
+            Rect rect = new Rect((Screen.width - w) * 0.5f, Screen.height * 0.14f, w, h);
+            GUI.Box(rect, _toastMessage, _toastStyle);
+            GUI.color = prev;
+        }
+
+        private void DrawCrosshairHitmarker()
+        {
+            if (_whiteTex == null || Time.unscaledTime > _hitmarkerUntilTime)
+            {
+                return;
+            }
+
+            float cx = Screen.width * 0.5f;
+            float cy = Screen.height * 0.5f;
+            float len = _hitmarkerHeadshot ? 11f : 8f;
+            float gap = 5f;
+            float thickness = _hitmarkerHeadshot ? 2.5f : 2f;
+
+            Color prevColor = GUI.color;
+            Matrix4x4 prevMatrix = GUI.matrix;
+            GUI.color = _hitmarkerHeadshot ? new Color(1f, 0.22f, 0.22f, 0.96f) : new Color(1f, 1f, 1f, 0.92f);
+
+            for (int i = 0; i < HitmarkerAngles.Length; i++)
+            {
+                GUI.matrix = prevMatrix;
+                GUIUtility.RotateAroundPivot(HitmarkerAngles[i], new Vector2(cx, cy));
+                GUI.DrawTexture(new Rect(cx + gap, cy - thickness * 0.5f, len, thickness), _whiteTex);
+            }
+
+            GUI.matrix = prevMatrix;
+            GUI.color = prevColor;
+        }
+
+        private void DrawWorldMarkers()
+        {
+            Camera? cam = GameCamera.instance != null && GameCamera.instance.m_camera != null
+                ? GameCamera.instance.m_camera
+                : Camera.main;
+            if (cam == null || _roundState.Phase != RoundPhase.Active)
+            {
+                return;
+            }
+
+            Player? local = Player.m_localPlayer;
+            Vector3 localPos = local != null ? local.transform.position : cam.transform.position;
+
+            // 1. Fellow-Traitor [T] markers and active C4 countdowns for living Traitors.
+            if (_role == TttRole.Traitor && !_roundState.LocalIsDead)
+            {
+                List<Player>? allPlayers = Player.GetAllPlayers();
+                if (allPlayers != null)
+                {
+                    for (int i = 0; i < allPlayers.Count; i++)
+                    {
+                        Player p = allPlayers[i];
+                        if (p == null || p == local || p.IsDead())
+                        {
+                            continue;
+                        }
+
+                        if (ReticleHealthBracketPatches.TryResolveSteamId(p, out ulong sid) &&
+                            FellowTraitorIds.Contains(sid))
+                        {
+                            Vector3 worldPos = p.GetHeadPoint() + Vector3.up * 0.45f;
+                            if (TryProjectToScreen(cam, worldPos, out Vector2 sp))
+                            {
+                                string label = GetCachedTraitorWorldLabel(p);
+                                DrawLabelAt(sp, label, 160f);
+                            }
+                        }
+                    }
+                }
+
+                ShopTransactionService.CopyActiveC4Markers(_c4Scratch);
+                for (int i = 0; i < _c4Scratch.Count; i++)
+                {
+                    var marker = _c4Scratch[i];
+                    if (TryProjectToScreen(cam, marker.Position + Vector3.up * 0.55f, out Vector2 sp))
+                    {
+                        DrawLabelAt(sp, $"<color=#FF4444>C4 [{marker.RemainingFuse:0}s]</color>", 130f);
+                    }
+                }
+            }
+
+            // 2. Detective 3D directional on-screen DNA diamond.
+            if (_role == TttRole.Detective && _hasDnaPingPos && Time.unscaledTime <= _dnaStatusUntilTime)
+            {
+                float dist = Vector3.Distance(localPos, _dnaPingWorldPos);
+                Vector2 sp = ProjectOrClampEdge(cam, _dnaPingWorldPos + Vector3.up * 1.2f);
+                DrawLabelAt(sp, $"<color=#4CC3FF>◆ DNA {dist:0}m ({_dnaPingRemainingSec:0}s)</color>", 180f);
+            }
+
+            // 3. Radar blips fading over configured RadarIntervalSeconds.
+            if (RadarBlips.Count > 0)
+            {
+                float radarInterval = Mathf.Max(1f, TttEffectiveConfig.Current.RadarIntervalSeconds);
+                float elapsed = Time.unscaledTime - _radarPingTimestamp;
+                if (elapsed >= 0f && elapsed < radarInterval)
+                {
+                    float alpha = Mathf.Clamp01(1f - (elapsed / radarInterval));
+                    Color prev = GUI.color;
+                    GUI.color = new Color(1f, 1f, 1f, alpha);
+
+                    for (int i = 0; i < RadarBlips.Count; i++)
+                    {
+                        RadarBlipInfo b = RadarBlips[i];
+                        Vector3 pos = new Vector3(b.X, b.Y + 1.1f, b.Z);
+                        if (TryProjectToScreen(cam, pos, out Vector2 sp))
+                        {
+                            float dist = Vector3.Distance(localPos, pos);
+                            string color = b.RoleHint == (byte)TttRole.Traitor
+                                ? "#FF4444"
+                                : b.RoleHint == (byte)TttRole.Detective
+                                    ? "#3B9EFF"
+                                    : "#66FF88";
+                            DrawLabelAt(sp, $"<color={color}>◉ {dist:0}m</color>", 100f);
+                        }
+                    }
+
+                    GUI.color = prev;
+                }
+            }
+        }
+
+        private bool TryProjectToScreen(Camera cam, Vector3 worldPos, out Vector2 screenPos)
+        {
+            Vector3 vp = cam.WorldToScreenPoint(worldPos);
+            if (vp.z <= 0.1f)
+            {
+                screenPos = Vector2.zero;
+                return false;
+            }
+
+            screenPos = new Vector2(vp.x, Screen.height - vp.y);
+            return screenPos.x >= -40f && screenPos.x <= Screen.width + 40f &&
+                   screenPos.y >= -40f && screenPos.y <= Screen.height + 40f;
+        }
+
+        private Vector2 ProjectOrClampEdge(Camera cam, Vector3 worldPos)
+        {
+            Vector3 vp = cam.WorldToScreenPoint(worldPos);
+            float sx = vp.x;
+            float sy = Screen.height - vp.y;
+            if (vp.z < 0f)
+            {
+                sx = Screen.width - sx;
+                sy = Screen.height - 40f;
+            }
+
+            return new Vector2(
+                Mathf.Clamp(sx, 70f, Screen.width - 70f),
+                Mathf.Clamp(sy, 40f, Screen.height - 40f));
+        }
+
+        private void DrawLabelAt(Vector2 screenPos, string text, float width)
+        {
+            Rect r = new Rect(screenPos.x - width * 0.5f, screenPos.y - 12f, width, 24f);
+            GUI.Label(r, text, _markerStyle);
+        }
+
+        private static string FormatRoleBadge(bool isDead, TttRole role, TttGameMode mode)
+        {
+            if (isDead)
+            {
+                return "<color=#B0B0B0>SPECTATOR</color>";
+            }
+
+            if (role == TttRole.Infected)
+            {
+                return "<color=#55FF66>INFECTED</color>";
+            }
+
+            if (role == TttRole.Hunter)
+            {
+                return "<color=#CC66FF>HUNTER</color>";
+            }
+
+            if (mode == TttGameMode.Murder)
+            {
+                return role switch
+                {
+                    TttRole.Traitor => "<color=#FF4444>MURDERER</color>",
+                    TttRole.Detective => "<color=#3B9EFF>LAWBRINGER</color>",
+                    TttRole.Innocent => "<color=#4CFF4C>BYSTANDER</color>",
+                    _ => "<color=#FFD24C>PREPARING</color>"
+                };
+            }
+
+            if ((mode == TttGameMode.Infection || mode == TttGameMode.Hunter) && role == TttRole.Innocent)
+            {
+                return "<color=#4CFF4C>SURVIVOR</color>";
+            }
+
+            if (mode == TttGameMode.Duel && role != TttRole.None)
+            {
+                return "<color=#FFD700>DUELIST</color>";
+            }
+
+            return role switch
+            {
+                TttRole.Innocent => "<color=#4CFF4C>INNOCENT</color>",
+                TttRole.Detective => "<color=#3B9EFF>DETECTIVE</color>",
+                TttRole.Traitor => "<color=#FF3333>TRAITOR</color>",
+                TttRole.Jester => "<color=#FF66CC>JESTER</color>",
+                TttRole.Glitch => "<color=#FFA64D>GLITCH</color>",
+                TttRole.Phantom => "<color=#9B7BFF>PHANTOM</color>",
+                _ => "<color=#FFD24C>PREPARING</color>"
+            };
+        }
+
+        internal static string FormatGameModeName(TttGameMode mode)
+        {
+            return mode switch
+            {
+                TttGameMode.Murder => "MURDER",
+                TttGameMode.Infection => "DRAUGR OUTBREAK",
+                TttGameMode.Hunter => "NIFLHEIM HUNTER",
+                TttGameMode.Duel => "VALHALLA DUEL",
+                _ => "CLASSIC TTT"
+            };
+        }
+
+        internal static string FormatMutatorsLabel(RoundMutator mutators)
+        {
+            if (mutators == RoundMutator.None)
+            {
+                return string.Empty;
+            }
+
+            var parts = new List<string>(5);
+            if ((mutators & RoundMutator.GoldenCrossbowsOnly) != 0) parts.Add("GOLDEN CROSSBOWS");
+            if ((mutators & RoundMutator.LowGravityValkyrieLeap) != 0) parts.Add("VALKYRIE LEAP");
+            if ((mutators & RoundMutator.NiflheimDenseMist) != 0) parts.Add("DENSE MIST");
+            if ((mutators & RoundMutator.DoubleTraitorsParanoia) != 0) parts.Add("DOUBLE TRAITORS");
+            if ((mutators & RoundMutator.SpeedHaste) != 0) parts.Add("SPEED HASTE");
+            return string.Join(" + ", parts);
+        }
+
+        internal static string BuildModeMutatorPresetPill(TttGameMode mode, RoundMutator mutators, string? presetLabel)
+        {
+            string modeStr = FormatGameModeName(mode);
+            string mutStr = FormatMutatorsLabel(mutators);
+            string cleanPreset = string.IsNullOrWhiteSpace(presetLabel)
+                ? "CLASSIC"
+                : TttTextSanitizer.SanitizeRichText(presetLabel, 24).ToUpperInvariant();
+
+            if (!string.IsNullOrEmpty(mutStr))
+            {
+                return $"<color=#7CC8FF>{modeStr}</color> | <color=#FF9955>{mutStr}</color> | <color=#FFD24C>{cleanPreset}</color>";
+            }
+
+            return $"<color=#7CC8FF>{modeStr}</color> | <color=#FFD24C>{cleanPreset}</color>";
+        }
+
+        private static string FormatVoiceStatusColored(string rawStatus)
+        {
+            string clean = string.IsNullOrWhiteSpace(rawStatus)
+                ? "IDLE"
+                : TttTextSanitizer.SanitizeRichText(rawStatus, 32);
+            string upper = clean.ToUpperInvariant();
+
+            if (upper.Contains("UNREACHABLE") || upper.Contains("FAILED") || upper.Contains("ERROR") || upper.Contains("OFFLINE"))
+            {
+                return $"<color=#FF5544><b>{clean}</b></color>";
+            }
+
+            if (upper.Contains("NO MIC") || upper.Contains("WARN") || upper.Contains("CONNECT") || upper.Contains("MUTED"))
+            {
+                return $"<color=#FFA64D><b>{clean}</b></color>";
+            }
+
+            if (upper.Contains("HIVE") || upper.Contains("RADIO") || upper.Contains("SPEC"))
+            {
+                return $"<color=#4CE0FF><b>{clean}</b></color>";
+            }
+
+            if (upper.Contains("READY") || upper.Contains("PROX") || upper.Contains("TALK") || upper.Contains("ALL"))
+            {
+                return $"<color=#55FF66><b>{clean}</b></color>";
+            }
+
+            return $"<color=#CCCCCC><b>{clean}</b></color>";
+        }
+
+        private static string GetCachedTraitorWorldLabel(Player p)
+        {
+            ZDOID id = p.GetZDOID();
+            if (!id.IsNone() && _sanitizedWorldNames.TryGetValue(id, out string? cached))
+            {
+                return cached;
+            }
+
+            string safeName = TttTextSanitizer.SanitizeRichText(p.GetPlayerName(), 24);
+            string label = $"<color=#FF3333>[T]</color> {safeName}";
+            if (!id.IsNone())
+            {
+                if (_sanitizedWorldNames.Count > 64)
+                {
+                    _sanitizedWorldNames.Clear();
+                }
+
+                _sanitizedWorldNames[id] = label;
+            }
+
+            return label;
+        }
+
+        private static string FormatPhaseTimer(RoundStatePacket state, int waitPlayerCount, int minPlayers)
+        {
+            if (state.Phase == RoundPhase.Active && state.IsHaste && state.RemainingSeconds <= 0.01f)
+            {
+                return "<color=#FF4C4C>OVERTIME</color>";
+            }
+
+            if (state.Phase == RoundPhase.Wait)
+            {
+                return $"WAITING ({waitPlayerCount}/{Mathf.Max(1, minPlayers)})";
+            }
+
+            int total = Mathf.Max(0, Mathf.CeilToInt(state.RemainingSeconds));
+            int mins = total / 60;
+            int secs = total % 60;
+            string clock = $"{mins:00}:{secs:00}";
+
+            return state.Phase switch
+            {
+                RoundPhase.Prep => $"PREP {clock}",
+                RoundPhase.Active => state.IsHaste ? $"HASTE {clock}" : clock,
+                RoundPhase.Post => $"POST {clock}",
+                _ => clock
+            };
+        }
+    }
+}

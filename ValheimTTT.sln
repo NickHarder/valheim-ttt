@@ -1,0 +1,27 @@
+Microsoft Visual Studio Solution File, Format Version 12.00
+# Visual Studio Version 17
+VisualStudioVersion = 17.0.31903.59
+MinimumVisualStudioVersion = 10.0.40219.1
+Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "ValheimTTT", "src\ValheimTTT\ValheimTTT.csproj", "{8F4A9C1E-4B3B-4E1C-9A2D-1F6B8D3E5C01}"
+EndProject
+Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "ValheimTTT.Tests", "tests\ValheimTTT.Tests\ValheimTTT.Tests.csproj", "{A3D7E2B4-91C0-4A8F-B6E1-7C2D9F4A1E02}"
+EndProject
+Global
+	GlobalSection(SolutionConfigurationPlatforms) = preSolution
+		Debug|Any CPU = Debug|Any CPU
+		Release|Any CPU = Release|Any CPU
+	EndGlobalSection
+	GlobalSection(ProjectConfigurationPlatforms) = postSolution
+		{8F4A9C1E-4B3B-4E1C-9A2D-1F6B8D3E5C01}.Debug|Any CPU.ActiveCfg = Debug|Any CPU
+		{8F4A9C1E-4B3B-4E1C-9A2D-1F6B8D3E5C01}.Debug|Any CPU.Build.0 = Debug|Any CPU
+		{8F4A9C1E-4B3B-4E1C-9A2D-1F6B8D3E5C01}.Release|Any CPU.ActiveCfg = Release|Any CPU
+		{8F4A9C1E-4B3B-4E1C-9A2D-1F6B8D3E5C01}.Release|Any CPU.Build.0 = Release|Any CPU
+		{A3D7E2B4-91C0-4A8F-B6E1-7C2D9F4A1E02}.Debug|Any CPU.ActiveCfg = Debug|Any CPU
+		{A3D7E2B4-91C0-4A8F-B6E1-7C2D9F4A1E02}.Debug|Any CPU.Build.0 = Debug|Any CPU
+		{A3D7E2B4-91C0-4A8F-B6E1-7C2D9F4A1E02}.Release|Any CPU.ActiveCfg = Release|Any CPU
+		{A3D7E2B4-91C0-4A8F-B6E1-7C2D9F4A1E02}.Release|Any CPU.Build.0 = Release|Any CPU
+	EndGlobalSection
+	GlobalSection(SolutionProperties) = preSolution
+		HideSolutionNode = FALSE
+	EndGlobalSection
+EndGlobal

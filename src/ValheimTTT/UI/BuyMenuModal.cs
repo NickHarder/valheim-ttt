@@ -1,0 +1,689 @@
+using System;
+using System.Collections.Generic;
+using Jotunn.Managers;
+using TMPro;
+using UnityEngine;
+using UnityEngine.UI;
+using ValheimTTT.Combat;
+using ValheimTTT.Config;
+using ValheimTTT.Core;
+using ValheimTTT.Death;
+using ValheimTTT.Network;
+
+namespace ValheimTTT.UI
+{
+    public sealed class BuyMenuModal : MonoBehaviour
+    {
+        private static BuyMenuModal? _instance;
+        private static bool _eventsWired;
+
+        private static TttRole _role = TttRole.None;
+        private static int _credits;
+        private static bool _isAlive;
+        private static RoundPhase _phase = RoundPhase.Wait;
+
+        private static readonly Dictionary<string, int> LocalPurchaseCounts =
+            new Dictionary<string, int>(StringComparer.Ordinal);
+
+        private static GameObject? _panel;
+        private static TMP_Text? _headerText;
+        private static Transform? _listContainer;
+        private static readonly List<GameObject> _itemRows = new List<GameObject>();
+
+        private static bool IsEnabled => TttSessionGate.IsActiveOrHeadlessTest;
+
+        public static bool IsOpen => _panel != null && _panel.activeSelf;
+        public static int LastEscapeConsumedFrame { get; private set; } = -100;
+        public static float SelectedC4FuseSeconds { get; private set; } = 45f;
+
+        public static void EnsureCreated()
+        {
+            if (_instance != null)
+            {
+                return;
+            }
+
+            var go = new GameObject("ValheimTTT_BuyMenuModal");
+            DontDestroyOnLoad(go);
+            _instance = go.AddComponent<BuyMenuModal>();
+        }
+
+        public static void WireEvents()
+        {
+            if (_eventsWired)
+            {
+                return;
+            }
+
+            _eventsWired = true;
+            UnicastRpcBus.OnRoleAssigned += OnRoleAssigned;
+            UnicastRpcBus.OnRoundStateReceived += OnRoundStateReceived;
+            UnicastRpcBus.OnCreditsUpdated += OnCreditsUpdated;
+            TttEffectiveConfig.OnEffectiveConfigChanged += OnEffectiveConfigChanged;
+        }
+
+        private static void OnEffectiveConfigChanged(TttConfigSnapshotPacket snapshot)
+        {
+            ClampSelectedC4Fuse();
+            if (IsOpen)
+            {
+                if (!CanUseShop())
+                {
+                    Close();
+                }
+                else
+                {
+                    RebuildRows();
+                }
+            }
+        }
+
+        private static void ClampSelectedC4Fuse()
+        {
+            TttConfigSnapshotPacket cfg = TttEffectiveConfig.Current;
+            float minFuse = Mathf.Clamp(cfg.C4FuseMinSeconds, 15f, 90f);
+            float maxFuse = Mathf.Clamp(Mathf.Max(minFuse, cfg.C4FuseMaxSeconds), minFuse, 120f);
+            SelectedC4FuseSeconds = Mathf.Clamp(SelectedC4FuseSeconds, minFuse, maxFuse);
+        }
+
+        public static void UpdateState(TttRole role, int credits, bool isAlive)
+        {
+            _role = role;
+            _credits = credits;
+            _isAlive = isAlive;
+
+            if (!CanUseShop())
+            {
+                Close();
+            }
+            else if (IsOpen)
+            {
+                RebuildRows();
+            }
+        }
+
+        public static void Toggle()
+        {
+            if (IsOpen)
+            {
+                Close();
+            }
+            else
+            {
+                if (TttHudOverlay.CurrentRoundState.ActiveMode != TttGameMode.ClassicTtt)
+                {
+                    TttHudOverlay.NotifyToast("Shop is only available in Classic TTT.", 2.5f);
+                    return;
+                }
+
+                Open();
+            }
+        }
+
+        public static void Open()
+        {
+            if (!IsEnabled)
+            {
+                return;
+            }
+
+            if (TttHudOverlay.CurrentRoundState.ActiveMode != TttGameMode.ClassicTtt)
+            {
+                TttHudOverlay.NotifyToast("Shop is only available in Classic TTT.", 2.5f);
+                return;
+            }
+
+            if (!CanUseShop())
+            {
+                return;
+            }
+
+            if (GUIManager.CustomGUIFront == null)
+            {
+                return;
+            }
+
+            EnsurePanelBuilt();
+            if (_panel == null)
+            {
+                return;
+            }
+
+            ClampSelectedC4Fuse();
+            RebuildRows();
+            _panel.SetActive(true);
+            GUIManager.BlockInput(true);
+            Cursor.lockState = CursorLockMode.None;
+            Cursor.visible = true;
+        }
+
+        public static void Reset()
+        {
+            Close();
+            _role = TttRole.None;
+            _credits = 0;
+            _isAlive = false;
+            _phase = RoundPhase.Wait;
+            SelectedC4FuseSeconds = 45f;
+            ClampSelectedC4Fuse();
+            LocalPurchaseCounts.Clear();
+        }
+
+        public static void Close()
+        {
+            if (_panel != null && _panel.activeSelf)
+            {
+                _panel.SetActive(false);
+                GUIManager.BlockInput(false);
+
+                if (ZNet.instance != null && !IsInputBlockedByGameUi())
+                {
+                    Cursor.lockState = CursorLockMode.Locked;
+                    Cursor.visible = false;
+                }
+            }
+        }
+
+        private static bool CanUseShop()
+        {
+            return _isAlive &&
+                   _phase == RoundPhase.Active &&
+                   TttHudOverlay.CurrentRoundState.ActiveMode == TttGameMode.ClassicTtt &&
+                   (_role == TttRole.Traitor || _role == TttRole.Detective);
+        }
+
+        private static void OnRoleAssigned(RoleAssignmentPacket pkt)
+        {
+            if (pkt == null)
+            {
+                return;
+            }
+
+            _role = pkt.Role;
+            _credits = pkt.Credits;
+            _isAlive = true;
+            LocalPurchaseCounts.Clear();
+            if (IsOpen)
+            {
+                RebuildRows();
+            }
+        }
+
+        private static void OnRoundStateReceived(RoundStatePacket pkt)
+        {
+            if (pkt == null)
+            {
+                return;
+            }
+
+            _phase = pkt.Phase;
+            _isAlive = !pkt.LocalIsDead && pkt.Phase == RoundPhase.Active;
+            if (pkt.Phase != RoundPhase.Active || pkt.LocalIsDead || pkt.ActiveMode != TttGameMode.ClassicTtt)
+            {
+                if (pkt.Phase == RoundPhase.Wait || pkt.Phase == RoundPhase.Prep)
+                {
+                    _role = TttRole.None;
+                    _credits = 0;
+                    LocalPurchaseCounts.Clear();
+                }
+
+                Close();
+            }
+        }
+
+        private static void OnCreditsUpdated(int credits, string reasonCode)
+        {
+            _credits = credits;
+
+            if (!string.IsNullOrEmpty(reasonCode) &&
+                reasonCode.StartsWith("PURCHASE:", StringComparison.OrdinalIgnoreCase))
+            {
+                string itemId = reasonCode.Substring("PURCHASE:".Length);
+                if (!string.IsNullOrEmpty(itemId))
+                {
+                    LocalPurchaseCounts.TryGetValue(itemId, out int count);
+                    LocalPurchaseCounts[itemId] = count + 1;
+                }
+            }
+
+            if (IsOpen)
+            {
+                if (_credits <= 0)
+                {
+                    Close();
+                }
+                else
+                {
+                    RebuildRows();
+                }
+            }
+        }
+
+        private static void EnsurePanelBuilt()
+        {
+            if (_panel != null || GUIManager.CustomGUIFront == null)
+            {
+                return;
+            }
+
+            _panel = GUIManager.Instance.CreateWoodpanel(
+                parent: GUIManager.CustomGUIFront.transform,
+                anchorMin: new Vector2(0.5f, 0.5f),
+                anchorMax: new Vector2(0.5f, 0.5f),
+                position: new Vector2(0f, 0f),
+                width: 620f,
+                height: 560f,
+                draggable: false);
+            _panel.name = "TTT_BuyMenuPanel";
+
+            // Header
+            var headerGo = new GameObject("Header", typeof(RectTransform));
+            headerGo.transform.SetParent(_panel.transform, false);
+            var headerRt = headerGo.GetComponent<RectTransform>();
+            headerRt.anchorMin = new Vector2(0f, 1f);
+            headerRt.anchorMax = new Vector2(1f, 1f);
+            headerRt.pivot = new Vector2(0.5f, 1f);
+            headerRt.anchoredPosition = new Vector2(0f, -16f);
+            headerRt.sizeDelta = new Vector2(-40f, 44f);
+
+            _headerText = headerGo.AddComponent<TextMeshProUGUI>();
+            _headerText.alignment = TextAlignmentOptions.Center;
+            _headerText.fontSize = 22f;
+            _headerText.fontStyle = FontStyles.Bold;
+            _headerText.color = Color.white;
+
+            // ScrollView wrapper so all 13 Traitor / 8 Detective items fit cleanly.
+            var scrollGo = new GameObject("CatalogScrollView", typeof(RectTransform), typeof(ScrollRect), typeof(RectMask2D), typeof(Image));
+            scrollGo.transform.SetParent(_panel.transform, false);
+            var scrollRt = scrollGo.GetComponent<RectTransform>();
+            scrollRt.anchorMin = new Vector2(0f, 0f);
+            scrollRt.anchorMax = new Vector2(1f, 1f);
+            scrollRt.offsetMin = new Vector2(20f, 68f);
+            scrollRt.offsetMax = new Vector2(-20f, -68f);
+
+            var scrollBg = scrollGo.GetComponent<Image>();
+            scrollBg.color = new Color(0.05f, 0.06f, 0.08f, 0.40f);
+
+            var scrollRect = scrollGo.GetComponent<ScrollRect>();
+            scrollRect.horizontal = false;
+            scrollRect.vertical = true;
+            scrollRect.movementType = ScrollRect.MovementType.Clamped;
+            scrollRect.scrollSensitivity = 28f;
+            scrollRect.viewport = scrollRt;
+
+            // Scrollable vertical content container
+            var listGo = new GameObject("CatalogList", typeof(RectTransform), typeof(VerticalLayoutGroup), typeof(ContentSizeFitter));
+            listGo.transform.SetParent(scrollGo.transform, false);
+            var listRt = listGo.GetComponent<RectTransform>();
+            listRt.anchorMin = new Vector2(0f, 1f);
+            listRt.anchorMax = new Vector2(1f, 1f);
+            listRt.pivot = new Vector2(0.5f, 1f);
+            listRt.anchoredPosition = Vector2.zero;
+            listRt.sizeDelta = new Vector2(0f, 0f);
+
+            var layout = listGo.GetComponent<VerticalLayoutGroup>();
+            layout.spacing = 6f;
+            layout.padding = new RectOffset(6, 6, 6, 6);
+            layout.childControlWidth = true;
+            layout.childControlHeight = false;
+            layout.childForceExpandWidth = true;
+            layout.childForceExpandHeight = false;
+
+            var fitter = listGo.GetComponent<ContentSizeFitter>();
+            fitter.horizontalFit = ContentSizeFitter.FitMode.Unconstrained;
+            fitter.verticalFit = ContentSizeFitter.FitMode.PreferredSize;
+
+            scrollRect.content = listRt;
+            _listContainer = listGo.transform;
+
+            // Close button
+            CreateButton(_panel.transform, "Close", new Vector2(0.5f, 0f), new Vector2(0f, 18f), new Vector2(160f, 36f), Close);
+
+            _panel.SetActive(false);
+        }
+
+        private static void RebuildRows()
+        {
+            if (_panel == null || _listContainer == null)
+            {
+                return;
+            }
+
+            for (int i = 0; i < _itemRows.Count; i++)
+            {
+                if (_itemRows[i] != null)
+                {
+                    Destroy(_itemRows[i]);
+                }
+            }
+            _itemRows.Clear();
+
+            if (_headerText != null)
+            {
+                string roleTitle = _role == TttRole.Traitor
+                    ? "<color=#FF4C4C>TRAITOR</color>"
+                    : "<color=#3B9EFF>DETECTIVE</color>";
+                _headerText.text = $"{roleTitle} EQUIPMENT SHOP  —  Credits: <color=#FFD24C>{_credits}</color>";
+            }
+
+            IReadOnlyList<ShopItemDef> catalog = VikingArsenalFactory.GetShopCatalog();
+
+            bool c4Available = false;
+            if (_role == TttRole.Traitor)
+            {
+                for (int i = 0; i < catalog.Count; i++)
+                {
+                    if (string.Equals(catalog[i].ItemId, TttShopItemIds.RunicC4, StringComparison.Ordinal) &&
+                        ShopTransactionService.IsRoleAllowed(_role, catalog[i].Restriction))
+                    {
+                        bool hasC4Override = TttEffectiveConfig.TryGetShopOverride(TttShopItemIds.RunicC4, out ShopItemOverrideEntry c4Entry);
+                        c4Available = !hasC4Override || c4Entry.Enabled;
+                        break;
+                    }
+                }
+            }
+
+            if (c4Available)
+            {
+                AddC4FuseSliderRow();
+            }
+
+            for (int i = 0; i < catalog.Count; i++)
+            {
+                ShopItemDef item = catalog[i];
+                if (!ShopTransactionService.IsRoleAllowed(_role, item.Restriction))
+                {
+                    continue;
+                }
+
+                bool hasOverride = TttEffectiveConfig.TryGetShopOverride(item.ItemId, out ShopItemOverrideEntry overrideEntry);
+                if (hasOverride && !overrideEntry.Enabled)
+                {
+                    continue;
+                }
+
+                int effectiveCost = (hasOverride && overrideEntry.CreditCost >= 0) ? overrideEntry.CreditCost : item.CreditCost;
+                int effectiveMax = (hasOverride && overrideEntry.MaxPerRound >= 0) ? overrideEntry.MaxPerRound : item.MaxPerRound;
+
+                LocalPurchaseCounts.TryGetValue(item.ItemId, out int bought);
+                bool atLimit = effectiveMax > 0 && bought >= effectiveMax;
+                bool canAfford = _credits >= effectiveCost;
+                bool canBuy = canAfford && !atLimit;
+
+                GameObject row = new GameObject($"ShopRow_{item.ItemId}", typeof(RectTransform), typeof(Image), typeof(Button), typeof(LayoutElement));
+                row.transform.SetParent(_listContainer, false);
+
+                var le = row.GetComponent<LayoutElement>();
+                le.preferredHeight = 56f;
+
+                var bg = row.GetComponent<Image>();
+                bg.color = canBuy
+                    ? new Color(0.16f, 0.18f, 0.22f, 0.92f)
+                    : new Color(0.10f, 0.10f, 0.12f, 0.65f);
+
+                var btn = row.GetComponent<Button>();
+                btn.interactable = canBuy;
+                string capturedId = item.ItemId;
+                btn.onClick.AddListener(() => OnPurchaseClicked(capturedId));
+
+                var labelGo = new GameObject("Label", typeof(RectTransform));
+                labelGo.transform.SetParent(row.transform, false);
+                var labelRt = labelGo.GetComponent<RectTransform>();
+                labelRt.anchorMin = Vector2.zero;
+                labelRt.anchorMax = Vector2.one;
+                labelRt.offsetMin = new Vector2(12f, 4f);
+                labelRt.offsetMax = new Vector2(-12f, -4f);
+
+                var tmp = labelGo.AddComponent<TextMeshProUGUI>();
+                tmp.fontSize = 14f;
+                tmp.richText = true;
+                tmp.alignment = TextAlignmentOptions.MidlineLeft;
+
+                string costBadge = atLimit
+                    ? (effectiveMax == 1 ? "<color=#888888>[OWNED]</color>" : $"<color=#888888>[LIMIT {bought}/{effectiveMax}]</color>")
+                    : canAfford
+                        ? $"<color=#FFD24C>[{effectiveCost} CR]</color>"
+                        : $"<color=#888888>[{effectiveCost} CR]</color>";
+                string stockSuffix = (!atLimit && effectiveMax > 1)
+                    ? $" <color=#99AABB>({bought}/{effectiveMax})</color>"
+                    : string.Empty;
+                string titleColor = canBuy ? "#FFFFFF" : "#888888";
+                string descColor = canBuy ? "#CCCCCC" : "#777777";
+                tmp.text = $"{costBadge} <color={titleColor}><b>{item.DisplayName}</b></color>{stockSuffix}\n<size=12><color={descColor}>{item.Description}</color></size>";
+
+                _itemRows.Add(row);
+            }
+        }
+
+        private static void AddC4FuseSliderRow()
+        {
+            if (_listContainer == null)
+            {
+                return;
+            }
+
+            ClampSelectedC4Fuse();
+            TttConfigSnapshotPacket cfg = TttEffectiveConfig.Current;
+            float minFuse = Mathf.Clamp(cfg.C4FuseMinSeconds, 15f, 90f);
+            float maxFuse = Mathf.Clamp(Mathf.Max(minFuse, cfg.C4FuseMaxSeconds), minFuse, 120f);
+
+            var row = new GameObject("ShopRow_C4FuseSlider", typeof(RectTransform), typeof(Image), typeof(LayoutElement));
+            row.transform.SetParent(_listContainer, false);
+
+            var le = row.GetComponent<LayoutElement>();
+            le.preferredHeight = 46f;
+
+            var rowBg = row.GetComponent<Image>();
+            rowBg.color = new Color(0.22f, 0.12f, 0.12f, 0.90f);
+
+            var labelGo = new GameObject("FuseLabel", typeof(RectTransform));
+            labelGo.transform.SetParent(row.transform, false);
+            var labelRt = labelGo.GetComponent<RectTransform>();
+            labelRt.anchorMin = new Vector2(0f, 0.5f);
+            labelRt.anchorMax = new Vector2(0.48f, 0.5f);
+            labelRt.pivot = new Vector2(0f, 0.5f);
+            labelRt.offsetMin = new Vector2(12f, -16f);
+            labelRt.offsetMax = new Vector2(-4f, 16f);
+
+            var fuseLabel = labelGo.AddComponent<TextMeshProUGUI>();
+            fuseLabel.fontSize = 13f;
+            fuseLabel.richText = true;
+            fuseLabel.alignment = TextAlignmentOptions.MidlineLeft;
+            fuseLabel.text = $"<b>C4 Fuse:</b> <color=#FFD24C>{Mathf.RoundToInt(SelectedC4FuseSeconds)}s</color> <color=#AAAAAA>({Mathf.RoundToInt(minFuse)}-{Mathf.RoundToInt(maxFuse)}s)</color>";
+
+            // Compact Slider
+            var sliderGo = new GameObject("FuseSlider", typeof(RectTransform), typeof(Slider));
+            sliderGo.transform.SetParent(row.transform, false);
+            var sliderRt = sliderGo.GetComponent<RectTransform>();
+            sliderRt.anchorMin = new Vector2(0.50f, 0.5f);
+            sliderRt.anchorMax = new Vector2(1f, 0.5f);
+            sliderRt.pivot = new Vector2(0.5f, 0.5f);
+            sliderRt.offsetMin = new Vector2(4f, -10f);
+            sliderRt.offsetMax = new Vector2(-16f, 10f);
+
+            var trackGo = new GameObject("Background", typeof(RectTransform), typeof(Image));
+            trackGo.transform.SetParent(sliderGo.transform, false);
+            var trackRt = trackGo.GetComponent<RectTransform>();
+            trackRt.anchorMin = new Vector2(0f, 0.35f);
+            trackRt.anchorMax = new Vector2(1f, 0.65f);
+            trackRt.offsetMin = Vector2.zero;
+            trackRt.offsetMax = Vector2.zero;
+            trackGo.GetComponent<Image>().color = new Color(0.10f, 0.10f, 0.12f, 0.95f);
+
+            var fillAreaGo = new GameObject("FillArea", typeof(RectTransform));
+            fillAreaGo.transform.SetParent(sliderGo.transform, false);
+            var fillAreaRt = fillAreaGo.GetComponent<RectTransform>();
+            fillAreaRt.anchorMin = new Vector2(0f, 0.35f);
+            fillAreaRt.anchorMax = new Vector2(1f, 0.65f);
+            fillAreaRt.offsetMin = Vector2.zero;
+            fillAreaRt.offsetMax = Vector2.zero;
+
+            var fillGo = new GameObject("Fill", typeof(RectTransform), typeof(Image));
+            fillGo.transform.SetParent(fillAreaGo.transform, false);
+            var fillRt = fillGo.GetComponent<RectTransform>();
+            fillRt.anchorMin = Vector2.zero;
+            fillRt.anchorMax = Vector2.one;
+            fillRt.offsetMin = Vector2.zero;
+            fillRt.offsetMax = Vector2.zero;
+            fillGo.GetComponent<Image>().color = new Color(0.92f, 0.32f, 0.25f, 0.95f);
+
+            var handleAreaGo = new GameObject("HandleSlideArea", typeof(RectTransform));
+            handleAreaGo.transform.SetParent(sliderGo.transform, false);
+            var handleAreaRt = handleAreaGo.GetComponent<RectTransform>();
+            handleAreaRt.anchorMin = Vector2.zero;
+            handleAreaRt.anchorMax = Vector2.one;
+            handleAreaRt.offsetMin = new Vector2(8f, 0f);
+            handleAreaRt.offsetMax = new Vector2(-8f, 0f);
+
+            var handleGo = new GameObject("Handle", typeof(RectTransform), typeof(Image));
+            handleGo.transform.SetParent(handleAreaGo.transform, false);
+            var handleRt = handleGo.GetComponent<RectTransform>();
+            handleRt.sizeDelta = new Vector2(14f, 20f);
+            var handleImg = handleGo.GetComponent<Image>();
+            handleImg.color = new Color(1f, 0.84f, 0.32f, 1f);
+
+            var slider = sliderGo.GetComponent<Slider>();
+            slider.fillRect = fillRt;
+            slider.handleRect = handleRt;
+            slider.targetGraphic = handleImg;
+            slider.direction = Slider.Direction.LeftToRight;
+            slider.wholeNumbers = true;
+            slider.minValue = minFuse;
+            slider.maxValue = maxFuse;
+            slider.value = Mathf.Round(SelectedC4FuseSeconds);
+            slider.interactable = maxFuse > minFuse;
+            slider.onValueChanged.AddListener(val =>
+            {
+                SelectedC4FuseSeconds = Mathf.Clamp(val, minFuse, maxFuse);
+                fuseLabel.text = $"<b>C4 Fuse:</b> <color=#FFD24C>{Mathf.RoundToInt(SelectedC4FuseSeconds)}s</color> <color=#AAAAAA>({Mathf.RoundToInt(minFuse)}-{Mathf.RoundToInt(maxFuse)}s)</color>";
+            });
+
+            _itemRows.Add(row);
+        }
+
+        private static void OnPurchaseClicked(string itemId)
+        {
+            if (!CanUseShop())
+            {
+                Close();
+                return;
+            }
+
+            if (ZNet.instance != null && ZRoutedRpc.instance != null)
+            {
+                UnicastRpcBus.SendShopPurchase(itemId);
+            }
+
+            // Keep modal open when credits remain; OnCreditsUpdated will refresh or close if 0.
+            ShopItemDef? def = VikingArsenalFactory.FindShopItem(itemId);
+            int effectiveCost = def != null ? def.CreditCost : 0;
+            if (TttEffectiveConfig.TryGetShopOverride(itemId, out ShopItemOverrideEntry entry) && entry.CreditCost >= 0)
+            {
+                effectiveCost = entry.CreditCost;
+            }
+            int expectedRemaining = def != null ? _credits - effectiveCost : 0;
+            if (expectedRemaining <= 0)
+            {
+                Close();
+            }
+        }
+
+        private static void CreateButton(Transform parent, string label, Vector2 anchor, Vector2 anchoredPos, Vector2 size, Action onClick)
+        {
+            var go = new GameObject($"Btn_{label}", typeof(RectTransform), typeof(Image), typeof(Button));
+            go.transform.SetParent(parent, false);
+            var rt = go.GetComponent<RectTransform>();
+            rt.anchorMin = anchor;
+            rt.anchorMax = anchor;
+            rt.pivot = new Vector2(0.5f, 0f);
+            rt.anchoredPosition = anchoredPos;
+            rt.sizeDelta = size;
+
+            var img = go.GetComponent<Image>();
+            img.color = new Color(0.24f, 0.24f, 0.28f, 0.95f);
+
+            var btn = go.GetComponent<Button>();
+            btn.onClick.AddListener(() => onClick());
+
+            var txtGo = new GameObject("Text", typeof(RectTransform));
+            txtGo.transform.SetParent(go.transform, false);
+            var txtRt = txtGo.GetComponent<RectTransform>();
+            txtRt.anchorMin = Vector2.zero;
+            txtRt.anchorMax = Vector2.one;
+            txtRt.offsetMin = Vector2.zero;
+            txtRt.offsetMax = Vector2.zero;
+
+            var tmp = txtGo.AddComponent<TextMeshProUGUI>();
+            tmp.text = label;
+            tmp.fontSize = 16f;
+            tmp.alignment = TextAlignmentOptions.Center;
+            tmp.color = Color.white;
+        }
+
+        private void Awake()
+        {
+            if (_instance != null && _instance != this)
+            {
+                Destroy(gameObject);
+                return;
+            }
+
+            WireEvents();
+        }
+
+        private void Update()
+        {
+            if (!IsEnabled || ZNet.instance == null || Player.m_localPlayer == null)
+            {
+                return;
+            }
+
+            if (IsOpen && Input.GetKeyDown(KeyCode.Escape))
+            {
+                LastEscapeConsumedFrame = Time.frameCount;
+                AnonymityHudPatches.MarkEscapeConsumed();
+                Close();
+                return;
+            }
+
+            if (IsInputBlockedByGameUi())
+            {
+                return;
+            }
+
+            KeyCode buyKey = TttConfig.Instance?.BuyMenuKeyCode ?? KeyCode.C;
+            if (Input.GetKeyDown(buyKey))
+            {
+                Toggle();
+            }
+
+            KeyCode disgKey = TttConfig.Instance?.DisguiserKeyCode ?? KeyCode.B;
+            if (Input.GetKeyDown(disgKey) && _isAlive && _role == TttRole.Traitor)
+            {
+                bool active = ShopTransactionService.ToggleLocalDisguiser();
+                if (ShopTransactionService.LocalOwnsDisguiser)
+                {
+                    Player.m_localPlayer.Message(
+                        MessageHud.MessageType.TopLeft,
+                        active ? "Disguiser: ACTIVE" : "Disguiser: OFF");
+                }
+            }
+        }
+
+        private static bool IsInputBlockedByGameUi()
+        {
+            if (Chat.instance != null && Chat.instance.HasFocus())
+            {
+                return true;
+            }
+
+            return Console.IsVisible() ||
+                   Menu.IsVisible() ||
+                   InventoryGui.IsVisible() ||
+                   TextInput.IsVisible() ||
+                   CorpseInspectModal.IsOpen ||
+                   ShopTransactionService.TttArsenalRuntime.IsDefuseModalOpen ||
+                   ScoreboardModal.IsPostSummaryInteractive;
+        }
+    }
+}

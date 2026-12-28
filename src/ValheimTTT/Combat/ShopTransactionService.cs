@@ -1,0 +1,3338 @@
+using System;
+using System.Collections.Generic;
+using System.Security.Cryptography;
+using HarmonyLib;
+using Jotunn.Managers;
+using UnityEngine;
+using ValheimTTT.Config;
+using ValheimTTT.Core;
+using ValheimTTT.Death;
+using ValheimTTT.Network;
+using ValheimTTT.Server;
+using ValheimTTT.UI;
+
+namespace ValheimTTT.Combat
+{
+    public static class ShopTransactionService
+    {
+        private const float C4FuseSeconds = 45f;
+        private const float C4BlastRadiusMeters = 12f;
+        private const float InteractMaxDistanceMeters = 5.0f;
+        private const float DeployMaxDistanceMeters = 4.5f;
+        private const float DefaultHealingStationPoolHp = 200f;
+        private const float GoldenCrossbowMaxRangeMeters = 45f;
+        private const float TeleporterMarkMaxRangeMeters = 15f;
+        private const float TeleporterCooldownSeconds = 20f;
+        private const float CrowbarShoveCooldownSeconds = 8f;
+        private const float FlareGunRangeMeters = 15.0f;
+        private const float BinocularsRangeMeters = 26.0f;
+        private const float CorpseMineRangeMeters = 4.5f;
+        private const float DiscombobulatorMaxThrowRangeMeters = 60.0f;
+        private const float FrostCrossbowMaxRangeMeters = 115.0f;
+
+        private const string DecoyDestroyItemId = "TTT_DecoyDestroy";
+        internal const string DiscombobulatorBlastItemId = "TTT_DiscombobulatorBlast";
+        internal const string FrostCryoHitPrefix = "TTT_FrostCryoHit:";
+
+        private static readonly string[] RunicC4VisualPrefabs = { "piece_chest_wood", "Barrel", "BombOoze" };
+        private static readonly string[] DecoyVisualPrefabs = { "guard_stone", "piece_dvergr_pole" };
+        private static readonly string[] HealingStationVisualPrefabs = { "piece_artisanstation", "fermenter", "piece_cauldron" };
+
+        private sealed class ServerC4Entry
+        {
+            public int Uid { get; set; }
+            public float X { get; set; }
+            public float Y { get; set; }
+            public float Z { get; set; }
+            public float ExpireWorldTime { get; set; }
+            public ulong OwnerSteamId { get; set; }
+            public int SafeWireIndex { get; set; }
+        }
+
+        private sealed class ServerStationEntry
+        {
+            public int Uid { get; set; }
+            public float X { get; set; }
+            public float Y { get; set; }
+            public float Z { get; set; }
+            public float RemainingPool { get; set; }
+        }
+
+        private sealed class ServerDecoyEntry
+        {
+            public int Uid { get; set; }
+            public ulong OwnerSteamId { get; set; }
+            public float X { get; set; }
+            public float Y { get; set; }
+            public float Z { get; set; }
+        }
+
+        private sealed class ServerRiggedArbalestEntry
+        {
+            public long FullZdoUserId { get; set; }
+            public uint ZdoUserId { get; set; }
+            public uint ZdoId { get; set; }
+            public int HintUid { get; set; }
+            public ulong PlanterSteamId { get; set; }
+            public float X { get; set; }
+            public float Y { get; set; }
+            public float Z { get; set; }
+        }
+
+        private static readonly RandomNumberGenerator SecureRng = RandomNumberGenerator.Create();
+
+        private static readonly Dictionary<(ulong SteamId, string ItemId), int> PurchaseCounts =
+            new Dictionary<(ulong SteamId, string ItemId), int>();
+
+        private static readonly Dictionary<(ulong SteamId, string ItemId), int> ServerDeployedCounts =
+            new Dictionary<(ulong SteamId, string ItemId), int>();
+
+        private static readonly Dictionary<int, ServerC4Entry> ServerC4Entries =
+            new Dictionary<int, ServerC4Entry>();
+
+        private static readonly Dictionary<int, ServerStationEntry> ServerStationEntries =
+            new Dictionary<int, ServerStationEntry>();
+
+        private static readonly Dictionary<int, ServerDecoyEntry> ServerDecoyEntries =
+            new Dictionary<int, ServerDecoyEntry>();
+
+        // Server-RAM-only tracking for genuine TTT_Arbalest ItemDrop ZDOs deployed as Misfire Crossbow traps.
+        // Keyed by pure-C# (uint ZdoUserId, uint ZdoId) so net8.0 xUnit tests never load assembly_valheim in .cctor.
+        private static readonly Dictionary<(uint UserId, uint Id), ServerRiggedArbalestEntry> _riggedArbalestZdos =
+            new Dictionary<(uint UserId, uint Id), ServerRiggedArbalestEntry>();
+
+        private static readonly Dictionary<ulong, float> TeleporterNextReadyBySteamId =
+            new Dictionary<ulong, float>();
+
+        private static readonly Dictionary<ulong, float> HealStationNextAllowedBySteamId =
+            new Dictionary<ulong, float>();
+
+        private static readonly Dictionary<int, TttRunicC4Behaviour> ActiveC4ByUid =
+            new Dictionary<int, TttRunicC4Behaviour>();
+
+        private static readonly Dictionary<int, TttHealingStationBehaviour> ActiveStationsByUid =
+            new Dictionary<int, TttHealingStationBehaviour>();
+
+        private static readonly Dictionary<int, TttDecoyTotemBehaviour> ActiveDecoysByUid =
+            new Dictionary<int, TttDecoyTotemBehaviour>();
+
+        private static readonly HashSet<int> KnownRiggedWeaponHints = new HashSet<int>();
+
+        private static readonly Dictionary<uint, Material> FallbackMaterialsByColor = new Dictionary<uint, Material>();
+        private static AudioClip? _sharedSmiteClip;
+        private static int _solidLosMask;
+
+        private static int _nextDeployUid = 1;
+        private static bool _serverEventsWired;
+        private static bool _clientEventsWired;
+        private static float _nextCrowbarShoveTime;
+        private static int _localFrostCrossbowShotsRemaining;
+
+        public static bool LocalOwnsDisguiser { get; private set; }
+        public static bool LocalDisguiserActive { get; private set; }
+        public static bool LocalOwnsDefuser { get; private set; }
+        public static bool LocalOwnsRadar { get; private set; }
+        public static bool LocalOwnsCorpseBag { get; private set; }
+
+        private static bool IsEnabled => TttSessionGate.IsActiveOrHeadlessTest;
+
+        /// <summary>
+        /// Pure-C# server-authoritative C4 wire verification helper.
+        /// Wire index -1 requires HasDefuser (100% safe); indices 0..3 must match server-random safeWireIndex.
+        /// </summary>
+        internal static bool ValidateC4WireAttempt(int submittedWireIndex, int safeWireIndex, bool hasDefuser)
+        {
+            if (submittedWireIndex == -1)
+            {
+                return hasDefuser;
+            }
+
+            if (submittedWireIndex < 0 || submittedWireIndex > 3 || safeWireIndex < 0 || safeWireIndex > 3)
+            {
+                return false;
+            }
+
+            return submittedWireIndex == safeWireIndex;
+        }
+
+        /// <summary>
+        /// Pure-C# server-side placement/interaction distance validator.
+        /// </summary>
+        internal static bool ValidateDeployDistance(
+            float playerX, float playerY, float playerZ,
+            float targetX, float targetY, float targetZ,
+            float maxDistanceMeters = DeployMaxDistanceMeters)
+        {
+            if (maxDistanceMeters < 0f ||
+                float.IsNaN(maxDistanceMeters) || float.IsInfinity(maxDistanceMeters) ||
+                float.IsNaN(playerX) || float.IsNaN(playerY) || float.IsNaN(playerZ) ||
+                float.IsNaN(targetX) || float.IsNaN(targetY) || float.IsNaN(targetZ) ||
+                float.IsInfinity(playerX) || float.IsInfinity(playerY) || float.IsInfinity(playerZ) ||
+                float.IsInfinity(targetX) || float.IsInfinity(targetY) || float.IsInfinity(targetZ))
+            {
+                return false;
+            }
+
+            double dx = (double)playerX - targetX;
+            double dy = (double)playerY - targetY;
+            double dz = (double)playerZ - targetZ;
+            double distSq = dx * dx + dy * dy + dz * dz;
+            double maxSq = (double)maxDistanceMeters * maxDistanceMeters + 1e-4;
+            return distSq <= maxSq;
+        }
+
+        private static int NextSecureWireIndex()
+        {
+            byte[] buf = new byte[1];
+            SecureRng.GetBytes(buf);
+            return buf[0] & 3;
+        }
+
+        public static void CopyActiveC4Markers(List<(Vector3 Position, float RemainingFuse)> dest)
+        {
+            if (dest == null)
+            {
+                return;
+            }
+
+            dest.Clear();
+            foreach (TttRunicC4Behaviour c4 in ActiveC4ByUid.Values)
+            {
+                if (c4 != null && !c4.IsResolved)
+                {
+                    dest.Add((c4.transform.position, c4.RemainingFuse));
+                }
+            }
+        }
+
+        internal static bool IsKnownRiggedWeaponHint(int uid) => KnownRiggedWeaponHints.Contains(uid);
+
+        public static void EnsureServerEventsWired()
+        {
+            if (_serverEventsWired)
+            {
+                return;
+            }
+
+            _serverEventsWired = true;
+            UnicastRpcBus.OnServerDeployShopObject -= HandleServerDeployShopObject;
+            UnicastRpcBus.OnServerDefuseC4Wire -= HandleServerDefuseC4Wire;
+            UnicastRpcBus.OnServerHealStationUse -= HandleServerHealStationUse;
+            UnicastRpcBus.OnServerSpecialGadget -= HandleServerSpecialGadget;
+            UnicastRpcBus.OnServerMisfirePickupClaim -= HandleServerMisfirePickupClaim;
+
+            UnicastRpcBus.OnServerDeployShopObject += HandleServerDeployShopObject;
+            UnicastRpcBus.OnServerDefuseC4Wire += HandleServerDefuseC4Wire;
+            UnicastRpcBus.OnServerHealStationUse += HandleServerHealStationUse;
+            UnicastRpcBus.OnServerSpecialGadget += HandleServerSpecialGadget;
+            UnicastRpcBus.OnServerMisfirePickupClaim += HandleServerMisfirePickupClaim;
+        }
+
+        public static void WireEvents()
+        {
+            EnsureServerEventsWired();
+
+            if (!_clientEventsWired)
+            {
+                _clientEventsWired = true;
+                UnicastRpcBus.OnGrantShopItemReceived -= GrantItemToLocalPlayer;
+                UnicastRpcBus.OnSyncDeployedObjectReceived -= HandleClientSyncDeployedObject;
+                UnicastRpcBus.OnRoundStateReceived -= HandleClientRoundState;
+                UnicastRpcBus.OnTraitorHazardHintsReceived -= HandleClientTraitorHazardHints;
+
+                UnicastRpcBus.OnGrantShopItemReceived += GrantItemToLocalPlayer;
+                UnicastRpcBus.OnSyncDeployedObjectReceived += HandleClientSyncDeployedObject;
+                UnicastRpcBus.OnRoundStateReceived += HandleClientRoundState;
+                UnicastRpcBus.OnTraitorHazardHintsReceived += HandleClientTraitorHazardHints;
+            }
+
+            if (!GUIManager.IsHeadless())
+            {
+                TttArsenalRuntime.EnsureCreated();
+            }
+        }
+
+        private const float DiscombobulatorCooldownSeconds = 2.0f;
+        private const int DiscombobulatorMaxBlastsPerRound = 4;
+
+        private static readonly Dictionary<ulong, float> DiscombobulatorLastUseBySteamId = new Dictionary<ulong, float>();
+        private static readonly Dictionary<ulong, int> DiscombobulatorRoundUsesBySteamId = new Dictionary<ulong, int>();
+
+        internal static bool CanUseDiscombobulatorBlast(
+            TttRole senderRole,
+            TttGameMode activeMode,
+            RoundMutator activeMutators,
+            float nowWorldTime,
+            float lastUseWorldTime,
+            int roundUsesSoFar)
+        {
+            if (senderRole == TttRole.Jester || senderRole == TttRole.Infected)
+            {
+                return false;
+            }
+
+            if (activeMode == TttGameMode.Murder || activeMode == TttGameMode.Duel)
+            {
+                return false;
+            }
+
+            if ((activeMutators & RoundMutator.GoldenCrossbowsOnly) != 0)
+            {
+                return false;
+            }
+
+            if (roundUsesSoFar >= DiscombobulatorMaxBlastsPerRound)
+            {
+                return false;
+            }
+
+            if (lastUseWorldTime >= 0f && (nowWorldTime - lastUseWorldTime) < DiscombobulatorCooldownSeconds)
+            {
+                return false;
+            }
+
+            return true;
+        }
+
+        public static void ResetRoundState()
+        {
+            PurchaseCounts.Clear();
+            ServerDeployedCounts.Clear();
+            ServerC4Entries.Clear();
+            ServerStationEntries.Clear();
+            ServerDecoyEntries.Clear();
+            _riggedArbalestZdos.Clear();
+            TeleporterNextReadyBySteamId.Clear();
+            HealStationNextAllowedBySteamId.Clear();
+            DiscombobulatorLastUseBySteamId.Clear();
+            DiscombobulatorRoundUsesBySteamId.Clear();
+            ClearDeployedObjects();
+            LocalOwnsDisguiser = false;
+            LocalDisguiserActive = false;
+            LocalOwnsDefuser = false;
+            LocalOwnsRadar = false;
+            LocalOwnsCorpseBag = false;
+            KnownRiggedWeaponHints.Clear();
+            _nextCrowbarShoveTime = 0f;
+            _localFrostCrossbowShotsRemaining = 0;
+            VitalsNormalizationPatches.ResetAllBodyArmor();
+        }
+
+        public static void ResetLocalClientState()
+        {
+            ClearDeployedObjects();
+            LocalOwnsDisguiser = false;
+            LocalDisguiserActive = false;
+            LocalOwnsDefuser = false;
+            LocalOwnsRadar = false;
+            LocalOwnsCorpseBag = false;
+            KnownRiggedWeaponHints.Clear();
+            _nextCrowbarShoveTime = 0f;
+            _localFrostCrossbowShotsRemaining = 0;
+            VitalsNormalizationPatches.LocalHasBodyArmor = false;
+            VitalsNormalizationPatches.ResetLocalEffects();
+            GameCamera.instance?.ResetTempFOV();
+        }
+
+        private static void HandleClientRoundState(RoundStatePacket pkt)
+        {
+            if (pkt != null && (pkt.Phase == RoundPhase.Wait || pkt.Phase == RoundPhase.Prep))
+            {
+                ResetLocalClientState();
+            }
+        }
+
+        private static void HandleClientTraitorHazardHints(int[] trappedCorpseUids, int[] riggedWeaponUids)
+        {
+            KnownRiggedWeaponHints.Clear();
+            if (riggedWeaponUids != null)
+            {
+                for (int i = 0; i < riggedWeaponUids.Length; i++)
+                {
+                    KnownRiggedWeaponHints.Add(riggedWeaponUids[i]);
+                }
+            }
+        }
+
+        private static void ClearDeployedObjects()
+        {
+            foreach (TttRunicC4Behaviour c4 in ActiveC4ByUid.Values)
+            {
+                if (c4 != null)
+                {
+                    UnityEngine.Object.Destroy(c4.gameObject);
+                }
+            }
+            ActiveC4ByUid.Clear();
+
+            foreach (TttHealingStationBehaviour st in ActiveStationsByUid.Values)
+            {
+                if (st != null)
+                {
+                    UnityEngine.Object.Destroy(st.gameObject);
+                }
+            }
+            ActiveStationsByUid.Clear();
+
+            foreach (TttDecoyTotemBehaviour dec in ActiveDecoysByUid.Values)
+            {
+                if (dec != null)
+                {
+                    UnityEngine.Object.Destroy(dec.gameObject);
+                }
+            }
+            ActiveDecoysByUid.Clear();
+
+            TttArsenalRuntime.CloseDefuseModal();
+        }
+
+        public static bool ToggleLocalDisguiser()
+        {
+            if (!LocalOwnsDisguiser)
+            {
+                return false;
+            }
+
+            LocalDisguiserActive = !LocalDisguiserActive;
+            Player? local = Player.m_localPlayer;
+            if (local != null && ReticleHealthBracketPatches.TryResolveSteamId(local, out ulong localSteamId))
+            {
+                ReticleHealthBracketPatches.SetPlayerDisguised(localSteamId, LocalDisguiserActive);
+            }
+
+            if (ZNet.instance != null && ZRoutedRpc.instance != null)
+            {
+                UnicastRpcBus.SendToggleDisguiser();
+            }
+
+            return LocalDisguiserActive;
+        }
+
+        public static bool TryProcessPurchase(
+            PlayerSessionState buyer,
+            string itemId,
+            out ShopItemDef? purchased,
+            out string failReason)
+        {
+            EnsureServerEventsWired();
+
+            purchased = null;
+            if (buyer == null)
+            {
+                failReason = "Invalid buyer session.";
+                return false;
+            }
+
+            if (!buyer.IsAlive)
+            {
+                failReason = "Dead players cannot purchase equipment.";
+                return false;
+            }
+
+            if (RoundStateMachine.Instance.ActiveGameMode != TttGameMode.ClassicTtt)
+            {
+                failReason = "Equipment shop is only available in Classic TTT.";
+                return false;
+            }
+
+            if (buyer.Role != TttRole.Traitor && buyer.Role != TttRole.Detective)
+            {
+                failReason = "Only Traitors and Detectives have access to the equipment shop.";
+                return false;
+            }
+
+            ShopItemDef? item = VikingArsenalFactory.FindShopItem(itemId);
+            if (item == null)
+            {
+                failReason = "Unknown shop item.";
+                return false;
+            }
+
+            if (!IsRoleAllowed(buyer.Role, item.Restriction))
+            {
+                failReason = "Your role cannot purchase this item.";
+                return false;
+            }
+
+            int effectiveCost = item.CreditCost;
+            int effectiveMaxPerRound = item.MaxPerRound;
+            if (TttEffectiveConfig.TryGetShopOverride(item.ItemId, out ShopItemOverrideEntry overrideEntry) &&
+                overrideEntry != null)
+            {
+                if (!overrideEntry.Enabled)
+                {
+                    failReason = "This item is disabled by server configuration.";
+                    return false;
+                }
+
+                if (overrideEntry.CreditCost >= 0)
+                {
+                    effectiveCost = overrideEntry.CreditCost;
+                }
+
+                if (overrideEntry.MaxPerRound >= 0)
+                {
+                    effectiveMaxPerRound = overrideEntry.MaxPerRound;
+                }
+            }
+
+            var key = (buyer.SteamId, item.ItemId);
+            PurchaseCounts.TryGetValue(key, out int count);
+            if (effectiveMaxPerRound > 0 && count >= effectiveMaxPerRound)
+            {
+                failReason = "Round purchase limit reached for this item.";
+                return false;
+            }
+
+            if (buyer.Credits < effectiveCost)
+            {
+                failReason = "Insufficient credits.";
+                return false;
+            }
+
+            buyer.Credits -= effectiveCost;
+            PurchaseCounts[key] = count + 1;
+
+            ApplyServerPurchaseFlags(buyer, item.ItemId);
+
+            if (ZNet.instance != null && ZRoutedRpc.instance != null && buyer.PeerId != 0)
+            {
+                UnicastRpcBus.SendGrantShopItem(buyer.PeerId, item.PrefabName);
+                UnicastRpcBus.SendCreditUpdate(buyer.PeerId, buyer.Credits, $"PURCHASE:{item.ItemId}");
+            }
+
+            purchased = item;
+            failReason = string.Empty;
+            return true;
+        }
+
+        private static void ApplyServerPurchaseFlags(PlayerSessionState buyer, string itemId)
+        {
+            switch (itemId)
+            {
+                case TttShopItemIds.BodyArmor:
+                    buyer.HasBodyArmor = true;
+                    buyer.ShadowArmor = Math.Max(0f, RoundStateMachine.Instance.Settings.BodyArmorValue);
+                    break;
+
+                case TttShopItemIds.Disguiser:
+                    buyer.HasDisguiser = true;
+                    buyer.DisguiserActive = true;
+                    RoundStateMachine.Instance.BroadcastDisguiserSyncFiltered(buyer.SteamId, true, includeProximityNonTraitors: true);
+                    break;
+
+                case TttShopItemIds.Binoculars:
+                    buyer.HasBinoculars = true;
+                    break;
+
+                case TttShopItemIds.AssassinDagger:
+                    buyer.HasAssassinDagger = true;
+                    break;
+
+                case TttShopItemIds.DnaScanner:
+                    buyer.HasDnaScanner = true;
+                    break;
+
+                case TttShopItemIds.Radar:
+                    buyer.HasRadar = true;
+                    buyer.NextRadarPingWorldTime = 0f;
+                    break;
+
+                case TttShopItemIds.Defuser:
+                    buyer.HasDefuser = true;
+                    break;
+
+                case TttShopItemIds.FlareGun:
+                    buyer.HasFlareGun = true;
+                    break;
+
+                case TttShopItemIds.MisfireCrossbow:
+                    buyer.HasMisfireCrossbow = true;
+                    break;
+
+                case TttShopItemIds.CorpseBag:
+                    buyer.HasCorpseBag = true;
+                    break;
+
+                case TttShopItemIds.CorpseMine:
+                    buyer.HasCorpseMine = true;
+                    break;
+
+                case TttShopItemIds.Harpoon:
+                    buyer.HasHarpoon = true;
+                    break;
+
+                case TttShopItemIds.GoldenCrossbow:
+                    buyer.HasGoldenCrossbow = true;
+                    break;
+
+                case TttShopItemIds.FrostCrossbow:
+                    buyer.HasFrostCrossbow = true;
+                    buyer.FrostCrossbowShotsRemaining = 2;
+                    break;
+
+                case TttShopItemIds.Teleporter:
+                    buyer.TeleporterCharges = 3;
+                    break;
+            }
+        }
+
+        public static bool IsRoleAllowed(TttRole role, ShopRoleRestriction restriction)
+        {
+            return restriction switch
+            {
+                ShopRoleRestriction.TraitorOnly => role == TttRole.Traitor,
+                ShopRoleRestriction.DetectiveOnly => role == TttRole.Detective,
+                ShopRoleRestriction.TraitorOrDetective => role == TttRole.Traitor || role == TttRole.Detective,
+                _ => false
+            };
+        }
+
+        public static void GrantItemToLocalPlayer(string prefabName)
+        {
+            if (string.IsNullOrEmpty(prefabName))
+            {
+                return;
+            }
+
+            if (string.Equals(prefabName, TttShopItemIds.BodyArmor, StringComparison.Ordinal))
+            {
+                VitalsNormalizationPatches.LocalHasBodyArmor = true;
+                float armorVal = Mathf.Max(0f, TttEffectiveConfig.Current.BodyArmorValue);
+                Player.m_localPlayer?.Message(MessageHud.MessageType.Center, $"Body Armor Equipped (+{armorVal:0} Armor)");
+                return;
+            }
+
+            if (string.Equals(prefabName, TttShopItemIds.Disguiser, StringComparison.Ordinal))
+            {
+                LocalOwnsDisguiser = true;
+                LocalDisguiserActive = true;
+                string disgKey = TttConfig.Instance?.DisguiserKey.Value ?? "B";
+                if (Player.m_localPlayer != null)
+                {
+                    if (ReticleHealthBracketPatches.TryResolveSteamId(Player.m_localPlayer, out ulong sid))
+                    {
+                        ReticleHealthBracketPatches.SetPlayerDisguised(sid, true);
+                    }
+                    Player.m_localPlayer.Message(MessageHud.MessageType.Center, $"Disguiser Acquired (Press {disgKey} to toggle)");
+                }
+
+                return;
+            }
+
+            if (string.Equals(prefabName, TttShopItemIds.Radar, StringComparison.Ordinal))
+            {
+                LocalOwnsRadar = true;
+                int radarSec = Mathf.RoundToInt(TttEffectiveConfig.Current.RadarIntervalSeconds);
+                Player.m_localPlayer?.Message(MessageHud.MessageType.Center, $"Odin's Raven Radar Active ({radarSec}s pulses)");
+                return;
+            }
+
+            if (string.Equals(prefabName, TttShopItemIds.Defuser, StringComparison.Ordinal))
+            {
+                LocalOwnsDefuser = true;
+                Player.m_localPlayer?.Message(MessageHud.MessageType.Center, "Runic Wire Defuser Acquired (100% Safe C4 Disarm)");
+                return;
+            }
+
+            if (string.Equals(prefabName, TttShopItemIds.CorpseBag, StringComparison.Ordinal))
+            {
+                LocalOwnsCorpseBag = true;
+                string bagKey = TttConfig.Instance?.CorpseBagKey.Value ?? "J";
+                Player.m_localPlayer?.Message(MessageHud.MessageType.Center, $"Hel's Shroud Body Bag Acquired (Press {bagKey} on corpse)");
+                return;
+            }
+
+            Player? local = Player.m_localPlayer;
+            ObjectDB? db = ObjectDB.instance;
+            if (local == null || db == null)
+            {
+                return;
+            }
+
+            GameObject? prefab = db.GetItemPrefab(prefabName);
+            if (prefab == null)
+            {
+                return;
+            }
+
+            Inventory? inv = local.GetInventory();
+            if (inv == null)
+            {
+                return;
+            }
+
+            if (string.Equals(prefabName, TttWeaponIds.DraugrClaws, StringComparison.Ordinal))
+            {
+                List<ItemDrop.ItemData> existingItems = inv.GetAllItems();
+                for (int i = existingItems.Count - 1; i >= 0; i--)
+                {
+                    ItemDrop.ItemData existing = existingItems[i];
+                    if (existing == null)
+                    {
+                        continue;
+                    }
+
+                    string? dropName = existing.m_dropPrefab != null ? existing.m_dropPrefab.name : null;
+                    bool isBlockedType = existing.m_shared != null &&
+                                         (existing.m_shared.m_itemType == ItemDrop.ItemData.ItemType.Ammo ||
+                                          existing.m_shared.m_itemType == ItemDrop.ItemData.ItemType.Bow);
+                    if (SilentDeathPatches.IsInfectedBlockedWeaponPrefab(dropName) || isBlockedType)
+                    {
+                        local.UnequipItem(existing, triggerEquipEffects: false);
+                        inv.RemoveItem(existing);
+                    }
+                }
+            }
+
+            inv.AddItem(prefab, 1);
+
+            if (string.Equals(prefabName, TttWeaponIds.DraugrClaws, StringComparison.Ordinal))
+            {
+                List<ItemDrop.ItemData> afterAdd = inv.GetAllItems();
+                for (int i = 0; i < afterAdd.Count; i++)
+                {
+                    ItemDrop.ItemData item = afterAdd[i];
+                    if (item?.m_dropPrefab != null &&
+                        string.Equals(item.m_dropPrefab.name, TttWeaponIds.DraugrClaws, StringComparison.OrdinalIgnoreCase))
+                    {
+                        local.EquipItem(item, triggerEquipEffects: false);
+                        break;
+                    }
+                }
+            }
+
+            // Grant matched ammunition so purchased ranged items are immediately usable.
+            if (string.Equals(prefabName, TttShopItemIds.SilencedBow, StringComparison.Ordinal))
+            {
+                GameObject? arrowPrefab = db.GetItemPrefab("ArrowWood");
+                if (arrowPrefab != null)
+                {
+                    inv.AddItem(arrowPrefab, 24);
+                }
+            }
+            else if (string.Equals(prefabName, TttShopItemIds.GoldenCrossbow, StringComparison.Ordinal))
+            {
+                GameObject? boltPrefab = db.GetItemPrefab("BoltBone");
+                if (boltPrefab != null)
+                {
+                    inv.AddItem(boltPrefab, 1);
+                }
+            }
+            else if (string.Equals(prefabName, TttShopItemIds.FrostCrossbow, StringComparison.Ordinal))
+            {
+                _localFrostCrossbowShotsRemaining = 2;
+                GameObject? boltPrefab = db.GetItemPrefab("BoltBone");
+                if (boltPrefab != null)
+                {
+                    inv.AddItem(boltPrefab, 2);
+                }
+            }
+            else if (string.Equals(prefabName, "TTT_Arbalest", StringComparison.Ordinal))
+            {
+                GameObject? boltPrefab = db.GetItemPrefab("BoltBone");
+                if (boltPrefab != null)
+                {
+                    inv.AddItem(boltPrefab, 8);
+                }
+            }
+            else if (string.Equals(prefabName, TttWeaponIds.MurderCrossbow, StringComparison.Ordinal))
+            {
+                GameObject? boltPrefab = db.GetItemPrefab("BoltBone");
+                if (boltPrefab != null)
+                {
+                    inv.AddItem(boltPrefab, 12);
+                }
+            }
+            else if (string.Equals(prefabName, TttWeaponIds.InstagibCrossbow, StringComparison.Ordinal))
+            {
+                GameObject? boltPrefab = db.GetItemPrefab("BoltBone");
+                if (boltPrefab != null)
+                {
+                    inv.AddItem(boltPrefab, 20);
+                }
+            }
+
+            ShopItemDef? def = VikingArsenalFactory.FindShopItem(prefabName);
+            string displayName = def != null ? def.DisplayName : prefabName;
+            local.Message(MessageHud.MessageType.Center, $"Received {displayName}");
+        }
+
+        public static void ConsumeLocalFrostCrossbowShot(Player shooter, ItemDrop.ItemData weapon)
+        {
+            if (shooter == null || weapon == null)
+            {
+                return;
+            }
+
+            if (_localFrostCrossbowShotsRemaining <= 0)
+            {
+                _localFrostCrossbowShotsRemaining = 2;
+            }
+
+            _localFrostCrossbowShotsRemaining--;
+            if (_localFrostCrossbowShotsRemaining <= 0)
+            {
+                _localFrostCrossbowShotsRemaining = 0;
+                Inventory? inv = shooter.GetInventory();
+                if (inv != null)
+                {
+                    shooter.UnequipItem(weapon, triggerEquipEffects: false);
+                    inv.RemoveOneItem(weapon);
+                }
+            }
+        }
+
+        public static void NotifyLocalFrostCrossbowHit(ulong targetSteamId, Vector3 hitPoint)
+        {
+            if (targetSteamId == 0UL || ZNet.instance == null || ZRoutedRpc.instance == null)
+            {
+                return;
+            }
+
+            UnicastRpcBus.SendDeployShopObject(
+                FrostCryoHitPrefix + targetSteamId.ToString(System.Globalization.CultureInfo.InvariantCulture),
+                hitPoint.x,
+                hitPoint.y,
+                hitPoint.z);
+        }
+
+        internal static float ClampC4FuseSeconds(float requestedSeconds, float minSeconds, float maxSeconds)
+        {
+            float safeMin = (float.IsNaN(minSeconds) || float.IsInfinity(minSeconds) || minSeconds < 10f)
+                ? 30f
+                : minSeconds;
+            float safeMax = (float.IsNaN(maxSeconds) || float.IsInfinity(maxSeconds) || maxSeconds < safeMin)
+                ? Math.Max(safeMin, 60f)
+                : maxSeconds;
+            float safeReq = (float.IsNaN(requestedSeconds) || float.IsInfinity(requestedSeconds) || requestedSeconds <= 0f)
+                ? C4FuseSeconds
+                : requestedSeconds;
+
+            if (safeReq < safeMin) return safeMin;
+            if (safeReq > safeMax) return safeMax;
+            return safeReq;
+        }
+
+        private static void HandleServerDeployShopObject(ulong senderSteamId, string itemId, float x, float y, float z)
+        {
+            if (ZNet.instance == null || !ZNet.instance.IsServer())
+            {
+                return;
+            }
+
+            RoundStateMachine fsm = RoundStateMachine.Instance;
+            bool isPostPvp = fsm.CurrentPhase == RoundPhase.Post && fsm.Settings.PostRoundPvpEnabled;
+            if (fsm.CurrentPhase != RoundPhase.Active && !isPostPvp)
+            {
+                return;
+            }
+
+            if (!fsm.TryGetSession(senderSteamId, out PlayerSessionState sender) || !sender.IsAlive)
+            {
+                return;
+            }
+
+            // Discombobulator knockback impulse broadcast + server shove attribution for void falls.
+            if (string.Equals(itemId, DiscombobulatorBlastItemId, StringComparison.Ordinal))
+            {
+                float nowBlast = (float)ZNet.instance.GetTimeSeconds();
+                float lastUse = DiscombobulatorLastUseBySteamId.TryGetValue(senderSteamId, out float prevUse) ? prevUse : -100f;
+                int roundUses = DiscombobulatorRoundUsesBySteamId.TryGetValue(senderSteamId, out int prevUses) ? prevUses : 0;
+
+                if (!CanUseDiscombobulatorBlast(
+                        sender.Role,
+                        fsm.ActiveGameMode,
+                        fsm.ActiveMutators,
+                        nowBlast,
+                        lastUse,
+                        roundUses))
+                {
+                    return;
+                }
+
+                if (!ValidateDeployDistance(sender.LastX, sender.LastY, sender.LastZ, x, y, z, DiscombobulatorMaxThrowRangeMeters))
+                {
+                    return;
+                }
+
+                DiscombobulatorLastUseBySteamId[senderSteamId] = nowBlast;
+                DiscombobulatorRoundUsesBySteamId[senderSteamId] = roundUses + 1;
+
+                foreach (PlayerSessionState s in fsm.Sessions.Values)
+                {
+                    if (!s.IsAlive || s.SteamId == senderSteamId)
+                    {
+                        continue;
+                    }
+
+                    if (ValidateDeployDistance(s.LastX, s.LastY, s.LastZ, x, y, z, VikingArsenalFactory.DiscombobulatorRadiusMeters))
+                    {
+                        s.LastDamagedBySteamId = senderSteamId;
+                        s.LastDamagedWorldTime = nowBlast;
+                        s.LastDamagedWeapon = "Discombobulator";
+                    }
+                }
+
+                UnicastRpcBus.SendSyncDeployedObjectAll(0, TttWeaponIds.Discombobulator, x, y, z, stateFlag: 1);
+                return;
+            }
+
+            // Frost Cryo-Taser hit: server-verified 2-shot charge decrement + 4.0s 60% slow unicast to victim.
+            if (itemId.StartsWith(FrostCryoHitPrefix, StringComparison.Ordinal))
+            {
+                if (!sender.HasFrostCrossbow || sender.FrostCrossbowShotsRemaining <= 0)
+                {
+                    return;
+                }
+
+                string rawTarget = itemId.Substring(FrostCryoHitPrefix.Length);
+                if (!ulong.TryParse(rawTarget, System.Globalization.NumberStyles.Integer, System.Globalization.CultureInfo.InvariantCulture, out ulong targetSteamId) ||
+                    targetSteamId == 0UL ||
+                    targetSteamId == senderSteamId)
+                {
+                    return;
+                }
+
+                if (!fsm.TryGetSession(targetSteamId, out PlayerSessionState target) || !target.IsAlive)
+                {
+                    return;
+                }
+
+                if (!ValidateDeployDistance(sender.LastX, sender.LastY, sender.LastZ, target.LastX, target.LastY, target.LastZ, FrostCrossbowMaxRangeMeters))
+                {
+                    return;
+                }
+
+                sender.FrostCrossbowShotsRemaining--;
+                if (sender.FrostCrossbowShotsRemaining <= 0)
+                {
+                    sender.FrostCrossbowShotsRemaining = 0;
+                    sender.HasFrostCrossbow = false;
+                }
+
+                if (target.PeerId != 0)
+                {
+                    UnicastRpcBus.SendSyncDeployedObject(target.PeerId, 0, TttShopItemIds.FrostCrossbow, x, y, z, stateFlag: 4);
+                }
+                return;
+            }
+
+            if (fsm.CurrentPhase != RoundPhase.Active)
+            {
+                return;
+            }
+
+            // Special interaction paths for deployed world objects (decoy shatter).
+            if (string.Equals(itemId, DecoyDestroyItemId, StringComparison.Ordinal))
+            {
+                HandleServerDestroyDecoy(sender, Mathf.RoundToInt(x));
+                return;
+            }
+
+            float requestedC4Fuse = C4FuseSeconds;
+            string canonicalItemId = itemId;
+            if (itemId.StartsWith(TttShopItemIds.RunicC4 + ":", StringComparison.Ordinal))
+            {
+                canonicalItemId = TttShopItemIds.RunicC4;
+                string rawFuse = itemId.Substring(TttShopItemIds.RunicC4.Length + 1);
+                if (float.TryParse(rawFuse, System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out float parsedFuse))
+                {
+                    requestedC4Fuse = parsedFuse;
+                }
+            }
+
+            bool isC4 = string.Equals(canonicalItemId, TttShopItemIds.RunicC4, StringComparison.Ordinal);
+            bool isStation = string.Equals(canonicalItemId, TttShopItemIds.HealingStation, StringComparison.Ordinal);
+            bool isDecoy = string.Equals(canonicalItemId, TttShopItemIds.Decoy, StringComparison.Ordinal);
+            bool isMisfire = string.Equals(canonicalItemId, TttShopItemIds.MisfireCrossbow, StringComparison.Ordinal);
+            if (!isC4 && !isStation && !isDecoy && !isMisfire)
+            {
+                return;
+            }
+
+            if (!ValidateDeployDistance(sender.LastX, sender.LastY, sender.LastZ, x, y, z, DeployMaxDistanceMeters))
+            {
+                return;
+            }
+
+            var key = (senderSteamId, canonicalItemId);
+            PurchaseCounts.TryGetValue(key, out int purchasedCount);
+            ServerDeployedCounts.TryGetValue(key, out int deployedCount);
+            if (deployedCount >= purchasedCount)
+            {
+                return;
+            }
+
+            ServerDeployedCounts[key] = deployedCount + 1;
+            int uid = _nextDeployUid++;
+
+            if (isC4)
+            {
+                float now = (float)ZNet.instance.GetTimeSeconds();
+                float clampedFuse = ClampC4FuseSeconds(
+                    requestedC4Fuse,
+                    fsm.Settings.C4FuseMinSeconds,
+                    fsm.Settings.C4FuseMaxSeconds);
+                int fuseFlag = Mathf.Max(10, Mathf.RoundToInt(clampedFuse));
+
+                ServerC4Entries[uid] = new ServerC4Entry
+                {
+                    Uid = uid,
+                    X = x,
+                    Y = y,
+                    Z = z,
+                    ExpireWorldTime = now + clampedFuse,
+                    OwnerSteamId = senderSteamId,
+                    SafeWireIndex = NextSecureWireIndex()
+                };
+
+                UnicastRpcBus.SendSyncDeployedObjectAll(uid, TttShopItemIds.RunicC4, x, y, z, stateFlag: fuseFlag);
+            }
+            else if (isStation)
+            {
+                float stationPoolHp = Math.Max(10f, fsm.Settings.HealingStationPoolHp);
+                ServerStationEntries[uid] = new ServerStationEntry
+                {
+                    Uid = uid,
+                    X = x,
+                    Y = y,
+                    Z = z,
+                    RemainingPool = stationPoolHp
+                };
+
+                UnicastRpcBus.SendSyncDeployedObjectAll(uid, TttShopItemIds.HealingStation, x, y, z, stateFlag: Mathf.RoundToInt(stationPoolHp));
+            }
+            else if (isDecoy)
+            {
+                ServerDecoyEntries[uid] = new ServerDecoyEntry
+                {
+                    Uid = uid,
+                    OwnerSteamId = senderSteamId,
+                    X = x,
+                    Y = y,
+                    Z = z
+                };
+
+                RoundStateMachine.Instance.RegisterDecoy(senderSteamId, uid, x, y, z);
+                UnicastRpcBus.SendSyncDeployedObjectAll(uid, TttShopItemIds.Decoy, x, y, z, stateFlag: 1);
+            }
+            else if (isMisfire)
+            {
+                sender.HasMisfireCrossbow = false;
+                SpawnServerRiggedArbalest(senderSteamId, x, y, z);
+            }
+        }
+
+        private static void SpawnServerRiggedArbalest(ulong planterSteamId, float x, float y, float z)
+        {
+            ZNetScene? scene = ZNetScene.instance;
+            if (scene == null)
+            {
+                return;
+            }
+
+            GameObject? arbalestPrefab = scene.GetPrefab("TTT_Arbalest");
+            if (arbalestPrefab == null)
+            {
+                return;
+            }
+
+            Vector3 spawnPos = new Vector3(x, y + 0.35f, z);
+            Quaternion spawnRot = Quaternion.Euler(0f, (float)(planterSteamId % 360UL), 0f);
+            GameObject spawned = UnityEngine.Object.Instantiate(arbalestPrefab, spawnPos, spawnRot);
+            ZNetView? nview = spawned.GetComponent<ZNetView>();
+            ZDO? zdo = nview != null && nview.IsValid() ? nview.GetZDO() : null;
+            if (zdo == null)
+            {
+                UnityEngine.Object.Destroy(spawned);
+                return;
+            }
+
+            // Tag ONLY with public round-dynamic cleanup key — ZERO secret ZDO keys!
+            zdo.Set(TttZdoKeys.RoundDynamicTag, RoundStateMachine.Instance.CurrentRoundId);
+
+            ZDOID uid = zdo.m_uid;
+            uint keyUserId = unchecked((uint)uid.UserID);
+            int hintUid = unchecked((int)uid.ID);
+
+            _riggedArbalestZdos[(keyUserId, uid.ID)] = new ServerRiggedArbalestEntry
+            {
+                FullZdoUserId = uid.UserID,
+                ZdoUserId = keyUserId,
+                ZdoId = uid.ID,
+                HintUid = hintUid,
+                PlanterSteamId = planterSteamId,
+                X = spawnPos.x,
+                Y = spawnPos.y,
+                Z = spawnPos.z
+            };
+
+            // Unicast Traitor hazard hints ONLY to Traitors (no broadcast packet giveaway).
+            RoundStateMachine.Instance.RegisterRiggedWeaponHint(hintUid);
+        }
+
+        internal static void ClearRiggedArbalestsForTest()
+        {
+            _riggedArbalestZdos.Clear();
+        }
+
+        internal static void RegisterRiggedArbalestForTest(
+            uint zdoUserId,
+            uint zdoId,
+            ulong planterSteamId,
+            float x,
+            float y,
+            float z)
+        {
+            _riggedArbalestZdos[(zdoUserId, zdoId)] = new ServerRiggedArbalestEntry
+            {
+                FullZdoUserId = zdoUserId,
+                ZdoUserId = zdoUserId,
+                ZdoId = zdoId,
+                HintUid = unchecked((int)zdoId),
+                PlanterSteamId = planterSteamId,
+                X = x,
+                Y = y,
+                Z = z
+            };
+        }
+
+        internal static bool TryClaimRiggedArbalestForTest(
+            PlayerSessionState picker,
+            uint zdoUserId,
+            uint zdoId)
+        {
+            return TryClaimRiggedArbalestCore(picker, zdoUserId, zdoId, notifyNetwork: false);
+        }
+
+        internal static bool ResolveMissingRiggedDropByProximityForTest(
+            uint zdoUserId,
+            uint zdoId,
+            IEnumerable<PlayerSessionState> sessions,
+            float maxDistanceMeters = DeployMaxDistanceMeters)
+        {
+            return ResolveMissingRiggedDropByProximityCore(
+                zdoUserId,
+                zdoId,
+                sessions,
+                maxDistanceMeters,
+                notifyNetwork: false);
+        }
+
+        private static bool TryClaimRiggedArbalestCore(
+            PlayerSessionState picker,
+            uint zdoUserId,
+            uint zdoId,
+            bool notifyNetwork)
+        {
+            if (picker == null || !picker.IsAlive)
+            {
+                return false;
+            }
+
+            var key = (zdoUserId, zdoId);
+            if (!_riggedArbalestZdos.TryGetValue(key, out ServerRiggedArbalestEntry? entry))
+            {
+                return false;
+            }
+
+            if (!ValidateDeployDistance(
+                picker.LastX, picker.LastY, picker.LastZ,
+                entry.X, entry.Y, entry.Z,
+                InteractMaxDistanceMeters))
+            {
+                return false;
+            }
+
+            _riggedArbalestZdos.Remove(key);
+            ApplyRiggedArbalestAttribution(picker, entry, notifyNetwork);
+            return true;
+        }
+
+        private static bool ResolveMissingRiggedDropByProximityCore(
+            uint zdoUserId,
+            uint zdoId,
+            IEnumerable<PlayerSessionState> sessions,
+            float maxDistanceMeters,
+            bool notifyNetwork)
+        {
+            var key = (zdoUserId, zdoId);
+            if (!_riggedArbalestZdos.TryGetValue(key, out ServerRiggedArbalestEntry? entry))
+            {
+                return false;
+            }
+
+            _riggedArbalestZdos.Remove(key);
+            if (notifyNetwork)
+            {
+                RoundStateMachine.Instance.RemoveRiggedWeaponHint(entry.HintUid);
+            }
+
+            if (sessions == null)
+            {
+                return false;
+            }
+
+            PlayerSessionState? nearest = null;
+            double bestDistSq = (double)maxDistanceMeters * maxDistanceMeters + 1e-4;
+
+            foreach (PlayerSessionState candidate in sessions)
+            {
+                if (candidate == null || !candidate.IsAlive)
+                {
+                    continue;
+                }
+
+                if (!ValidateDeployDistance(
+                    candidate.LastX, candidate.LastY, candidate.LastZ,
+                    entry.X, entry.Y, entry.Z,
+                    maxDistanceMeters))
+                {
+                    continue;
+                }
+
+                double dx = (double)candidate.LastX - entry.X;
+                double dy = (double)candidate.LastY - entry.Y;
+                double dz = (double)candidate.LastZ - entry.Z;
+                double distSq = dx * dx + dy * dy + dz * dz;
+                if (distSq < bestDistSq)
+                {
+                    bestDistSq = distSq;
+                    nearest = candidate;
+                }
+            }
+
+            if (nearest == null)
+            {
+                return false;
+            }
+
+            ApplyRiggedArbalestAttribution(nearest, entry, notifyNetwork, hintAlreadyRemoved: true);
+            return true;
+        }
+
+        private static void ApplyRiggedArbalestAttribution(
+            PlayerSessionState picker,
+            ServerRiggedArbalestEntry entry,
+            bool notifyNetwork,
+            bool hintAlreadyRemoved = false)
+        {
+            if (notifyNetwork && !hintAlreadyRemoved)
+            {
+                RoundStateMachine.Instance.RemoveRiggedWeaponHint(entry.HintUid);
+            }
+
+            if (picker.Role != TttRole.Traitor)
+            {
+                picker.HoldingRiggedArbalestFromTraitor = entry.PlanterSteamId;
+            }
+            else if (notifyNetwork && picker.PeerId != 0 && ZNet.instance != null && ZRoutedRpc.instance != null)
+            {
+                // Warn Traitor via unicast system toast without arming self-kill.
+                UnicastRpcBus.SendSyncDeployedObject(
+                    picker.PeerId,
+                    0,
+                    TttShopItemIds.MisfireCrossbow,
+                    entry.X,
+                    entry.Y,
+                    entry.Z,
+                    stateFlag: 3);
+                UnicastRpcBus.SendReceiveChat(
+                    picker.PeerId,
+                    ChatChannel.System,
+                    "Trap",
+                    0,
+                    "Warning: You picked up a rigged Misfire Arbalest (safe for Traitors).");
+            }
+        }
+
+        private static void HandleServerMisfirePickupClaim(ulong senderSteamId, uint zdoUserId, uint zdoId)
+        {
+            if (ZNet.instance == null || !ZNet.instance.IsServer())
+            {
+                return;
+            }
+
+            if (RoundStateMachine.Instance.CurrentPhase != RoundPhase.Active)
+            {
+                return;
+            }
+
+            if (!RoundStateMachine.Instance.TryGetSession(senderSteamId, out PlayerSessionState picker) || !picker.IsAlive)
+            {
+                return;
+            }
+
+            TryClaimRiggedArbalestCore(picker, zdoUserId, zdoId, notifyNetwork: true);
+        }
+
+        /// <summary>
+        /// Server-side ~5 Hz poll (invoked from Plugin.ZNetUpdatePatch) checking tracked rigged
+        /// TTT_Arbalest ItemDrop ZDOs. If a ZDO disappears without a client claim (e.g. suppressed RPC),
+        /// attributes pickup to the nearest living player within 4.5m.
+        /// </summary>
+        public static void TickServerRiggedDrops()
+        {
+            if (!IsEnabled || ZNet.instance == null || !ZNet.instance.IsServer())
+            {
+                return;
+            }
+
+            if (RoundStateMachine.Instance.CurrentPhase != RoundPhase.Active || _riggedArbalestZdos.Count == 0)
+            {
+                return;
+            }
+
+            ZDOMan? zdoMan = ZDOMan.instance;
+            if (zdoMan == null)
+            {
+                return;
+            }
+
+            List<(uint UserId, uint Id)>? missing = null;
+            foreach (KeyValuePair<(uint UserId, uint Id), ServerRiggedArbalestEntry> kv in _riggedArbalestZdos)
+            {
+                ServerRiggedArbalestEntry entry = kv.Value;
+                ZDOID uid = new ZDOID(entry.FullZdoUserId, entry.ZdoId);
+                ZDO? zdo = zdoMan.GetZDO(uid);
+                if (zdo == null || !zdo.IsValid())
+                {
+                    missing ??= new List<(uint UserId, uint Id)>();
+                    missing.Add(kv.Key);
+                }
+                else
+                {
+                    Vector3 currentPos = zdo.GetPosition();
+                    entry.X = currentPos.x;
+                    entry.Y = currentPos.y;
+                    entry.Z = currentPos.z;
+                }
+            }
+
+            if (missing == null)
+            {
+                return;
+            }
+
+            for (int i = 0; i < missing.Count; i++)
+            {
+                ResolveMissingRiggedDropByProximityCore(
+                    missing[i].UserId,
+                    missing[i].Id,
+                    RoundStateMachine.Instance.Sessions.Values,
+                    DeployMaxDistanceMeters,
+                    notifyNetwork: true);
+            }
+        }
+
+        private static void HandleServerDestroyDecoy(PlayerSessionState sender, int decoyUid)
+        {
+            if (!ServerDecoyEntries.TryGetValue(decoyUid, out ServerDecoyEntry? entry))
+            {
+                return;
+            }
+
+            if (!ValidateDeployDistance(sender.LastX, sender.LastY, sender.LastZ, entry.X, entry.Y, entry.Z, InteractMaxDistanceMeters))
+            {
+                return;
+            }
+
+            ServerDecoyEntries.Remove(decoyUid);
+            RoundStateMachine.Instance.RemoveDecoy(entry.OwnerSteamId, decoyUid);
+            UnicastRpcBus.SendSyncDeployedObjectAll(decoyUid, TttShopItemIds.Decoy, entry.X, entry.Y, entry.Z, stateFlag: 0);
+        }
+
+        private static void HandleServerSpecialGadget(
+            ulong senderSteamId,
+            SpecialGadgetEvent evt,
+            ulong targetSteamId,
+            float x,
+            float y,
+            float z)
+        {
+            if (ZNet.instance == null || !ZNet.instance.IsServer())
+            {
+                return;
+            }
+
+            if (RoundStateMachine.Instance.CurrentPhase != RoundPhase.Active)
+            {
+                return;
+            }
+
+            if (!RoundStateMachine.Instance.TryGetSession(senderSteamId, out PlayerSessionState sender) || !sender.IsAlive)
+            {
+                return;
+            }
+
+            float now = (float)ZNet.instance.GetTimeSeconds();
+
+            switch (evt)
+            {
+                case SpecialGadgetEvent.MisfireTriggerCheck:
+                {
+                    if (sender.HoldingRiggedArbalestFromTraitor == 0UL)
+                    {
+                        return;
+                    }
+
+                    ulong planter = sender.HoldingRiggedArbalestFromTraitor;
+                    sender.HoldingRiggedArbalestFromTraitor = 0UL;
+
+                    if (sender.Role != TttRole.Traitor)
+                    {
+                        UnicastRpcBus.SendSyncDeployedObjectAll(
+                            0,
+                            TttShopItemIds.MisfireCrossbow,
+                            sender.LastX,
+                            sender.LastY,
+                            sender.LastZ,
+                            stateFlag: 2);
+
+                        RoundStateMachine.Instance.ApplyServerHazardDamage(
+                            sender.SteamId,
+                            120f,
+                            planter,
+                            "Cursed Misfire Arbalest",
+                            ignoreArmor: true);
+                    }
+                    break;
+                }
+
+                case SpecialGadgetEvent.GoldenJudgmentShot:
+                {
+                    if (!sender.HasGoldenCrossbow || targetSteamId == 0UL || targetSteamId == sender.SteamId)
+                    {
+                        return;
+                    }
+
+                    if (!RoundStateMachine.Instance.TryGetSession(targetSteamId, out PlayerSessionState target) || !target.IsAlive)
+                    {
+                        return;
+                    }
+
+                    if (!ValidateDeployDistance(
+                        sender.LastX, sender.LastY, sender.LastZ,
+                        target.LastX, target.LastY, target.LastZ,
+                        GoldenCrossbowMaxRangeMeters))
+                    {
+                        return;
+                    }
+
+                    // Verify reported hit coordinates are within <= 2.5m of target's authoritative position.
+                    bool hitNearTarget =
+                        ValidateDeployDistance(x, y, z, target.LastX, target.LastY + 1.0f, target.LastZ, 2.5f) ||
+                        ValidateDeployDistance(x, y, z, target.LastX, target.LastY, target.LastZ, 2.5f);
+                    if (!hitNearTarget)
+                    {
+                        return;
+                    }
+
+                    // Server-side line-of-sight check between shooter eyes and target torso when physics is available.
+                    if (!HasServerLineOfSight(
+                        new Vector3(sender.LastX, sender.LastY + 1.5f, sender.LastZ),
+                        new Vector3(target.LastX, target.LastY + 1.1f, target.LastZ)))
+                    {
+                        return;
+                    }
+
+                    sender.HasGoldenCrossbow = false;
+
+                    // Neutral thunder smite audio cue at target position (zero role leak to bystanders).
+                    UnicastRpcBus.SendSyncDeployedObjectAll(
+                        0,
+                        TttShopItemIds.GoldenCrossbow,
+                        target.LastX,
+                        target.LastY + 1.0f,
+                        target.LastZ,
+                        stateFlag: 0);
+
+                    bool targetIsTraitor = target.Role == TttRole.Traitor;
+                    if (sender.PeerId != 0)
+                    {
+                        // Unicast outcome toast to shooter only.
+                        UnicastRpcBus.SendSyncDeployedObject(
+                            sender.PeerId,
+                            1,
+                            TttShopItemIds.GoldenCrossbow,
+                            target.LastX,
+                            target.LastY + 1.0f,
+                            target.LastZ,
+                            stateFlag: targetIsTraitor ? 1 : 2);
+                    }
+
+                    if (targetIsTraitor)
+                    {
+                        RoundStateMachine.Instance.ApplyServerHazardDamage(
+                            target.SteamId,
+                            999f,
+                            sender.SteamId,
+                            "Odin's Golden Judgment",
+                            ignoreArmor: true);
+                    }
+                    else
+                    {
+                        RoundStateMachine.Instance.ApplyServerHazardDamage(
+                            sender.SteamId,
+                            999f,
+                            sender.SteamId,
+                            "Odin's Golden Backfire",
+                            ignoreArmor: true);
+                    }
+                    break;
+                }
+
+                case SpecialGadgetEvent.TeleporterMark:
+                {
+                    if (sender.TeleporterCharges <= 0)
+                    {
+                        if (sender.PeerId != 0)
+                        {
+                            UnicastRpcBus.SendSyncDeployedObject(
+                                sender.PeerId, 5, TttShopItemIds.Teleporter, 0f, 0f, 0f, 0);
+                        }
+                        return;
+                    }
+
+                    // Ignore client-supplied (x, y, z); validate and store server-authoritative position only.
+                    float minAllowedY = RoundStateMachine.Instance.Settings.ArenaElevationY - 12f;
+                    if (sender.LastY < minAllowedY)
+                    {
+                        if (sender.PeerId != 0)
+                        {
+                            UnicastRpcBus.SendSyncDeployedObject(
+                                sender.PeerId, 2, TttShopItemIds.Teleporter, 0f, 0f, 0f, -1);
+                        }
+                        return;
+                    }
+
+                    sender.HasTeleportMark = true;
+                    sender.TeleportMarkX = sender.LastX;
+                    sender.TeleportMarkY = sender.LastY;
+                    sender.TeleportMarkZ = sender.LastZ;
+                    if (sender.PeerId != 0)
+                    {
+                        UnicastRpcBus.SendSyncDeployedObject(
+                            sender.PeerId,
+                            1,
+                            TttShopItemIds.Teleporter,
+                            sender.TeleportMarkX,
+                            sender.TeleportMarkY,
+                            sender.TeleportMarkZ,
+                            sender.TeleporterCharges);
+                        UnicastRpcBus.SendReceiveChat(
+                            sender.PeerId,
+                            ChatChannel.System,
+                            "Teleporter",
+                            0,
+                            $"Recall mark saved ({sender.TeleporterCharges} charges left).");
+                    }
+                    break;
+                }
+
+                case SpecialGadgetEvent.TeleporterWarp:
+                {
+                    if (sender.TeleporterCharges <= 0)
+                    {
+                        if (sender.PeerId != 0)
+                        {
+                            UnicastRpcBus.SendSyncDeployedObject(
+                                sender.PeerId, 5, TttShopItemIds.Teleporter, 0f, 0f, 0f, 0);
+                        }
+                        return;
+                    }
+
+                    if (!sender.HasTeleportMark)
+                    {
+                        if (sender.PeerId != 0)
+                        {
+                            UnicastRpcBus.SendSyncDeployedObject(
+                                sender.PeerId, 3, TttShopItemIds.Teleporter, 0f, 0f, 0f, sender.TeleporterCharges);
+                        }
+                        return;
+                    }
+
+                    if (TeleporterNextReadyBySteamId.TryGetValue(sender.SteamId, out float readyAt) && now < readyAt)
+                    {
+                        if (sender.PeerId != 0)
+                        {
+                            int cdSec = Mathf.Max(1, Mathf.CeilToInt(readyAt - now));
+                            UnicastRpcBus.SendSyncDeployedObject(
+                                sender.PeerId, 4, TttShopItemIds.Teleporter, 0f, 0f, 0f, cdSec);
+                        }
+                        return;
+                    }
+
+                    sender.TeleporterCharges--;
+                    TeleporterNextReadyBySteamId[sender.SteamId] = now + TeleporterCooldownSeconds;
+
+                    Vector3 dest = new Vector3(sender.TeleportMarkX, sender.TeleportMarkY + 0.25f, sender.TeleportMarkZ);
+                    TeleportSessionPlayer(sender, dest);
+
+                    if (sender.PeerId != 0)
+                    {
+                        UnicastRpcBus.SendSyncDeployedObject(
+                            sender.PeerId,
+                            6,
+                            TttShopItemIds.Teleporter,
+                            dest.x,
+                            dest.y,
+                            dest.z,
+                            sender.TeleporterCharges);
+                        UnicastRpcBus.SendReceiveChat(
+                            sender.PeerId,
+                            ChatChannel.System,
+                            "Teleporter",
+                            0,
+                            $"Bifrost recall triggered ({sender.TeleporterCharges} charges remaining).");
+                    }
+                    break;
+                }
+            }
+        }
+
+        private static void TeleportSessionPlayer(PlayerSessionState session, Vector3 dest)
+        {
+            if (ZNet.instance == null || ZRoutedRpc.instance == null)
+            {
+                return;
+            }
+
+            if (!ZNet.instance.IsDedicated() && session.PeerId == ZRoutedRpc.instance.GetServerPeerID())
+            {
+                Player? local = Player.m_localPlayer;
+                if (local != null)
+                {
+                    local.TeleportTo(dest, local.transform.rotation, distantTeleport: false);
+                }
+                return;
+            }
+
+            ZNetPeer? peer = ZNet.instance.GetPeer(session.PeerId);
+            if (peer != null && !peer.m_characterID.IsNone())
+            {
+                ZRoutedRpc.instance.InvokeRoutedRPC(
+                    session.PeerId,
+                    peer.m_characterID,
+                    "RPC_TeleportTo",
+                    dest,
+                    Quaternion.identity,
+                    false);
+            }
+        }
+
+        private static void HandleServerDefuseC4Wire(ulong senderSteamId, int c4Uid, int wireIndex)
+        {
+            if (ZNet.instance == null || !ZNet.instance.IsServer())
+            {
+                return;
+            }
+
+            if (RoundStateMachine.Instance.CurrentPhase != RoundPhase.Active)
+            {
+                return;
+            }
+
+            if (!RoundStateMachine.Instance.TryGetSession(senderSteamId, out PlayerSessionState session) || !session.IsAlive)
+            {
+                return;
+            }
+
+            if (c4Uid <= 0 || !ServerC4Entries.TryGetValue(c4Uid, out ServerC4Entry? entry))
+            {
+                return;
+            }
+
+            if (!ValidateDeployDistance(session.LastX, session.LastY, session.LastZ, entry.X, entry.Y, entry.Z, InteractMaxDistanceMeters))
+            {
+                return;
+            }
+
+            // Defuser wire index (-1) requires server-verified ownership; ignore spoofed -1 attempts.
+            if (wireIndex == -1 && !session.HasDefuser)
+            {
+                return;
+            }
+
+            bool safe = ValidateC4WireAttempt(wireIndex, entry.SafeWireIndex, session.HasDefuser);
+            ServerC4Entries.Remove(c4Uid);
+
+            if (safe)
+            {
+                // Defuser safe cut preserves planter DNA and tracks planter immediately for Detective.
+                if (wireIndex == -1 && session.HasDefuser && entry.OwnerSteamId != 0UL)
+                {
+                    float now = (float)ZNet.instance.GetTimeSeconds();
+                    int dnaKey = -Math.Abs(c4Uid);
+                    RoundStateMachine.Instance.DnaTracker.RecordKill(dnaKey, entry.OwnerSteamId, 0f, now);
+                    if (session.Role == TttRole.Detective)
+                    {
+                        RoundStateMachine.Instance.DnaTracker.TryStartSample(session.SteamId, dnaKey, now, out _);
+                    }
+                }
+
+                UnicastRpcBus.SendSyncDeployedObjectAll(c4Uid, TttShopItemIds.RunicC4, entry.X, entry.Y, entry.Z, stateFlag: 1);
+            }
+            else
+            {
+                TriggerServerC4Blast(entry);
+                UnicastRpcBus.SendSyncDeployedObjectAll(c4Uid, TttShopItemIds.RunicC4, entry.X, entry.Y, entry.Z, stateFlag: 2);
+            }
+        }
+
+        private static void HandleServerHealStationUse(ulong senderSteamId, int stationUid)
+        {
+            if (ZNet.instance == null || !ZNet.instance.IsServer())
+            {
+                return;
+            }
+
+            if (RoundStateMachine.Instance.CurrentPhase != RoundPhase.Active)
+            {
+                return;
+            }
+
+            if (!RoundStateMachine.Instance.TryGetSession(senderSteamId, out PlayerSessionState session) || !session.IsAlive)
+            {
+                return;
+            }
+
+            if (!ServerStationEntries.TryGetValue(stationUid, out ServerStationEntry? station) || station.RemainingPool <= 0f)
+            {
+                return;
+            }
+
+            if (!ValidateDeployDistance(session.LastX, session.LastY, session.LastZ, station.X, station.Y, station.Z, InteractMaxDistanceMeters))
+            {
+                return;
+            }
+
+            if (session.ShadowHp >= TttConstants.NormalizedMaxHp)
+            {
+                return;
+            }
+
+            float now = (float)ZNet.instance.GetTimeSeconds();
+            if (HealStationNextAllowedBySteamId.TryGetValue(senderSteamId, out float nextAllowed) && now < nextAllowed)
+            {
+                return;
+            }
+
+            HealStationNextAllowedBySteamId[senderSteamId] = now + 0.95f;
+
+            float tickHp = Math.Max(1f, TttEffectiveConfig.Current.HealingStationTickHp);
+            float grant = Math.Min(tickHp, Math.Min(station.RemainingPool, TttConstants.NormalizedMaxHp - session.ShadowHp));
+            session.ShadowHp += grant;
+            station.RemainingPool = Math.Max(0f, station.RemainingPool - grant);
+
+            int statePool = Mathf.CeilToInt(station.RemainingPool);
+            if (statePool <= 0)
+            {
+                ServerStationEntries.Remove(stationUid);
+            }
+
+            UnicastRpcBus.SendSyncDeployedObjectAll(stationUid, TttShopItemIds.HealingStation, station.X, station.Y, station.Z, statePool);
+        }
+
+        private static void TickServerC4Expiry()
+        {
+            if (ZNet.instance == null || !ZNet.instance.IsServer() || ServerC4Entries.Count == 0)
+            {
+                return;
+            }
+
+            if (RoundStateMachine.Instance.CurrentPhase != RoundPhase.Active)
+            {
+                return;
+            }
+
+            float now = (float)ZNet.instance.GetTimeSeconds();
+            List<ServerC4Entry>? expired = null;
+
+            foreach (ServerC4Entry entry in ServerC4Entries.Values)
+            {
+                if (now >= entry.ExpireWorldTime)
+                {
+                    expired ??= new List<ServerC4Entry>();
+                    expired.Add(entry);
+                }
+            }
+
+            if (expired == null)
+            {
+                return;
+            }
+
+            for (int i = 0; i < expired.Count; i++)
+            {
+                ServerC4Entry entry = expired[i];
+                if (ServerC4Entries.Remove(entry.Uid))
+                {
+                    TriggerServerC4Blast(entry);
+                    UnicastRpcBus.SendSyncDeployedObjectAll(entry.Uid, TttShopItemIds.RunicC4, entry.X, entry.Y, entry.Z, stateFlag: 2);
+                }
+            }
+        }
+
+        private static void TriggerServerC4Blast(ServerC4Entry entry)
+        {
+            Vector3 blastOrigin = new Vector3(entry.X, entry.Y + 0.35f, entry.Z);
+            int solidMask = LayerMask.GetMask("Default", "static_solid", "Default_small", "piece", "terrain");
+            if (solidMask == 0)
+            {
+                solidMask = Physics.DefaultRaycastLayers;
+            }
+
+            var victims = new List<(ulong SteamId, float Damage)>();
+            foreach (PlayerSessionState s in RoundStateMachine.Instance.Sessions.Values)
+            {
+                if (!s.IsAlive)
+                {
+                    continue;
+                }
+
+                float dist = (float)Math.Sqrt(DistanceSquared(s.LastX, s.LastY, s.LastZ, entry.X, entry.Y, entry.Z));
+                if (dist <= C4BlastRadiusMeters)
+                {
+                    float falloff = Math.Max(0.45f, 1f - (dist / (C4BlastRadiusMeters + 2f)));
+                    Vector3 targetPos = new Vector3(s.LastX, s.LastY + 1.0f, s.LastZ);
+                    bool occluded = Physics.Linecast(blastOrigin, targetPos, solidMask, QueryTriggerInteraction.Ignore);
+                    float coverFactor = occluded ? 0.35f : 1.0f;
+                    victims.Add((s.SteamId, 250f * falloff * coverFactor));
+                }
+            }
+
+            for (int i = 0; i < victims.Count; i++)
+            {
+                var v = victims[i];
+                RoundStateMachine.Instance.ApplyServerHazardDamage(
+                    v.SteamId,
+                    v.Damage,
+                    entry.OwnerSteamId,
+                    TttShopItemIds.RunicC4,
+                    ignoreArmor: false);
+            }
+        }
+
+        private static void HandleClientSyncDeployedObject(int uid, string itemId, float x, float y, float z, int stateFlag)
+        {
+            if (GUIManager.IsHeadless())
+            {
+                return;
+            }
+
+            if (string.Equals(itemId, TttShopItemIds.RunicC4, StringComparison.Ordinal))
+            {
+                if (stateFlag == 0 || stateFlag >= 10)
+                {
+                    if (!ActiveC4ByUid.ContainsKey(uid))
+                    {
+                        float fuseSeconds = stateFlag >= 10 ? stateFlag : C4FuseSeconds;
+                        SpawnClientRunicC4(uid, new Vector3(x, y, z), fuseSeconds);
+                    }
+                }
+                else if (stateFlag == 1)
+                {
+                    if (ActiveC4ByUid.TryGetValue(uid, out TttRunicC4Behaviour? c4) && c4 != null)
+                    {
+                        c4.MarkDefused();
+                    }
+                }
+                else if (stateFlag == 2)
+                {
+                    if (ActiveC4ByUid.TryGetValue(uid, out TttRunicC4Behaviour? c4) && c4 != null)
+                    {
+                        c4.DetonateVisual();
+                    }
+                }
+            }
+            else if (string.Equals(itemId, TttShopItemIds.HealingStation, StringComparison.Ordinal))
+            {
+                if (stateFlag > 0)
+                {
+                    if (!ActiveStationsByUid.TryGetValue(uid, out TttHealingStationBehaviour? station) || station == null)
+                    {
+                        station = SpawnClientHealingStation(uid, new Vector3(x, y, z), stateFlag);
+                    }
+
+                    station.UpdateRemainingPool(stateFlag);
+                }
+                else if (ActiveStationsByUid.TryGetValue(uid, out TttHealingStationBehaviour? station) && station != null)
+                {
+                    station.MarkDepleted();
+                    ActiveStationsByUid.Remove(uid);
+                }
+            }
+            else if (string.Equals(itemId, TttWeaponIds.Discombobulator, StringComparison.Ordinal))
+            {
+                if (stateFlag == 1)
+                {
+                    VikingArsenalFactory.ApplyLocalDiscombobulatorImpulse(new Vector3(x, y, z));
+                }
+            }
+            else if (string.Equals(itemId, TttShopItemIds.FrostCrossbow, StringComparison.Ordinal))
+            {
+                if (stateFlag > 0)
+                {
+                    VitalsNormalizationPatches.ApplyLocalCryoSlow(stateFlag);
+                }
+            }
+            else if (string.Equals(itemId, TttShopItemIds.Decoy, StringComparison.Ordinal))
+            {
+                if (stateFlag > 0)
+                {
+                    if (!ActiveDecoysByUid.ContainsKey(uid))
+                    {
+                        SpawnClientDecoy(uid, new Vector3(x, y, z));
+                    }
+                }
+                else if (ActiveDecoysByUid.TryGetValue(uid, out TttDecoyTotemBehaviour? decoy) && decoy != null)
+                {
+                    ActiveDecoysByUid.Remove(uid);
+                    UnityEngine.Object.Destroy(decoy.gameObject);
+                }
+            }
+            else if (string.Equals(itemId, TttShopItemIds.MisfireCrossbow, StringComparison.Ordinal))
+            {
+                if (stateFlag == 2)
+                {
+                    Vector3 boomPos = new Vector3(x, y, z);
+                    VikingArsenalFactory.SpawnSmokeCloud(boomPos);
+                    TttArsenalRuntime.PlayBoomAt(boomPos);
+                    TttHudOverlay.NotifyToast("A cursed arbalest misfired!", 3.5f);
+                }
+                else if (stateFlag == 3)
+                {
+                    TttHudOverlay.NotifyToast("Warning: Rigged Misfire Arbalest picked up (safe for Traitors)", 3.5f);
+                }
+            }
+            else if (string.Equals(itemId, TttShopItemIds.GoldenCrossbow, StringComparison.Ordinal))
+            {
+                if (uid == 0 && stateFlag == 0)
+                {
+                    TttArsenalRuntime.PlaySmiteAt(new Vector3(x, y, z));
+                }
+                else if (uid == 1)
+                {
+                    if (stateFlag == 1)
+                    {
+                        TttHudOverlay.NotifyToast("Odin's Golden Judgment: TRAITOR SMOTE!", 4.5f);
+                    }
+                    else if (stateFlag == 2)
+                    {
+                        TttHudOverlay.NotifyToast("Odin's Golden Judgment: INNOCENT BACKFIRE!", 4.5f);
+                    }
+                }
+            }
+            else if (string.Equals(itemId, TttShopItemIds.Teleporter, StringComparison.Ordinal))
+            {
+                HandleClientTeleporterFeedback(uid, stateFlag);
+            }
+        }
+
+        private static void HandleClientTeleporterFeedback(int code, int stateFlag)
+        {
+            switch (code)
+            {
+                case 1:
+                    TttHudOverlay.NotifyToast($"Bifrost recall mark saved ({stateFlag} charges left)", 3.0f);
+                    break;
+                case 2:
+                    TttHudOverlay.NotifyToast("Cannot mark recall position below the arena!", 3.0f);
+                    break;
+                case 3:
+                    TttHudOverlay.NotifyToast("No recall mark set — press RMB to mark first", 3.0f);
+                    break;
+                case 4:
+                    TttHudOverlay.NotifyToast($"Bifrost Teleporter cooling down ({stateFlag}s)", 2.5f);
+                    break;
+                case 5:
+                    TttHudOverlay.NotifyToast("Bifrost Teleporter depleted (0 charges)", 3.0f);
+                    RemoveDepletedTeleporterFromLocalPlayer();
+                    break;
+                case 6:
+                    if (stateFlag <= 0)
+                    {
+                        TttHudOverlay.NotifyToast("Bifrost recall triggered! (Teleporter depleted)", 3.5f);
+                        RemoveDepletedTeleporterFromLocalPlayer();
+                    }
+                    else
+                    {
+                        TttHudOverlay.NotifyToast($"Bifrost recall triggered! ({stateFlag} charges left)", 3.0f);
+                    }
+                    break;
+            }
+        }
+
+        private static void RemoveDepletedTeleporterFromLocalPlayer()
+        {
+            Player? local = Player.m_localPlayer;
+            Inventory? inv = local?.GetInventory();
+            if (local == null || inv == null)
+            {
+                return;
+            }
+
+            List<ItemDrop.ItemData> items = inv.GetAllItems();
+            for (int i = items.Count - 1; i >= 0; i--)
+            {
+                ItemDrop.ItemData item = items[i];
+                if (VikingArsenalFactory.IsItemMatch(item, TttShopItemIds.Teleporter, "Bifrost Rune Teleporter"))
+                {
+                    local.UnequipItem(item, triggerEquipEffects: false);
+                    inv.RemoveItem(item);
+                }
+            }
+        }
+
+        private static int GetSolidLosMask()
+        {
+            if (_solidLosMask == 0)
+            {
+                int mask = LayerMask.GetMask("Default", "static_solid", "Default_small", "piece", "terrain");
+                _solidLosMask = mask != 0 ? mask : Physics.DefaultRaycastLayers;
+            }
+
+            return _solidLosMask;
+        }
+
+        private static bool HasServerLineOfSight(Vector3 origin, Vector3 targetPoint)
+        {
+            try
+            {
+                int mask = GetSolidLosMask();
+                if (!Physics.Linecast(origin, targetPoint, out RaycastHit hit, mask, QueryTriggerInteraction.Ignore))
+                {
+                    return true;
+                }
+
+                // Allow hits against player capsules themselves; block solid walls/terrain/pieces.
+                return hit.collider != null && hit.collider.GetComponentInParent<Character>() != null;
+            }
+            catch
+            {
+                // If physics scene is unavailable (e.g., pure unit-test harness), allow through.
+                return true;
+            }
+        }
+
+        private static Material? GetOrCreateCachedFallbackMaterial(Color color)
+        {
+            uint r = (uint)Mathf.Clamp(Mathf.RoundToInt(color.r * 255f), 0, 255);
+            uint g = (uint)Mathf.Clamp(Mathf.RoundToInt(color.g * 255f), 0, 255);
+            uint b = (uint)Mathf.Clamp(Mathf.RoundToInt(color.b * 255f), 0, 255);
+            uint a = (uint)Mathf.Clamp(Mathf.RoundToInt(color.a * 255f), 0, 255);
+            uint key = (r << 24) | (g << 16) | (b << 8) | a;
+
+            if (FallbackMaterialsByColor.TryGetValue(key, out Material? cached) && cached != null)
+            {
+                return cached;
+            }
+
+            Shader? shader = Shader.Find("Standard") ?? Shader.Find("Sprites/Default") ?? Shader.Find("Unlit/Color");
+            if (shader == null)
+            {
+                return null;
+            }
+
+            Material mat = new Material(shader);
+            mat.color = color;
+            FallbackMaterialsByColor[key] = mat;
+            return mat;
+        }
+
+        private static void StripComponentType<T>(GameObject root) where T : Component
+        {
+            T[] components = root.GetComponentsInChildren<T>(includeInactive: true);
+            for (int i = 0; i < components.Length; i++)
+            {
+                if (components[i] != null)
+                {
+                    UnityEngine.Object.DestroyImmediate(components[i]);
+                }
+            }
+        }
+
+        private static GameObject CloneVanillaPropVisual(
+            string[] preferredPrefabs,
+            Vector3 scale,
+            Color fallbackColor,
+            PrimitiveType fallbackPrimitive)
+        {
+            GameObject? sourcePrefab = null;
+            ZNetScene? scene = ZNetScene.instance;
+            if (scene != null && preferredPrefabs != null)
+            {
+                for (int i = 0; i < preferredPrefabs.Length; i++)
+                {
+                    string prefabName = preferredPrefabs[i];
+                    if (string.IsNullOrEmpty(prefabName))
+                    {
+                        continue;
+                    }
+
+                    sourcePrefab = scene.GetPrefab(prefabName);
+                    if (sourcePrefab != null)
+                    {
+                        break;
+                    }
+                }
+            }
+
+            if (sourcePrefab != null)
+            {
+                GameObject visual;
+                bool prevForceDisable = ZNetView.m_forceDisableInit;
+                ZNetView.m_forceDisableInit = true;
+                try
+                {
+                    visual = UnityEngine.Object.Instantiate(sourcePrefab);
+                }
+                finally
+                {
+                    ZNetView.m_forceDisableInit = prevForceDisable;
+                }
+
+                visual.name = $"{sourcePrefab.name}_Visual";
+
+                // Strip all gameplay, network, and physics components (dependent behaviors before ZNetView).
+                StripComponentType<Container>(visual);
+                StripComponentType<PrivateArea>(visual);
+                StripComponentType<CraftingStation>(visual);
+                StripComponentType<Fermenter>(visual);
+                StripComponentType<Fireplace>(visual);
+                StripComponentType<SmokeSpawner>(visual);
+                StripComponentType<WearNTear>(visual);
+                StripComponentType<Piece>(visual);
+                StripComponentType<ItemDrop>(visual);
+                StripComponentType<ZSyncTransform>(visual);
+                StripComponentType<ZNetView>(visual);
+                StripComponentType<Rigidbody>(visual);
+                StripComponentType<Collider>(visual);
+
+                visual.transform.localScale = scale;
+                return visual;
+            }
+
+            // Headless/test fallback only when ZNetScene.instance is unavailable or none of the vanilla prefabs exist.
+            GameObject fallback = GameObject.CreatePrimitive(fallbackPrimitive);
+            fallback.name = "FallbackVisual";
+            StripComponentType<Collider>(fallback);
+            fallback.transform.localScale = scale;
+
+            Renderer? renderer = fallback.GetComponent<Renderer>();
+            if (renderer != null)
+            {
+                Material? mat = GetOrCreateCachedFallbackMaterial(fallbackColor);
+                if (mat != null)
+                {
+                    renderer.sharedMaterial = mat;
+                }
+            }
+
+            return fallback;
+        }
+
+        private static Vector3 ComputeGroundDeployPosition(Player player)
+        {
+            Vector3 origin = player.transform.position + player.transform.forward * 1.25f + Vector3.up * 1.0f;
+            if (Physics.Raycast(origin, Vector3.down, out RaycastHit hit, 5f, Physics.DefaultRaycastLayers, QueryTriggerInteraction.Ignore))
+            {
+                return hit.point + Vector3.up * 0.15f;
+            }
+
+            return player.transform.position + player.transform.forward * 1.25f;
+        }
+
+        private static bool TryRaycastCorpse(
+            float maxDistance,
+            bool unconfirmedOnly,
+            out int corpseUid,
+            out Vector3 hitPoint,
+            out bool rejectedBecauseConfirmed)
+        {
+            corpseUid = 0;
+            hitPoint = Vector3.zero;
+            rejectedBecauseConfirmed = false;
+            GameCamera? cam = GameCamera.instance;
+            Player? local = Player.m_localPlayer;
+            if (cam == null || local == null)
+            {
+                return false;
+            }
+
+            Transform camTf = cam.transform;
+            if (Physics.Raycast(camTf.position, camTf.forward, out RaycastHit hit, maxDistance + 1.0f, Physics.DefaultRaycastLayers, QueryTriggerInteraction.Collide))
+            {
+                TttCorpseComponent? corpse = hit.collider != null
+                    ? hit.collider.GetComponentInParent<TttCorpseComponent>()
+                    : null;
+                if (corpse != null)
+                {
+                    float distFromPlayer = Vector3.Distance(local.transform.position, corpse.transform.position);
+                    if (distFromPlayer <= maxDistance + 0.5f)
+                    {
+                        if (unconfirmedOnly && corpse.IsConfirmed)
+                        {
+                            rejectedBecauseConfirmed = true;
+                            return false;
+                        }
+
+                        int uid = corpse.CorpseUid;
+                        if (uid > 0)
+                        {
+                            corpseUid = uid;
+                            hitPoint = hit.point;
+                            return true;
+                        }
+                    }
+                }
+            }
+
+            // Flat-ragdoll aim-cone fallback for limbs that miss thin direct raycasts.
+            TttCorpseComponent[] corpses = UnityEngine.Object.FindObjectsByType<TttCorpseComponent>(FindObjectsSortMode.None);
+            TttCorpseComponent? best = null;
+            float bestDot = maxDistance <= 5.0f ? 0.72f : 0.88f;
+            float maxDistSq = maxDistance * maxDistance;
+            Vector3 camPos = camTf.position;
+            Vector3 camFwd = camTf.forward;
+            Vector3 playerPos = local.transform.position;
+
+            for (int i = 0; i < corpses.Length; i++)
+            {
+                TttCorpseComponent c = corpses[i];
+                if (c == null || c.CorpseUid <= 0)
+                {
+                    continue;
+                }
+
+                Vector3 cPos = c.transform.position;
+                if ((cPos - playerPos).sqrMagnitude > maxDistSq)
+                {
+                    continue;
+                }
+
+                Vector3 toCorpse = cPos + Vector3.up * 0.25f - camPos;
+                if (toCorpse.sqrMagnitude < 0.0001f)
+                {
+                    continue;
+                }
+
+                float dot = Vector3.Dot(camFwd, toCorpse.normalized);
+                if (dot > bestDot)
+                {
+                    if (unconfirmedOnly && c.IsConfirmed)
+                    {
+                        rejectedBecauseConfirmed = true;
+                        continue;
+                    }
+
+                    bestDot = dot;
+                    best = c;
+                }
+            }
+
+            if (best != null)
+            {
+                corpseUid = best.CorpseUid;
+                hitPoint = best.transform.position;
+                rejectedBecauseConfirmed = false;
+                return true;
+            }
+
+            return false;
+        }
+
+        private static void SpawnClientRunicC4(int uid, Vector3 pos, float fuseSeconds = C4FuseSeconds)
+        {
+            var go = new GameObject($"TTT_RunicC4_{uid}");
+            go.transform.position = pos;
+            int pieceLayer = LayerMask.NameToLayer("piece");
+            if (pieceLayer >= 0)
+            {
+                go.layer = pieceLayer;
+            }
+
+            BoxCollider interactCol = go.AddComponent<BoxCollider>();
+            interactCol.center = new Vector3(0f, 0.25f, 0f);
+            interactCol.size = new Vector3(0.60f, 0.45f, 0.60f);
+
+            GameObject visual = CloneVanillaPropVisual(
+                RunicC4VisualPrefabs,
+                Vector3.one * 0.55f,
+                new Color(0.55f, 0.10f, 0.10f, 1f),
+                PrimitiveType.Cube);
+            visual.transform.SetParent(go.transform, worldPositionStays: false);
+            visual.transform.localPosition = Vector3.zero;
+            visual.transform.localRotation = Quaternion.identity;
+
+            var light = go.AddComponent<Light>();
+            light.type = LightType.Point;
+            light.color = Color.red;
+            light.range = 4.5f;
+            light.intensity = 2.0f;
+
+            TttRunicC4Behaviour c4 = go.AddComponent<TttRunicC4Behaviour>();
+            c4.Initialize(uid, fuseSeconds);
+            ActiveC4ByUid[uid] = c4;
+        }
+
+        private static TttHealingStationBehaviour SpawnClientHealingStation(int uid, Vector3 pos, float initialPoolHp = DefaultHealingStationPoolHp)
+        {
+            var go = new GameObject($"TTT_HealingStation_{uid}");
+            go.transform.position = pos;
+            int pieceLayer = LayerMask.NameToLayer("piece");
+            if (pieceLayer >= 0)
+            {
+                go.layer = pieceLayer;
+            }
+
+            BoxCollider interactCol = go.AddComponent<BoxCollider>();
+            interactCol.center = new Vector3(0f, 0.45f, 0f);
+            interactCol.size = new Vector3(0.95f, 0.90f, 0.95f);
+
+            GameObject visual = CloneVanillaPropVisual(
+                HealingStationVisualPrefabs,
+                Vector3.one * 0.75f,
+                new Color(0.24f, 0.85f, 0.42f, 1f),
+                PrimitiveType.Cylinder);
+            visual.transform.SetParent(go.transform, worldPositionStays: false);
+            visual.transform.localPosition = Vector3.zero;
+            visual.transform.localRotation = Quaternion.identity;
+
+            var light = go.AddComponent<Light>();
+            light.type = LightType.Point;
+            light.color = new Color(0.35f, 0.95f, 0.48f, 1f);
+            light.range = 5.0f;
+            light.intensity = 1.8f;
+
+            TttHealingStationBehaviour station = go.AddComponent<TttHealingStationBehaviour>();
+            station.Initialize(uid, initialPoolHp);
+            ActiveStationsByUid[uid] = station;
+            return station;
+        }
+
+        private static void SpawnClientDecoy(int uid, Vector3 pos)
+        {
+            var go = new GameObject($"TTT_DecoyTotem_{uid}");
+            go.transform.position = pos;
+            int pieceLayer = LayerMask.NameToLayer("piece");
+            if (pieceLayer >= 0)
+            {
+                go.layer = pieceLayer;
+            }
+
+            BoxCollider interactCol = go.AddComponent<BoxCollider>();
+            interactCol.center = new Vector3(0f, 0.55f, 0f);
+            interactCol.size = new Vector3(0.55f, 1.10f, 0.55f);
+
+            GameObject visual = CloneVanillaPropVisual(
+                DecoyVisualPrefabs,
+                Vector3.one * 0.65f,
+                new Color(0.62f, 0.22f, 0.78f, 1f),
+                PrimitiveType.Capsule);
+            visual.transform.SetParent(go.transform, worldPositionStays: false);
+            visual.transform.localPosition = Vector3.zero;
+            visual.transform.localRotation = Quaternion.identity;
+
+            var light = go.AddComponent<Light>();
+            light.type = LightType.Point;
+            light.color = new Color(0.58f, 0.78f, 1.0f, 1f);
+            light.range = 4.0f;
+            light.intensity = 1.5f;
+
+            TttDecoyTotemBehaviour decoy = go.AddComponent<TttDecoyTotemBehaviour>();
+            decoy.Initialize(uid);
+            ActiveDecoysByUid[uid] = decoy;
+        }
+
+        internal static void UnregisterC4(int uid)
+        {
+            ActiveC4ByUid.Remove(uid);
+        }
+
+        internal static void RequestDestroyDecoy(int uid)
+        {
+            if (ZNet.instance != null && ZRoutedRpc.instance != null)
+            {
+                UnicastRpcBus.SendDeployShopObject(DecoyDestroyItemId, uid, 0f, 0f);
+            }
+        }
+
+        private static float DistanceSquared(float x1, float y1, float z1, float x2, float y2, float z2)
+        {
+            float dx = x1 - x2;
+            float dy = y1 - y2;
+            float dz = z1 - z2;
+            return dx * dx + dy * dy + dz * dz;
+        }
+
+        [HarmonyPatch(typeof(ZNet), nameof(ZNet.Update))]
+        public static class ZNetUpdateArsenalServerTickPatch
+        {
+            private static void Postfix(ZNet __instance)
+            {
+                if (!IsEnabled || __instance == null || !__instance.IsServer())
+                {
+                    return;
+                }
+
+                EnsureServerEventsWired();
+                TickServerC4Expiry();
+            }
+        }
+
+        [HarmonyPatch(
+            typeof(Humanoid),
+            nameof(Humanoid.Pickup),
+            new[] { typeof(GameObject), typeof(bool), typeof(bool) })]
+        public static class HumanoidPickupMisfirePatch
+        {
+            private static void Prefix(Humanoid __instance, GameObject go, out ZDOID __state)
+            {
+                __state = ZDOID.None;
+                if (!IsEnabled ||
+                    ZNet.instance == null ||
+                    __instance == null ||
+                    __instance != Player.m_localPlayer ||
+                    go == null)
+                {
+                    return;
+                }
+
+                ItemDrop? drop = go.GetComponent<ItemDrop>();
+                if (drop == null || drop.m_itemData == null)
+                {
+                    return;
+                }
+
+                if (!VikingArsenalFactory.IsItemMatch(drop.m_itemData, "TTT_Arbalest", "Marksman Arbalest") &&
+                    !VikingArsenalFactory.IsItemMatch(drop.m_itemData, "TTT_Arbalest", "Runic Arbalest"))
+                {
+                    return;
+                }
+
+                ZNetView? nview = drop.m_nview;
+                if (nview == null || !nview.IsValid())
+                {
+                    return;
+                }
+
+                ZDO? zdo = nview.GetZDO();
+                if (zdo != null && !zdo.m_uid.IsNone())
+                {
+                    __state = zdo.m_uid;
+                }
+            }
+
+            private static void Postfix(Humanoid __instance, bool __result, ZDOID __state)
+            {
+                ZDOID pickedUid = __state;
+                if (!__result ||
+                    !IsEnabled ||
+                    ZNet.instance == null ||
+                    ZRoutedRpc.instance == null ||
+                    __instance == null ||
+                    __instance != Player.m_localPlayer ||
+                    pickedUid.IsNone())
+                {
+                    return;
+                }
+
+                UnicastRpcBus.SendMisfirePickupClaim(unchecked((uint)pickedUid.UserID), pickedUid.ID);
+            }
+        }
+
+        [HarmonyPatch(typeof(ItemDrop), nameof(ItemDrop.GetHoverText))]
+        public static class ItemDropHoverTextRiggedHintPatch
+        {
+            private static void Postfix(ItemDrop __instance, ref string __result)
+            {
+                if (!IsEnabled ||
+                    __instance == null ||
+                    TttHudOverlay.LocalRole != TttRole.Traitor ||
+                    KnownRiggedWeaponHints.Count == 0)
+                {
+                    return;
+                }
+
+                ZNetView? nview = __instance.m_nview;
+                if (nview == null || !nview.IsValid())
+                {
+                    return;
+                }
+
+                ZDO? zdo = nview.GetZDO();
+                if (zdo == null || zdo.m_uid.IsNone())
+                {
+                    return;
+                }
+
+                if (IsKnownRiggedWeaponHint(unchecked((int)zdo.m_uid.ID)))
+                {
+                    __result = string.IsNullOrEmpty(__result)
+                        ? "<color=#FF4444>[RIGGED MISFIRE TRAP]</color>"
+                        : __result + "\n<color=#FF4444>[RIGGED MISFIRE TRAP]</color>";
+                }
+            }
+        }
+
+        [HarmonyPatch(typeof(Humanoid), nameof(Humanoid.StartAttack), new[] { typeof(Character), typeof(bool) })]
+        public static class HumanoidStartAttackArsenalPatch
+        {
+            private static bool Prefix(Humanoid __instance, bool secondaryAttack)
+            {
+                if (!IsEnabled || !(__instance is Player player) || player != Player.m_localPlayer)
+                {
+                    return true;
+                }
+
+                ItemDrop.ItemData? weapon = player.GetCurrentWeapon();
+                if (weapon == null)
+                {
+                    return true;
+                }
+
+                // Viking Crowbar secondary shove 8s cooldown
+                if (secondaryAttack && VikingArsenalFactory.IsItemMatch(weapon, "TTT_Crowbar", "Viking Crowbar"))
+                {
+                    if (Time.unscaledTime < _nextCrowbarShoveTime)
+                    {
+                        return false;
+                    }
+
+                    _nextCrowbarShoveTime = Time.unscaledTime + CrowbarShoveCooldownSeconds;
+                    return true;
+                }
+
+                bool isActivePhase = TttHudOverlay.CurrentRoundState.Phase == RoundPhase.Active;
+
+                if (VikingArsenalFactory.IsItemMatch(weapon, TttShopItemIds.RunicC4, "Runic C4"))
+                {
+                    if (!isActivePhase)
+                    {
+                        player.Message(MessageHud.MessageType.TopLeft, "Equipment can only be deployed during an active round");
+                        return false;
+                    }
+
+                    Vector3 pos = ComputeGroundDeployPosition(player);
+                    player.UnequipItem(weapon, triggerEquipEffects: false);
+                    player.GetInventory()?.RemoveOneItem(weapon);
+
+                    TttConfigSnapshotPacket effCfg = TttEffectiveConfig.Current;
+                    float clampedFuse = ClampC4FuseSeconds(
+                        BuyMenuModal.SelectedC4FuseSeconds,
+                        effCfg.C4FuseMinSeconds,
+                        effCfg.C4FuseMaxSeconds);
+                    int fuseSec = Mathf.Max(10, Mathf.RoundToInt(clampedFuse));
+
+                    if (ZNet.instance != null && ZRoutedRpc.instance != null)
+                    {
+                        UnicastRpcBus.SendDeployShopObject($"{TttShopItemIds.RunicC4}:{fuseSec}", pos.x, pos.y, pos.z);
+                    }
+
+                    player.Message(MessageHud.MessageType.Center, $"Runic C4 Armed ({fuseSec}s)");
+                    return false;
+                }
+
+                if (VikingArsenalFactory.IsItemMatch(weapon, TttShopItemIds.HealingStation, "Runic Healing Station"))
+                {
+                    if (!isActivePhase)
+                    {
+                        player.Message(MessageHud.MessageType.TopLeft, "Equipment can only be deployed during an active round");
+                        return false;
+                    }
+
+                    Vector3 pos = ComputeGroundDeployPosition(player);
+                    player.UnequipItem(weapon, triggerEquipEffects: false);
+                    player.GetInventory()?.RemoveOneItem(weapon);
+
+                    if (ZNet.instance != null && ZRoutedRpc.instance != null)
+                    {
+                        UnicastRpcBus.SendDeployShopObject(TttShopItemIds.HealingStation, pos.x, pos.y, pos.z);
+                    }
+
+                    float poolHp = Mathf.Max(10f, TttEffectiveConfig.Current.HealingStationPoolHp);
+                    player.Message(MessageHud.MessageType.Center, $"Healing Station Deployed ({poolHp:0} HP Pool)");
+                    return false;
+                }
+
+                if (VikingArsenalFactory.IsItemMatch(weapon, TttShopItemIds.Decoy, "Loki Decoy Totem"))
+                {
+                    if (!isActivePhase)
+                    {
+                        player.Message(MessageHud.MessageType.TopLeft, "Equipment can only be deployed during an active round");
+                        return false;
+                    }
+
+                    Vector3 pos = ComputeGroundDeployPosition(player);
+                    player.UnequipItem(weapon, triggerEquipEffects: false);
+                    player.GetInventory()?.RemoveOneItem(weapon);
+
+                    if (ZNet.instance != null && ZRoutedRpc.instance != null)
+                    {
+                        UnicastRpcBus.SendDeployShopObject(TttShopItemIds.Decoy, pos.x, pos.y, pos.z);
+                    }
+
+                    player.Message(MessageHud.MessageType.Center, "Loki Decoy Totem Deployed");
+                    return false;
+                }
+
+                if (VikingArsenalFactory.IsItemMatch(weapon, TttShopItemIds.MisfireCrossbow, "Cursed Loki Misfire Arbalest"))
+                {
+                    if (!isActivePhase)
+                    {
+                        player.Message(MessageHud.MessageType.TopLeft, "Equipment can only be deployed during an active round");
+                        return false;
+                    }
+
+                    Vector3 pos = ComputeGroundDeployPosition(player);
+                    player.UnequipItem(weapon, triggerEquipEffects: false);
+                    player.GetInventory()?.RemoveOneItem(weapon);
+
+                    if (ZNet.instance != null && ZRoutedRpc.instance != null)
+                    {
+                        UnicastRpcBus.SendDeployShopObject(TttShopItemIds.MisfireCrossbow, pos.x, pos.y, pos.z);
+                    }
+
+                    player.Message(MessageHud.MessageType.Center, "Rigged Marksman Arbalest Placed");
+                    return false;
+                }
+
+                if (VikingArsenalFactory.IsItemMatch(weapon, TttShopItemIds.Teleporter, "Bifrost Rune Teleporter"))
+                {
+                    if (!isActivePhase)
+                    {
+                        player.Message(MessageHud.MessageType.TopLeft, "Teleporter can only be used during an active round");
+                        return false;
+                    }
+
+                    Vector3 pos = player.transform.position;
+                    if (ZNet.instance != null && ZRoutedRpc.instance != null)
+                    {
+                        SpecialGadgetEvent evt = secondaryAttack
+                            ? SpecialGadgetEvent.TeleporterMark
+                            : SpecialGadgetEvent.TeleporterWarp;
+                        UnicastRpcBus.SendSpecialGadget(evt, 0UL, pos.x, pos.y, pos.z);
+                    }
+                    return false;
+                }
+
+                if (VikingArsenalFactory.IsItemMatch(weapon, TttShopItemIds.FlareGun, "Muspelheim Flare Gun"))
+                {
+                    if (!isActivePhase)
+                    {
+                        player.Message(MessageHud.MessageType.TopLeft, "Equipment can only be used during an active round");
+                        return false;
+                    }
+
+                    if (TryRaycastCorpse(FlareGunRangeMeters, unconfirmedOnly: false, out int corpseUid, out Vector3 hitPos, out _))
+                    {
+                        player.UnequipItem(weapon, triggerEquipEffects: false);
+                        player.GetInventory()?.RemoveOneItem(weapon);
+                        UnicastRpcBus.SendCorpseTactical(CorpseTacticalAction.FlareBurn, corpseUid, hitPos.x, hitPos.y, hitPos.z);
+                        player.Message(MessageHud.MessageType.Center, "Flare Gun Fired: Corpse Incinerated");
+                    }
+                    else
+                    {
+                        player.Message(MessageHud.MessageType.TopLeft, "Aim at a corpse within 15m to incinerate");
+                    }
+                    return false;
+                }
+
+                if (VikingArsenalFactory.IsItemMatch(weapon, TttShopItemIds.CorpseMine, "Draugr Corpse Booby-Trap"))
+                {
+                    if (!isActivePhase)
+                    {
+                        player.Message(MessageHud.MessageType.TopLeft, "Equipment can only be used during an active round");
+                        return false;
+                    }
+
+                    if (TryRaycastCorpse(CorpseMineRangeMeters, unconfirmedOnly: true, out int corpseUid, out Vector3 hitPos, out bool rejectedConfirmed))
+                    {
+                        player.UnequipItem(weapon, triggerEquipEffects: false);
+                        player.GetInventory()?.RemoveOneItem(weapon);
+                        UnicastRpcBus.SendCorpseTactical(CorpseTacticalAction.PlantMine, corpseUid, hitPos.x, hitPos.y, hitPos.z);
+                        player.Message(MessageHud.MessageType.Center, "Corpse Booby-Trap Armed");
+                    }
+                    else if (rejectedConfirmed)
+                    {
+                        player.Message(MessageHud.MessageType.TopLeft, "Cannot booby-trap an already confirmed corpse");
+                    }
+                    else
+                    {
+                        player.Message(MessageHud.MessageType.TopLeft, "Aim at an unconfirmed corpse within 4.5m");
+                    }
+                    return false;
+                }
+
+                if (VikingArsenalFactory.IsItemMatch(weapon, TttShopItemIds.GoldenCrossbow, "Odin's Golden Judgment") && !isActivePhase)
+                {
+                    player.Message(MessageHud.MessageType.TopLeft, "Odin's Golden Judgment can only be fired during an active round");
+                    return false;
+                }
+
+                return true;
+            }
+        }
+
+        public sealed class TttArsenalRuntime : MonoBehaviour
+        {
+            private static readonly string[] WireNames = { "Red Wire", "Blue Wire", "Green Wire", "Yellow Wire" };
+
+            private static TttArsenalRuntime? _instance;
+            private static TttRunicC4Behaviour? _defuseTarget;
+            private static bool _defuseModalOpen;
+            private static AudioSource? _worldOneShotSource;
+            private bool _binocularZoomActive;
+
+            public static bool IsDefuseModalOpen => _defuseModalOpen;
+
+            public static void EnsureCreated()
+            {
+                if (_instance != null)
+                {
+                    return;
+                }
+
+                var go = new GameObject("ValheimTTT_ArsenalRuntime");
+                DontDestroyOnLoad(go);
+                _instance = go.AddComponent<TttArsenalRuntime>();
+            }
+
+            public static void PlayBoomAt(Vector3 position)
+            {
+                PlayWorldClipAt(position, TttRunicC4Behaviour.GetOrCreateBoomClip(), 0.95f);
+            }
+
+            public static void PlaySmiteAt(Vector3 position)
+            {
+                PlayWorldClipAt(position, GetOrCreateSmiteClip(), 0.95f);
+            }
+
+            private static AudioClip GetOrCreateSmiteClip()
+            {
+                if (_sharedSmiteClip != null)
+                {
+                    return _sharedSmiteClip;
+                }
+
+                const int sampleRate = 22050;
+                const int len = 15435; // ~0.70s thunder crack + low rumble
+                float[] samples = new float[len];
+                uint seed = 0x5A17E123u;
+                for (int i = 0; i < len; i++)
+                {
+                    float t = i / (float)sampleRate;
+                    seed = seed * 1664525u + 1013904223u;
+                    float noise = ((seed >> 8) / 16777215f) * 2f - 1f;
+                    float crack = noise * Mathf.Exp(-t * 14f) * 0.65f;
+                    float sub = Mathf.Sin(2f * Mathf.PI * (85f - 35f * t) * t) * Mathf.Exp(-t * 4.5f) * 0.55f;
+                    float chime = Mathf.Sin(2f * Mathf.PI * 1175f * t) * Mathf.Exp(-t * 11f) * 0.28f;
+                    samples[i] = Mathf.Clamp(crack + sub + chime, -1f, 1f);
+                }
+
+                _sharedSmiteClip = AudioClip.Create("TTT_GoldenSmite", len, 1, sampleRate, stream: false);
+                _sharedSmiteClip.SetData(samples, 0);
+                return _sharedSmiteClip;
+            }
+
+            private static void PlayWorldClipAt(Vector3 position, AudioClip? clip, float volume)
+            {
+                if (clip == null || GUIManager.IsHeadless())
+                {
+                    return;
+                }
+
+                try
+                {
+                    if (_worldOneShotSource == null)
+                    {
+                        var audioGo = new GameObject("ValheimTTT_WorldSfx3D");
+                        DontDestroyOnLoad(audioGo);
+                        AudioSource src = audioGo.AddComponent<AudioSource>();
+                        src.spatialBlend = 1f;
+                        src.minDistance = 4f;
+                        src.maxDistance = 48f;
+                        src.rolloffMode = AudioRolloffMode.Logarithmic;
+                        src.playOnAwake = false;
+                        src.loop = false;
+                        _worldOneShotSource = src;
+                    }
+
+                    _worldOneShotSource.transform.position = position;
+                    _worldOneShotSource.PlayOneShot(clip, volume);
+                }
+                catch
+                {
+                    // Ignore audio playback errors in headless mode.
+                }
+            }
+
+            public static void OpenDefuseModal(TttRunicC4Behaviour c4)
+            {
+                if (c4 == null || c4.IsResolved)
+                {
+                    return;
+                }
+
+                _defuseTarget = c4;
+                if (!_defuseModalOpen)
+                {
+                    _defuseModalOpen = true;
+                    GUIManager.BlockInput(true);
+                }
+
+                Cursor.lockState = CursorLockMode.None;
+                Cursor.visible = true;
+            }
+
+            public static void CloseDefuseModal()
+            {
+                _defuseTarget = null;
+                if (!_defuseModalOpen)
+                {
+                    return;
+                }
+
+                _defuseModalOpen = false;
+                GUIManager.BlockInput(false);
+
+                if (ZNet.instance != null && !IsOtherBlockingUiOpen())
+                {
+                    Cursor.lockState = CursorLockMode.Locked;
+                    Cursor.visible = false;
+                }
+            }
+
+            private static bool IsOtherBlockingUiOpen()
+            {
+                if (Chat.instance != null && Chat.instance.HasFocus())
+                {
+                    return true;
+                }
+
+                return Menu.IsVisible() ||
+                       InventoryGui.IsVisible() ||
+                       Console.IsVisible() ||
+                       TextInput.IsVisible() ||
+                       BuyMenuModal.IsOpen ||
+                       CorpseInspectModal.IsOpen ||
+                       ScoreboardModal.IsPostSummaryInteractive;
+            }
+
+            private void Awake()
+            {
+                if (_instance != null && _instance != this)
+                {
+                    Destroy(gameObject);
+                }
+            }
+
+            private void Update()
+            {
+                if (!IsEnabled || ZNet.instance == null)
+                {
+                    if (_defuseModalOpen)
+                    {
+                        CloseDefuseModal();
+                    }
+                    return;
+                }
+
+                if (_defuseModalOpen)
+                {
+                    if (_defuseTarget == null || _defuseTarget.IsResolved)
+                    {
+                        CloseDefuseModal();
+                        return;
+                    }
+
+                    if (Input.GetKeyDown(KeyCode.Escape))
+                    {
+                        AnonymityHudPatches.MarkEscapeConsumed();
+                        CloseDefuseModal();
+                        return;
+                    }
+                }
+
+                UpdateBinoculars();
+                UpdateTeleporterMarkInput();
+            }
+
+            private void UpdateTeleporterMarkInput()
+            {
+                Player? local = Player.m_localPlayer;
+                if (local == null || local.IsDead() || IsUiBlocking())
+                {
+                    return;
+                }
+
+                if (Input.GetMouseButtonDown(1) &&
+                    VikingArsenalFactory.IsItemMatch(local.GetCurrentWeapon(), TttShopItemIds.Teleporter, "Bifrost Rune Teleporter"))
+                {
+                    if (TttHudOverlay.CurrentRoundState.Phase != RoundPhase.Active)
+                    {
+                        local.Message(MessageHud.MessageType.TopLeft, "Teleporter can only be used during an active round");
+                        return;
+                    }
+
+                    Vector3 pos = local.transform.position;
+                    UnicastRpcBus.SendSpecialGadget(SpecialGadgetEvent.TeleporterMark, 0UL, pos.x, pos.y, pos.z);
+                }
+            }
+
+            private void UpdateBinoculars()
+            {
+                Player? local = Player.m_localPlayer;
+                GameCamera? cam = GameCamera.instance;
+                if (local == null || local.IsDead() || cam == null)
+                {
+                    ResetZoomIfActive(cam);
+                    return;
+                }
+
+                bool holdingBinos = VikingArsenalFactory.IsItemMatch(
+                    local.GetCurrentWeapon(),
+                    TttShopItemIds.Binoculars,
+                    "Watcher Binoculars");
+                if (!holdingBinos)
+                {
+                    ResetZoomIfActive(cam);
+                    return;
+                }
+
+                if (Input.GetMouseButton(1))
+                {
+                    cam.SetTempFOV(22f, 6f);
+                    _binocularZoomActive = true;
+                }
+                else
+                {
+                    ResetZoomIfActive(cam);
+                }
+
+                if (Input.GetKeyDown(KeyCode.E) && !IsUiBlocking())
+                {
+                    Transform camTf = cam.transform;
+                    // QueryTriggerInteraction.Ignore prevents invisible arena trigger volumes from blocking 26m corpse ID.
+                    if (Physics.Raycast(camTf.position, camTf.forward, out RaycastHit hit, BinocularsRangeMeters, Physics.DefaultRaycastLayers, QueryTriggerInteraction.Ignore))
+                    {
+                        TttCorpseComponent? corpse = hit.collider != null
+                            ? hit.collider.GetComponentInParent<TttCorpseComponent>()
+                            : null;
+                        if (corpse != null)
+                        {
+                            ZNetView? nview = corpse.GetComponent<ZNetView>();
+                            int corpseUid = nview != null && nview.IsValid() && nview.GetZDO() != null
+                                ? nview.GetZDO().GetInt(TttZdoKeys.CorpseUid, 0)
+                                : 0;
+                            if (corpseUid > 0)
+                            {
+                                UnicastRpcBus.SendSearchCorpse(corpseUid, covert: false);
+                                local.Message(MessageHud.MessageType.TopLeft, "Binoculars: Corpse Identified");
+                            }
+                        }
+                    }
+                }
+            }
+
+            private void ResetZoomIfActive(GameCamera? cam)
+            {
+                if (_binocularZoomActive)
+                {
+                    _binocularZoomActive = false;
+                    cam?.ResetTempFOV();
+                }
+            }
+
+            private static bool IsUiBlocking()
+            {
+                if (IsDefuseModalOpen || TextInput.IsVisible() || ScoreboardModal.IsPostSummaryInteractive)
+                {
+                    return true;
+                }
+
+                if (Chat.instance != null && Chat.instance.HasFocus())
+                {
+                    return true;
+                }
+
+                return Console.IsVisible() || Menu.IsVisible() || InventoryGui.IsVisible() || BuyMenuModal.IsOpen || CorpseInspectModal.IsOpen;
+            }
+
+            private void OnGUI()
+            {
+                if (!_defuseModalOpen)
+                {
+                    return;
+                }
+
+                if (_defuseTarget == null || _defuseTarget.IsResolved)
+                {
+                    CloseDefuseModal();
+                    return;
+                }
+
+                bool hasDefuser = LocalOwnsDefuser;
+                const float w = 340f;
+                float h = hasDefuser ? 270f : 230f;
+                Rect rect = new Rect((Screen.width - w) * 0.5f, (Screen.height - h) * 0.5f, w, h);
+                GUI.Box(rect, $"Runic C4 Defusal ({_defuseTarget.RemainingFuse:0.0}s)");
+
+                GUILayout.BeginArea(new Rect(rect.x + 16f, rect.y + 32f, w - 32f, h - 44f));
+                if (hasDefuser)
+                {
+                    if (GUILayout.Button("[DEFUSER] 100% Safe Disarm", GUILayout.Height(32f)))
+                    {
+                        _defuseTarget.AttemptSafeDefuserCut();
+                        CloseDefuseModal();
+                        GUILayout.EndArea();
+                        return;
+                    }
+                    GUILayout.Space(6f);
+                }
+
+                GUILayout.Label("Cut the safe rune wire (1 in 4):");
+                for (int i = 0; i < WireNames.Length; i++)
+                {
+                    if (GUILayout.Button(WireNames[i]))
+                    {
+                        _defuseTarget.AttemptWireCut(i);
+                        CloseDefuseModal();
+                        break;
+                    }
+                }
+
+                GUILayout.Space(6f);
+                if (GUILayout.Button("Cancel [Esc]"))
+                {
+                    AnonymityHudPatches.MarkEscapeConsumed();
+                    CloseDefuseModal();
+                }
+                GUILayout.EndArea();
+            }
+        }
+    }
+
+    public sealed class TttRunicC4Behaviour : MonoBehaviour, Hoverable, Interactable
+    {
+        private static AudioClip? _sharedBeepClip;
+        private static AudioClip? _sharedBoomClip;
+
+        private int _uid;
+        private float _nextBeepTime;
+        private Light? _light;
+        private AudioSource? _audioSource;
+
+        public float RemainingFuse { get; private set; } = 45f;
+        public bool IsResolved { get; private set; }
+
+        public void Initialize(int uid, float fuseSeconds)
+        {
+            _uid = uid;
+            RemainingFuse = fuseSeconds;
+            _light = GetComponent<Light>();
+            _nextBeepTime = 0f;
+
+            if (!GUIManager.IsHeadless())
+            {
+                _audioSource = gameObject.AddComponent<AudioSource>();
+                _audioSource.spatialBlend = 1f;
+                _audioSource.minDistance = 2f;
+                _audioSource.maxDistance = 30f;
+                _audioSource.rolloffMode = AudioRolloffMode.Logarithmic;
+                _audioSource.playOnAwake = false;
+                _audioSource.loop = false;
+            }
+        }
+
+        private void Update()
+        {
+            if (IsResolved)
+            {
+                return;
+            }
+
+            RemainingFuse = Mathf.Max(0f, RemainingFuse - Time.deltaTime);
+            if (_light != null)
+            {
+                float pulseSpeed = RemainingFuse <= 10f ? 10f : 3f;
+                _light.intensity = 1.0f + Mathf.Abs(Mathf.Sin(Time.time * pulseSpeed)) * 2.5f;
+            }
+
+            if (Time.time >= _nextBeepTime && RemainingFuse > 0f)
+            {
+                PlayBeep();
+                float interval = RemainingFuse <= 10f ? 0.35f : 1.25f;
+                _nextBeepTime = Time.time + interval;
+            }
+        }
+
+        public string GetHoverText()
+        {
+            if (IsResolved)
+            {
+                return "Defused Runic C4";
+            }
+
+            string defuserTag = ShopTransactionService.LocalOwnsDefuser ? " (Defuser Ready)" : string.Empty;
+            return $"Runic C4 ({RemainingFuse:0}s){defuserTag}\n[<color=yellow><b>E</b></color>] Cut Wire / Defuse";
+        }
+
+        public string GetHoverName() => "Runic C4";
+
+        public float GetHoverOffset() => 0.35f;
+
+        public bool Interact(Humanoid user, bool hold, bool alt)
+        {
+            if (hold || IsResolved || user != Player.m_localPlayer)
+            {
+                return false;
+            }
+
+            ShopTransactionService.TttArsenalRuntime.OpenDefuseModal(this);
+            return true;
+        }
+
+        public bool UseItem(Humanoid user, ItemDrop.ItemData item) => false;
+
+        public void AttemptWireCut(int wireIndex)
+        {
+            if (IsResolved)
+            {
+                return;
+            }
+
+            if (ZNet.instance != null && ZRoutedRpc.instance != null)
+            {
+                UnicastRpcBus.SendDefuseC4(_uid, wireIndex);
+            }
+        }
+
+        public void AttemptSafeDefuserCut()
+        {
+            if (IsResolved || !ShopTransactionService.LocalOwnsDefuser)
+            {
+                return;
+            }
+
+            if (ZNet.instance != null && ZRoutedRpc.instance != null)
+            {
+                UnicastRpcBus.SendDefuseC4(_uid, -1);
+            }
+        }
+
+        public void MarkDefused()
+        {
+            if (IsResolved)
+            {
+                return;
+            }
+
+            IsResolved = true;
+            if (_light != null)
+            {
+                _light.color = Color.green;
+                _light.intensity = 1.0f;
+            }
+
+            Player.m_localPlayer?.Message(MessageHud.MessageType.Center, "Runic C4 Defused!");
+            ShopTransactionService.UnregisterC4(_uid);
+            Destroy(gameObject, 2f);
+        }
+
+        public void DetonateVisual()
+        {
+            if (IsResolved)
+            {
+                return;
+            }
+
+            IsResolved = true;
+            Vector3 pos = transform.position;
+            VikingArsenalFactory.SpawnSmokeCloud(pos);
+            ShopTransactionService.TttArsenalRuntime.PlayBoomAt(pos);
+            Player.m_localPlayer?.Message(MessageHud.MessageType.Center, "Runic C4 Detonated!");
+            ShopTransactionService.UnregisterC4(_uid);
+            Destroy(gameObject);
+        }
+
+        internal static AudioClip? GetOrCreateBoomClip()
+        {
+            if (_sharedBoomClip != null)
+            {
+                return _sharedBoomClip;
+            }
+
+            try
+            {
+                const int sampleRate = 22050;
+                const int len = 19845; // ~0.90s explosion boom
+                float[] samples = new float[len];
+                uint seed = 0xC4B00471u;
+                for (int i = 0; i < len; i++)
+                {
+                    float t = i / (float)sampleRate;
+                    seed = seed * 1664525u + 1013904223u;
+                    float noise = ((seed >> 8) / 16777215f) * 2f - 1f;
+                    float blast = noise * Mathf.Exp(-t * 5.2f) * 0.70f;
+                    float bass = Mathf.Sin(2f * Mathf.PI * (65f * Mathf.Exp(-t * 1.4f)) * t) * Mathf.Exp(-t * 3.4f) * 0.75f;
+                    samples[i] = Mathf.Clamp(blast + bass, -1f, 1f);
+                }
+
+                _sharedBoomClip = AudioClip.Create("TTT_C4Boom", len, 1, sampleRate, stream: false);
+                _sharedBoomClip.SetData(samples, 0);
+            }
+            catch
+            {
+                return null;
+            }
+
+            return _sharedBoomClip;
+        }
+
+        private void PlayBeep()
+        {
+            if (_audioSource == null)
+            {
+                return;
+            }
+
+            try
+            {
+                if (_sharedBeepClip == null)
+                {
+                    const int sampleRate = 22050;
+                    const int len = 1323;
+                    float[] samples = new float[len];
+                    for (int i = 0; i < len; i++)
+                    {
+                        float t = i / (float)sampleRate;
+                        samples[i] = Mathf.Sin(2f * Mathf.PI * 980f * t) * Mathf.Exp(-t * 18f) * 0.4f;
+                    }
+                    _sharedBeepClip = AudioClip.Create("TTT_C4Beep", len, 1, sampleRate, stream: false);
+                    _sharedBeepClip.SetData(samples, 0);
+                }
+
+                _audioSource.PlayOneShot(_sharedBeepClip, 0.7f);
+            }
+            catch
+            {
+                // Ignore audio playback errors in headless mode.
+            }
+        }
+    }
+
+    public sealed class TttHealingStationBehaviour : MonoBehaviour, Hoverable, Interactable
+    {
+        private int _uid;
+        private float _maxPool = 200f;
+        private float _remainingPool = 200f;
+        private float _nextHealTime;
+
+        public void Initialize(int uid, float initialPoolHp = 200f)
+        {
+            _uid = uid;
+            float clamped = Mathf.Max(10f, initialPoolHp);
+            _maxPool = clamped;
+            _remainingPool = clamped;
+            _nextHealTime = 0f;
+        }
+
+        public void UpdateRemainingPool(float remainingPool)
+        {
+            _remainingPool = Mathf.Max(0f, remainingPool);
+            if (_remainingPool > _maxPool)
+            {
+                _maxPool = _remainingPool;
+            }
+        }
+
+        public void MarkDepleted()
+        {
+            _remainingPool = 0f;
+            Destroy(gameObject);
+        }
+
+        public string GetHoverText()
+        {
+            if (_remainingPool <= 0.5f)
+            {
+                return "Runic Healing Station (Depleted)";
+            }
+
+            float tickHp = Mathf.Max(1f, TttEffectiveConfig.Current.HealingStationTickHp);
+            return $"Runic Healing Station\nPool: {_remainingPool:0}/{_maxPool:0} HP\n[<color=yellow><b>E</b></color>] Heal (+{tickHp:0} HP/s)";
+        }
+
+        public string GetHoverName() => "Runic Healing Station";
+
+        public float GetHoverOffset() => 0.45f;
+
+        public bool Interact(Humanoid user, bool hold, bool alt)
+        {
+            if (!(user is Player player) || player != Player.m_localPlayer || player.IsDead())
+            {
+                return false;
+            }
+
+            if (_remainingPool <= 0f || Time.time < _nextHealTime)
+            {
+                return false;
+            }
+
+            float missing = Math.Max(0f, CombatMath.NormalizedHp - player.GetHealth());
+            if (missing <= 0.1f)
+            {
+                player.Message(MessageHud.MessageType.TopLeft, "Already at full health");
+                return false;
+            }
+
+            float tickHp = Mathf.Max(1f, TttEffectiveConfig.Current.HealingStationTickHp);
+            float heal = Mathf.Min(tickHp, Mathf.Min(_remainingPool, missing));
+            _remainingPool = Mathf.Max(0f, _remainingPool - heal);
+            _nextHealTime = Time.time + 1.0f;
+
+            player.Heal(heal, showText: false);
+            if (ZNet.instance != null && ZRoutedRpc.instance != null)
+            {
+                UnicastRpcBus.SendHealStationUse(_uid);
+            }
+
+            return true;
+        }
+
+        public bool UseItem(Humanoid user, ItemDrop.ItemData item) => false;
+    }
+
+    public sealed class TttDecoyTotemBehaviour : MonoBehaviour, Hoverable, Interactable
+    {
+        private int _uid;
+
+        public void Initialize(int uid)
+        {
+            _uid = uid;
+        }
+
+        public string GetHoverText() => "Loki Decoy Totem\n[<color=yellow><b>E</b></color>] Shatter Decoy";
+
+        public string GetHoverName() => "Loki Decoy Totem";
+
+        public float GetHoverOffset() => 0.5f;
+
+        public bool Interact(Humanoid user, bool hold, bool alt)
+        {
+            if (hold || !(user is Player player) || player != Player.m_localPlayer || player.IsDead())
+            {
+                return false;
+            }
+
+            ShopTransactionService.RequestDestroyDecoy(_uid);
+            return true;
+        }
+
+        public bool UseItem(Humanoid user, ItemDrop.ItemData item) => false;
+    }
+}

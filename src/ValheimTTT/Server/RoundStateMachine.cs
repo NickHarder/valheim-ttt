@@ -1,0 +1,5384 @@
+using System;
+using System.Collections.Generic;
+using System.Runtime.CompilerServices;
+using System.Security.Cryptography;
+using UnityEngine;
+using ValheimTTT.Config;
+using ValheimTTT.Core;
+using ValheimTTT.Network;
+
+namespace ValheimTTT.Server
+{
+    public sealed class RoundStateMachine
+    {
+        private const float StateSyncIntervalSeconds = 1.0f;
+        private const float SpectatorSyncIntervalSeconds = 0.25f;
+        private const float LastWordsExpirySeconds = 10.0f;
+        private const float DisconnectAttributionWindowSeconds = 8.0f;
+        private const float VoidAttributionWindowSeconds = 6.0f;
+        public const float BinocularsInspectRangeMeters = 26.0f;
+        public const float CorpseDragMaxRangeMeters = 4.5f;
+        public const float CorpseBagAndMineMaxRangeMeters = 4.5f;
+        public const float FlareBurnMaxRangeMeters = 15.0f;
+        private const float CorpseMineBlastRadiusMeters = 5.0f;
+        private const float CorpseMineBlastDamage = 140f;
+        private const float VoidRespawnCooldownSeconds = 1.5f;
+        private const float DisguiserProximitySyncMeters = 16.0f;
+        private const float ConfigSyncIntervalSeconds = 1.0f;
+        private const float FireBombTickIntervalSeconds = 0.5f;
+        private const float FireBombDurationSeconds = 7.0f;
+        private const float FireBombDamagePerTick = 7.5f;
+        private const float FireBombRadiusMeters = 4.0f;
+        private const float FireBombMaxDeployRangeMeters = 60.0f;
+        private const int MaxActiveFireZones = 16;
+        private const float DuelRoundSeconds = 90.0f;
+        private const float InfectionSurvivorRespawnDelaySeconds = 3.0f;
+        private const float InfectionInfectedRespawnDelaySeconds = 4.5f;
+        private const float MurderPenaltyDurationSeconds = 10.0f;
+        private const int MurderShardsRequired = 5;
+        private const ulong SyntheticIdBit = 0x8000_0000_0000_0000UL;
+
+        private sealed class ServerFireZone
+        {
+            public ulong OwnerSteamId;
+            public float X;
+            public float Y;
+            public float Z;
+            public float NextTickWorldTime;
+            public float ExpireWorldTime;
+        }
+
+        private sealed class PendingMidRoundRespawn
+        {
+            public ulong SteamId;
+            public float RespawnAtWorldTime;
+            public float Hp = TttConstants.NormalizedMaxHp;
+            public TttRole NewRole = TttRole.None;
+            public bool ResetLoadout;
+            public string StarterWeaponPrefab = string.Empty;
+            public bool RemoveVictimCorpse = true;
+            public bool ChooseFarthestFromSurvivors = true;
+        }
+
+        public sealed class ServerSettings
+        {
+            public bool Enabled { get; set; } = true;
+            public int MinPlayers { get; set; } = 4;
+            public float PrepSeconds { get; set; } = 30f;
+            public float RoundSeconds { get; set; } = 300f;
+            public float PostSeconds { get; set; } = 15f;
+            public bool HasteEnabled { get; set; } = true;
+            public float HasteStartingSeconds { get; set; } = 150f;
+            public float HasteSecondsPerKill { get; set; } = 30f;
+            public float HasteMaxSeconds { get; set; } = 300f;
+            public bool PostRoundPvpEnabled { get; set; } = false;
+            public bool EnableWaitWarmupDuels { get; set; } = false;
+            public TttGameMode DefaultGameMode { get; set; } = TttGameMode.ClassicTtt;
+            public string AllowedGameModes { get; set; } = "ClassicTtt,Murder,Infection,Hunter,Duel";
+            public int ChaosRoundInterval { get; set; } = 0;
+            public string AllowedMutators { get; set; } =
+                "GoldenCrossbowsOnly,LowGravityValkyrieLeap,NiflheimDenseMist,DoubleTraitorsParanoia,SpeedHaste";
+            public bool EnableModeVote { get; set; } = false;
+            public float TraitorRatio { get; set; } = 0.25f;
+            public float DetectiveRatio { get; set; } = 0.13f;
+            public int MinPlayersForDetective { get; set; } = 8;
+            public int MinDetectiveKarma { get; set; } = 600;
+            public bool SpectatorsSeeAllRoles { get; set; } = false;
+            public bool EnableExtraRoles { get; set; } = false;
+            public int MinPlayersForExtraRole { get; set; } = 7;
+            public float ExtraRoleChance { get; set; } = 1.0f;
+            public CorpseConfirmMode CorpseConfirmMode { get; set; } = CorpseConfirmMode.Anyone;
+            public bool DetectiveHaloEnabled { get; set; } = true;
+            public bool DetectiveFreeArmor { get; set; } = false;
+            public float DnaBaseSeconds { get; set; } = 120f;
+            public float DnaDecayPerMeter { get; set; } = 2.5f;
+            public float DnaMinFloorSeconds { get; set; } = 30f;
+            public int TraitorStartingCredits { get; set; } = 2;
+            public int DetectiveStartingCredits { get; set; } = 1;
+            public int TraitorMilestoneCredits { get; set; } = 1;
+            public int TraitorKillDetectiveCredits { get; set; } = 0;
+            public int DetectiveConfirmTraitorCredits { get; set; } = 1;
+            public int StartingKarma { get; set; } = 1000;
+            public int MinKarma { get; set; } = 100;
+            public bool PersistKarmaJson { get; set; } = true;
+            public bool KarmaAutoKickEnabled { get; set; } = false;
+            public int KarmaKickThreshold { get; set; } = 250;
+            public bool KarmaDamageScalingEnabled { get; set; } = true;
+            public float KarmaMinDamageMultiplier { get; set; } = 0.50f;
+            public int KarmaTeamKillPenalty { get; set; } = 150;
+            public int KarmaEnemyKillReward { get; set; } = 35;
+            public int KarmaCleanRoundBonus { get; set; } = 10;
+            public float WeaponDamageMultiplier { get; set; } = 1.0f;
+            public float HeadshotMultiplier { get; set; } = TttConstants.HeadshotMultiplier;
+            public float BodyArmorValue { get; set; } = TttConstants.BodyArmorValue;
+            public float C4FuseMinSeconds { get; set; } = 30f;
+            public float C4FuseMaxSeconds { get; set; } = 60f;
+            public float RadarIntervalSeconds { get; set; } = TttConstants.RadarIntervalSeconds;
+            public float HealingStationPoolHp { get; set; } = 200f;
+            public string ShopOverridesCsv { get; set; } = string.Empty;
+            public ushort VoiceUdpPort { get; set; } = 2458;
+            public float ProximityMaxMeters { get; set; } = TttConstants.VoiceProximityMeters;
+            public bool TraitorRadioEnabled { get; set; } = true;
+            public bool PrepAllTalkEnabled { get; set; } = false;
+            public string VoicePublicHost { get; set; } = string.Empty;
+            public int VoicePublicPort { get; set; } = 0;
+            public string ActiveArenaName { get; set; } = "FjordKeep";
+            public float ArenaCenterX { get; set; } = 0f;
+            public float ArenaCenterZ { get; set; } = 0f;
+            public float ArenaElevationY { get; set; } = TttConstants.ArenaElevationY;
+            public string ArenaRotation { get; set; } = "FjordKeep,MeadhallVillage,DvergrExcavation,DrakkarSkyFleet";
+            public int RoundsPerArena { get; set; } = 4;
+            public bool EnableMapVote { get; set; } = true;
+            public bool BotCombatInClassic { get; set; } = false;
+            public float BotMoveSpeed { get; set; } = 3.4f;
+        }
+
+        public static RoundStateMachine Instance { get; } = new RoundStateMachine(isSingleton: true);
+
+        private readonly Dictionary<ulong, PlayerSessionState> _sessions = new Dictionary<ulong, PlayerSessionState>();
+        private readonly Dictionary<long, ulong> _peerToSteam = new Dictionary<long, ulong>();
+        private readonly Dictionary<int, CorpseMetadata> _corpses = new Dictionary<int, CorpseMetadata>();
+        private readonly Dictionary<int, CorpseMetadata> _baggedCorpses = new Dictionary<int, CorpseMetadata>();
+        private readonly Dictionary<int, ulong> _trappedCorpses = new Dictionary<int, ulong>();
+        private readonly Dictionary<ulong, (int Uid, float X, float Y, float Z)> _activeDecoys =
+            new Dictionary<ulong, (int Uid, float X, float Y, float Z)>();
+        private readonly HashSet<int> _riggedWeaponUids = new HashSet<int>();
+        private readonly Dictionary<ulong, int> _roundKills = new Dictionary<ulong, int>();
+        private readonly Dictionary<ulong, int> _karmaBeforeRound = new Dictionary<ulong, int>();
+        private readonly HashSet<ulong> _friendlyFireOffenders = new HashSet<ulong>();
+        private readonly HashSet<ulong> _casualtyInnocentSteamIds = new HashSet<ulong>();
+        private readonly Dictionary<ulong, (string Text, float WorldTime)> _lastWords =
+            new Dictionary<ulong, (string Text, float WorldTime)>();
+        private readonly Dictionary<ulong, float> _voidRespawnNextAllowed = new Dictionary<ulong, float>();
+        private readonly List<string> _killTimeline = new List<string>();
+        private readonly List<RoundSummaryEntry> _disconnectedRoundEntries = new List<RoundSummaryEntry>();
+        private readonly List<ServerFireZone> _serverFireZones = new List<ServerFireZone>();
+        private readonly List<PendingMidRoundRespawn> _pendingMidRoundRespawns = new List<PendingMidRoundRespawn>();
+        private readonly HashSet<ulong> _armedMurderBystanders = new HashSet<ulong>();
+        private readonly List<ulong> _hazardVictimScratch = new List<ulong>(16);
+        private readonly Dictionary<long, string> _activePeersScratch = new Dictionary<long, string>(16);
+        private readonly List<ulong> _toRemoveScratch = new List<ulong>(16);
+        private readonly Dictionary<long, string> _peerNameCache = new Dictionary<long, string>(16);
+        private readonly Dictionary<long, string> _peerSanitizedNameCache = new Dictionary<long, string>(16);
+        private readonly List<(uint SpeakerId, ulong SteamId)> _voiceDirectoryScratch = new List<(uint, ulong)>(16);
+        private readonly Dictionary<ulong, RoleAssignmentPacket> _lastRolePackets = new Dictionary<ulong, RoleAssignmentPacket>();
+        private readonly Dictionary<ulong, MidRoundRespawnPacket> _lastMidRoundRespawnsForTest = new Dictionary<ulong, MidRoundRespawnPacket>();
+        private readonly Dictionary<ulong, ShardProgressPacket> _lastShardProgressForTest = new Dictionary<ulong, ShardProgressPacket>();
+        private readonly Dictionary<ulong, List<string>> _grantedItemsForTest = new Dictionary<ulong, List<string>>();
+        private ulong[] _activeTraitorVisibleRoster = Array.Empty<ulong>();
+        private ulong[] _activeDetectiveRoster = Array.Empty<ulong>();
+        private bool _activeRoundHasGlitch;
+        private ulong[] _lastBroadcastHauntedSteamIds = Array.Empty<ulong>();
+        private ModeAuraSyncPacket _lastModeAuraPacket = new ModeAuraSyncPacket();
+
+        private readonly KarmaManager _karmaManager = new KarmaManager();
+        private readonly ShadowHpAuditor _shadowHpAuditor = new ShadowHpAuditor();
+        private readonly DnaTracker _dnaTracker = new DnaTracker();
+        private readonly TrapAndTesterController _trapController;
+        private readonly RandomNumberGenerator _tokenRng = RandomNumberGenerator.Create();
+        private readonly System.Random _arenaRng = new System.Random();
+        private readonly Func<ulong, (bool alive, float x, float y, float z)> _lookupAlivePosDelegate;
+        private readonly Func<ulong, (bool hasDecoy, float x, float y, float z)> _lookupDecoyPosDelegate;
+
+        private float _baseClockRemainingSeconds;
+        private float _hasteAddedTotalSeconds;
+        private float _activeStartWorldTime;
+        private float _stateSyncAccum;
+        private float _spectatorSyncAccum;
+        private float _configSyncAccum;
+        private bool _configSyncedOnce;
+        private int _nextCorpseUid;
+        private uint _nextSpeakerId = 1;
+        private int _initialInnocentCount;
+        private int _initialHunterSurvivorCount;
+        private bool _traitorMilestoneAwarded;
+        private bool _winCheckPending;
+        private bool _karmaLoaded;
+        private bool _mapRotationConfigured;
+        private string _lastMapRotationCsv = string.Empty;
+        private int _lastRoundsPerArena;
+        private bool _lastEnableMapVote;
+        private string _lastSyncedConfigFingerprint = string.Empty;
+        private bool _rpcSubscribed;
+        private ushort? _runtimeBoundVoicePortOverride;
+
+        public void SetRuntimeBoundVoicePort(int boundPort)
+        {
+            ushort clamped = boundPort > 0 && boundPort <= ushort.MaxValue ? (ushort)boundPort : (ushort)0;
+            _runtimeBoundVoicePortOverride = clamped;
+            Settings.VoiceUdpPort = clamped;
+        }
+
+        internal static ushort ResolveAdvertisedVoicePort(ushort boundVoiceUdpPort, int configuredPublicPort)
+        {
+            if (boundVoiceUdpPort == 0)
+            {
+                return 0;
+            }
+
+            return (configuredPublicPort > 0 && configuredPublicPort <= 65535)
+                ? (ushort)configuredPublicPort
+                : boundVoiceUdpPort;
+        }
+
+        public RoundStateMachine() : this(isSingleton: false)
+        {
+        }
+
+        private RoundStateMachine(bool isSingleton)
+        {
+            _trapController = isSingleton ? TrapAndTesterController.Instance : new TrapAndTesterController();
+            SuppressNetworkCalls = !isSingleton;
+            _lookupAlivePosDelegate = LookupAlivePlayerPosition;
+            _lookupDecoyPosDelegate = LookupDecoyPosition;
+        }
+
+        public ServerSettings Settings { get; } = new ServerSettings();
+        public MapRotationAndVoteManager MapRotation { get; } = new MapRotationAndVoteManager();
+
+        public RoundPhase CurrentPhase { get; private set; } = RoundPhase.Wait;
+        public int CurrentRoundId { get; private set; }
+        public float RemainingSeconds { get; private set; }
+        public float BaseClockRemainingSeconds => _baseClockRemainingSeconds;
+        public float HasteAddedTotalSeconds => _hasteAddedTotalSeconds;
+        public WinningTeam LastWinningTeam { get; private set; } = WinningTeam.None;
+        public RoundSummaryData? LastRoundSummary { get; private set; }
+        public bool IsArenaEditModePaused { get; set; }
+        public bool IsRoundPaused { get; set; }
+        public TttGameMode ActiveGameMode { get; private set; } = TttGameMode.ClassicTtt;
+        public RoundMutator ActiveMutators { get; private set; } = RoundMutator.None;
+        public bool IsWarmupDuelActive { get; private set; }
+        public TttGameMode? ForcedNextGameMode { get; set; }
+        public RoundMutator? ForcedNextMutators { get; set; }
+        public uint ConfigRevision { get; private set; }
+        public bool IsKarmaActiveForCurrentRound =>
+            CurrentPhase == RoundPhase.Active &&
+            ActiveGameMode == TttGameMode.ClassicTtt &&
+            !IsWarmupDuelActive;
+        public IReadOnlyDictionary<ulong, PlayerSessionState> Sessions => _sessions;
+        public IReadOnlyDictionary<int, CorpseMetadata> Corpses => _corpses;
+        public IReadOnlyDictionary<int, ulong> TrappedCorpses => _trappedCorpses;
+
+        public KarmaManager KarmaManager => _karmaManager;
+        public ShadowHpAuditor ShadowHpAuditor => _shadowHpAuditor;
+        public DnaTracker DnaTracker => _dnaTracker;
+        public TrapAndTesterController TrapController => _trapController;
+
+        internal bool SuppressNetworkCalls { get; set; }
+        internal bool CanSendNetwork => !SuppressNetworkCalls && IsValheimAssemblyAvailable();
+        internal float SimulatedWorldTime { get; set; }
+        internal Func<double>? RoleRngOverrideForTest { get; set; }
+        internal System.Random? ArenaRngOverrideForTest { get; set; }
+        internal TttRole? ForcedExtraRoleOverrideForTest { get; set; }
+        internal Func<ulong, bool>? AdminExemptOverrideForTest { get; set; }
+        internal IReadOnlyList<(float x, float y, float z, float yaw)>? SpawnPadsOverrideForTest { get; set; }
+        internal IReadOnlyDictionary<ulong, RoleAssignmentPacket> LastRolePacketsForTest => _lastRolePackets;
+        internal ulong[] LastBroadcastHauntedSteamIdsForTest => _lastBroadcastHauntedSteamIds;
+        internal ModeAuraSyncPacket LastModeAuraPacketForTest => _lastModeAuraPacket;
+        internal IReadOnlyDictionary<ulong, MidRoundRespawnPacket> LastMidRoundRespawnsForTest => _lastMidRoundRespawnsForTest;
+        internal IReadOnlyDictionary<ulong, ShardProgressPacket> LastShardProgressForTest => _lastShardProgressForTest;
+        internal IReadOnlyDictionary<ulong, List<string>> GrantedItemsForTest => _grantedItemsForTest;
+
+        public event Action<int>? OnPrepStarted;
+        public event Action<int>? OnActiveStarted;
+        public event Action<RoundSummaryData>? OnPostStarted;
+        public event Action<CorpseMetadata, long>? OnServerCorpseSpawnRequested;
+        public event Action<ulong>? OnPlayerSilentKilled;
+        public event Action<CorpseMetadata>? OnCorpsePubliclyConfirmed;
+        public event Action<PlayerSessionState>? OnPlayerJoinedDuringPrep;
+        public event Action<int, float, float, float>? OnServerCorpseMoved;
+        public event Action<int>? OnServerCorpseRemoved;
+        public event Action<string>? OnArenaChanged;
+        public event Action<ulong>? OnPlayerDisconnected;
+        public event Action? OnWaitResetRequested;
+        public event Action<ulong, string>? OnAutoKickRequested;
+        public event Action<ulong, float, float, float>? OnMurderCrossbowDropRequested;
+        public event Action<ulong, MidRoundRespawnPacket>? OnServerMidRoundRespawn;
+        public event Action<TttConfigSnapshotPacket>? OnConfigSynced;
+        public event Action<ulong, string>? OnServerGrantWeaponRequested;
+
+        public void Initialize()
+        {
+            if (CanSendNetwork)
+            {
+                SyncSettingsFromTttConfigSafe();
+                _configSyncedOnce = true;
+                _configSyncAccum = 0f;
+            }
+
+            EnsureMapRotationSynced();
+
+            if (!_karmaLoaded)
+            {
+                _karmaLoaded = true;
+                if (CanSendNetwork && Settings.PersistKarmaJson)
+                {
+                    _karmaManager.Load(Settings.MinKarma, Settings.StartingKarma);
+                }
+            }
+
+            if (!_rpcSubscribed && CanSendNetwork)
+            {
+                _rpcSubscribed = true;
+                SubscribeRpcHandlersSafe();
+            }
+        }
+
+        private void EnsureMapRotationSynced()
+        {
+            string rotationCsv = Settings.ArenaRotation ?? string.Empty;
+            int roundsPerArena = Math.Max(1, Settings.RoundsPerArena);
+            bool enableMapVote = Settings.EnableMapVote;
+
+            if (!_mapRotationConfigured)
+            {
+                _mapRotationConfigured = true;
+                _lastMapRotationCsv = rotationCsv;
+                _lastRoundsPerArena = roundsPerArena;
+                _lastEnableMapVote = enableMapVote;
+                MapRotation.Configure(rotationCsv, roundsPerArena, enableMapVote);
+                MapRotation.SetCurrentArena(Settings.ActiveArenaName);
+                return;
+            }
+
+            if (!string.Equals(_lastMapRotationCsv, rotationCsv, StringComparison.Ordinal) ||
+                _lastRoundsPerArena != roundsPerArena ||
+                _lastEnableMapVote != enableMapVote)
+            {
+                _lastMapRotationCsv = rotationCsv;
+                _lastRoundsPerArena = roundsPerArena;
+                _lastEnableMapVote = enableMapVote;
+                MapRotation.UpdateConfiguration(rotationCsv, roundsPerArena, enableMapVote);
+            }
+        }
+
+        public void MarkConfigDirty()
+        {
+            ConfigRevision++;
+            EnsureMapRotationSynced();
+        }
+
+        public TttConfigSnapshotPacket BuildCurrentConfigSnapshot()
+        {
+            float c4Min = Settings.C4FuseMinSeconds;
+            float c4Max = Math.Max(c4Min, Settings.C4FuseMaxSeconds);
+            string presetLabel = TttPresetCatalog.DetectPresetLabel(
+                Settings.PrepSeconds,
+                Settings.RoundSeconds,
+                Settings.HasteEnabled,
+                Settings.PostRoundPvpEnabled,
+                Settings.EnableExtraRoles,
+                Settings.CorpseConfirmMode,
+                Settings.PrepAllTalkEnabled,
+                Settings.WeaponDamageMultiplier,
+                Settings.HeadshotMultiplier,
+                Settings.DefaultGameMode,
+                Settings.ChaosRoundInterval);
+
+            return new TttConfigSnapshotPacket
+            {
+                Revision = ConfigRevision,
+                ServerEnabled = Settings.Enabled,
+                PresetLabel = presetLabel,
+                MinPlayers = Settings.MinPlayers,
+                PrepSeconds = Settings.PrepSeconds,
+                RoundSeconds = Settings.RoundSeconds,
+                PostSeconds = Settings.PostSeconds,
+                HasteEnabled = Settings.HasteEnabled,
+                PostRoundPvpEnabled = Settings.PostRoundPvpEnabled,
+                ProximityMaxMeters = Settings.ProximityMaxMeters,
+                TraitorRadioEnabled = Settings.TraitorRadioEnabled,
+                PrepAllTalkEnabled = Settings.PrepAllTalkEnabled,
+                RadarIntervalSeconds = Settings.RadarIntervalSeconds,
+                C4FuseMinSeconds = c4Min,
+                C4FuseMaxSeconds = c4Max,
+                HealingStationPoolHp = Settings.HealingStationPoolHp,
+                HealingStationTickHp = 10f,
+                NameplateMaxDistance = TttConstants.NameplateMaxDistance,
+                NameplateMinAimDot = TttConstants.NameplateMinAimDot,
+                DetectiveHaloEnabled = Settings.DetectiveHaloEnabled,
+                CorpseConfirmMode = Settings.CorpseConfirmMode,
+                ExtraRolesEnabled = Settings.EnableExtraRoles,
+                StartingKarma = Settings.StartingKarma,
+                WeaponDamageMultiplier = Settings.WeaponDamageMultiplier,
+                HeadshotMultiplier = Settings.HeadshotMultiplier,
+                BodyArmorValue = Settings.BodyArmorValue,
+                DefaultGameMode = Settings.DefaultGameMode,
+                ShopOverrides = TttConfig.ParseShopOverrides(Settings.ShopOverridesCsv)
+            };
+        }
+
+        public void BroadcastConfigSync()
+        {
+            TttConfigSnapshotPacket snapshot = BuildCurrentConfigSnapshot();
+            OnConfigSynced?.Invoke(snapshot);
+            if (CanSendNetwork)
+            {
+                SendConfigSyncAllSafe(snapshot);
+            }
+        }
+
+        public void SyncSettingsFromConfigNow()
+        {
+            if (CanSendNetwork)
+            {
+                SyncSettingsFromTttConfigSafe();
+            }
+            else
+            {
+                EnsureMapRotationSynced();
+            }
+        }
+
+        public void ApplyPresetToSettings(TttPresetId presetId)
+        {
+            if (presetId == TttPresetId.Custom)
+            {
+                return;
+            }
+
+            TttPresetProfile profile = TttPresetCatalog.GetPreset(presetId);
+            Settings.PrepSeconds = profile.PrepSeconds;
+            Settings.RoundSeconds = profile.RoundSeconds;
+            Settings.PostSeconds = profile.PostSeconds;
+            Settings.HasteEnabled = profile.HasteEnabled;
+            Settings.HasteStartingSeconds = profile.HasteStartingSeconds;
+            Settings.HasteSecondsPerKill = profile.HasteSecondsPerKill;
+            Settings.HasteMaxSeconds = profile.HasteMaxSeconds;
+            Settings.PostRoundPvpEnabled = profile.PostRoundPvpEnabled;
+            Settings.TraitorRatio = profile.TraitorRatio;
+            Settings.DetectiveRatio = profile.DetectiveRatio;
+            Settings.MinPlayersForDetective = profile.MinPlayersForDetective;
+            Settings.EnableExtraRoles = profile.EnableExtraRoles;
+            Settings.MinPlayersForExtraRole = profile.MinPlayersForExtraRole;
+            Settings.ExtraRoleChance = profile.ExtraRoleChance;
+            Settings.CorpseConfirmMode = profile.CorpseConfirmMode;
+            Settings.DetectiveHaloEnabled = profile.DetectiveHaloEnabled;
+            Settings.DetectiveFreeArmor = profile.DetectiveFreeArmor;
+            Settings.TraitorStartingCredits = profile.TraitorStartingCredits;
+            Settings.DetectiveStartingCredits = profile.DetectiveStartingCredits;
+            Settings.KarmaDamageScalingEnabled = profile.KarmaDamageScalingEnabled;
+            Settings.KarmaAutoKickEnabled = profile.KarmaAutoKickEnabled;
+            Settings.WeaponDamageMultiplier = profile.WeaponDamageMultiplier;
+            Settings.HeadshotMultiplier = profile.HeadshotMultiplier;
+            Settings.BodyArmorValue = profile.BodyArmorValue;
+            Settings.PrepAllTalkEnabled = profile.PrepAllTalkEnabled;
+            Settings.TraitorRadioEnabled = profile.TraitorRadioEnabled;
+            Settings.DefaultGameMode = profile.DefaultGameMode;
+            Settings.ChaosRoundInterval = profile.ChaosRoundInterval;
+        }
+
+        public void Tick(float dt)
+        {
+            if (!CanSendNetwork)
+            {
+                SimulatedWorldTime += Math.Max(0f, dt);
+                TickCore(dt, SimulatedWorldTime);
+                return;
+            }
+
+            if (!IsValheimServerActiveSafe())
+            {
+                return;
+            }
+
+            float clampedDt = Math.Max(0f, dt);
+            _configSyncAccum += clampedDt;
+            bool shouldSyncConfig = !_configSyncedOnce || _configSyncAccum >= ConfigSyncIntervalSeconds;
+            if (shouldSyncConfig)
+            {
+                _configSyncAccum = 0f;
+                _configSyncedOnce = true;
+                SyncSettingsFromTttConfigSafe();
+            }
+
+            if (!Settings.Enabled)
+            {
+                return;
+            }
+
+            Initialize();
+            SyncConnectedPeersAndPositionsSafe(checkSyntheticUpgrades: shouldSyncConfig);
+            TttBotManager.Instance.Tick(clampedDt, this);
+            TickCore(clampedDt, GetWorldTime());
+        }
+
+        internal void TickForTest(float dt)
+        {
+            float clampedDt = Math.Max(0f, dt);
+            SimulatedWorldTime += clampedDt;
+            TickCore(clampedDt, SimulatedWorldTime);
+        }
+
+        private void TickCore(float dt, float now)
+        {
+            float clampedDt = Math.Max(0f, dt);
+
+            if (_sessions.Count == 0)
+            {
+                if (CurrentPhase != RoundPhase.Wait)
+                {
+                    TransitionToWait();
+                }
+
+                return;
+            }
+
+            int minPlayers = Math.Max(1, Settings.MinPlayers);
+            bool isPaused = IsArenaEditModePaused || IsRoundPaused;
+            bool hasMinPlayers = _sessions.Count >= minPlayers;
+            bool canWarmupDuel = !hasMinPlayers && Settings.EnableWaitWarmupDuels && _sessions.Count >= 2;
+
+            switch (CurrentPhase)
+            {
+                case RoundPhase.Wait:
+                    if (!isPaused && (hasMinPlayers || canWarmupDuel))
+                    {
+                        IsWarmupDuelActive = canWarmupDuel;
+                        StartPrep(now);
+                    }
+                    else
+                    {
+                        _stateSyncAccum += clampedDt;
+                        if (_stateSyncAccum >= StateSyncIntervalSeconds)
+                        {
+                            _stateSyncAccum = 0f;
+                            BroadcastTailoredRoundStates();
+                        }
+                    }
+                    break;
+
+                case RoundPhase.Prep:
+                    if (!isPaused)
+                    {
+                        RemainingSeconds = Math.Max(0f, RemainingSeconds - clampedDt);
+                    }
+
+                    _stateSyncAccum += clampedDt;
+                    if (_stateSyncAccum >= StateSyncIntervalSeconds)
+                    {
+                        _stateSyncAccum = 0f;
+                        BroadcastTailoredRoundStates();
+                    }
+
+                    if (!isPaused && RemainingSeconds <= 0f)
+                    {
+                        if (hasMinPlayers)
+                        {
+                            if (IsWarmupDuelActive)
+                            {
+                                IsWarmupDuelActive = false;
+                                ResolveModeAndMutatorsForRound();
+                            }
+
+                            StartActive(now);
+                        }
+                        else if (IsWarmupDuelActive && canWarmupDuel)
+                        {
+                            StartActive(now);
+                        }
+                        else
+                        {
+                            TransitionToWait();
+                        }
+                    }
+                    break;
+
+                case RoundPhase.Active:
+                    if (!isPaused)
+                    {
+                        RemainingSeconds = Math.Max(0f, RemainingSeconds - clampedDt);
+                        _baseClockRemainingSeconds = Math.Max(0f, _baseClockRemainingSeconds - clampedDt);
+                    }
+
+                    if (_dnaTracker.ActiveSamples.Count > 0)
+                    {
+                        _dnaTracker.Tick(now, _lookupAlivePosDelegate, _lookupDecoyPosDelegate, ownerFsm: this);
+                    }
+
+                    TickServerFireZones(now);
+
+                    _spectatorSyncAccum += clampedDt;
+                    if (_spectatorSyncAccum >= SpectatorSyncIntervalSeconds)
+                    {
+                        _spectatorSyncAccum = 0f;
+                        BroadcastSpectatorTargets();
+                    }
+
+                    _stateSyncAccum += clampedDt;
+                    if (_stateSyncAccum >= StateSyncIntervalSeconds)
+                    {
+                        _stateSyncAccum = 0f;
+                        TickRadarScans(now);
+                        BroadcastTailoredRoundStates();
+                    }
+
+                    bool ended = false;
+                    if (_winCheckPending)
+                    {
+                        _winCheckPending = false;
+                        ended = CheckActiveWinConditions(now);
+                    }
+
+                    if (!ended)
+                    {
+                        TickPendingMidRoundRespawns(now);
+                        ended = CheckActiveWinConditions(now);
+                    }
+
+                    if (!ended && !isPaused && RemainingSeconds <= 0f)
+                    {
+                        ResolveActiveTimeoutWin(now);
+                    }
+                    break;
+
+                case RoundPhase.Post:
+                    if (!isPaused)
+                    {
+                        RemainingSeconds = Math.Max(0f, RemainingSeconds - clampedDt);
+                    }
+
+                    _stateSyncAccum += clampedDt;
+                    if (_stateSyncAccum >= StateSyncIntervalSeconds)
+                    {
+                        _stateSyncAccum = 0f;
+                        BroadcastTailoredRoundStates();
+                    }
+
+                    if (!isPaused && RemainingSeconds <= 0f)
+                    {
+                        if (hasMinPlayers || canWarmupDuel)
+                        {
+                            IsWarmupDuelActive = canWarmupDuel;
+                            StartPrep(now);
+                        }
+                        else
+                        {
+                            TransitionToWait();
+                        }
+                    }
+                    break;
+            }
+        }
+
+        internal WinningTeam EvaluatePendingWinConditionsForTest()
+        {
+            _winCheckPending = false;
+            if (CheckActiveWinConditions(GetWorldTime()))
+            {
+                return LastWinningTeam;
+            }
+
+            return WinningTeam.None;
+        }
+
+        internal PlayerSessionState AddOrUpdateSessionForTest(ulong steamId, long peerId, string name, int karma = 1000)
+        {
+            string cleanName = SanitizePlayerName(name, peerId);
+            if (_sessions.TryGetValue(steamId, out PlayerSessionState? existing))
+            {
+                existing.PeerId = peerId;
+                existing.PlayerName = cleanName;
+                _peerToSteam[peerId] = steamId;
+                return existing;
+            }
+
+            _karmaManager.SetKarma(steamId, karma, Settings.MinKarma, Settings.StartingKarma);
+            return RegisterNewSession(steamId, peerId, cleanName, GetWorldTime());
+        }
+
+        internal void RemoveSessionForTest(ulong steamId)
+        {
+            HandlePlayerDisconnected(steamId, GetWorldTime());
+        }
+
+        internal void SetPlayerPositionForTest(ulong steamId, float x, float y, float z)
+        {
+            if (_sessions.TryGetValue(steamId, out PlayerSessionState? session))
+            {
+                UpdatePlayerPositionAndCheckVoid(session, x, y, z, GetWorldTime());
+            }
+        }
+
+        internal void ForceStartPrepForTest()
+        {
+            StartPrep(GetWorldTime());
+        }
+
+        internal void ForceStartActiveForTest()
+        {
+            StartActive(GetWorldTime());
+        }
+
+        public bool TryGetSession(ulong steamId, out PlayerSessionState state)
+        {
+            return _sessions.TryGetValue(steamId, out state!);
+        }
+
+        public bool TryGetSessionByPeer(long peerId, out PlayerSessionState state)
+        {
+            if (_peerToSteam.TryGetValue(peerId, out ulong steamId) &&
+                _sessions.TryGetValue(steamId, out state!))
+            {
+                return true;
+            }
+
+            state = null!;
+            return false;
+        }
+
+        public void RegisterCorpse(CorpseMetadata meta)
+        {
+            if (meta == null)
+            {
+                return;
+            }
+
+            _corpses[meta.CorpseUid] = meta;
+        }
+
+        public bool TryGetCorpse(int corpseUid, out CorpseMetadata meta)
+        {
+            return _corpses.TryGetValue(corpseUid, out meta!);
+        }
+
+        public void RegisterDecoy(ulong ownerSteamId, int decoyUid, float x, float y, float z)
+        {
+            if (ownerSteamId == 0UL || decoyUid == 0 || !IsFinite(x) || !IsFinite(y) || !IsFinite(z))
+            {
+                return;
+            }
+
+            _activeDecoys[ownerSteamId] = (decoyUid, x, y, z);
+            if (_sessions.TryGetValue(ownerSteamId, out PlayerSessionState? session))
+            {
+                session.ActiveDecoyUid = decoyUid;
+            }
+        }
+
+        public void RemoveDecoy(ulong ownerSteamId, int decoyUid)
+        {
+            if (ownerSteamId != 0UL)
+            {
+                if (_activeDecoys.TryGetValue(ownerSteamId, out var cur) &&
+                    (decoyUid == 0 || cur.Uid == decoyUid))
+                {
+                    _activeDecoys.Remove(ownerSteamId);
+                    if (_sessions.TryGetValue(ownerSteamId, out PlayerSessionState? session) &&
+                        (decoyUid == 0 || session.ActiveDecoyUid == decoyUid))
+                    {
+                        session.ActiveDecoyUid = 0;
+                    }
+                }
+
+                return;
+            }
+
+            if (decoyUid == 0)
+            {
+                return;
+            }
+
+            ulong matchedOwner = 0UL;
+            foreach (KeyValuePair<ulong, (int Uid, float X, float Y, float Z)> kv in _activeDecoys)
+            {
+                if (kv.Value.Uid == decoyUid)
+                {
+                    matchedOwner = kv.Key;
+                    break;
+                }
+            }
+
+            if (matchedOwner != 0UL)
+            {
+                _activeDecoys.Remove(matchedOwner);
+                if (_sessions.TryGetValue(matchedOwner, out PlayerSessionState? session) &&
+                    session.ActiveDecoyUid == decoyUid)
+                {
+                    session.ActiveDecoyUid = 0;
+                }
+            }
+        }
+
+        public bool TryGetDecoyPosition(ulong ownerSteamId, out float x, out float y, out float z)
+        {
+            if (ownerSteamId != 0UL && _activeDecoys.TryGetValue(ownerSteamId, out var cur))
+            {
+                x = cur.X;
+                y = cur.Y;
+                z = cur.Z;
+                return true;
+            }
+
+            x = 0f;
+            y = 0f;
+            z = 0f;
+            return false;
+        }
+
+        public void RegisterRiggedWeaponHint(int weaponUid)
+        {
+            if (weaponUid != 0 && _riggedWeaponUids.Add(weaponUid))
+            {
+                SendTraitorHazardHintsToTraitors();
+            }
+        }
+
+        public void RemoveRiggedWeaponHint(int weaponUid)
+        {
+            if (weaponUid != 0 && _riggedWeaponUids.Remove(weaponUid))
+            {
+                SendTraitorHazardHintsToTraitors();
+            }
+        }
+
+        public void SendTraitorHazardHintsToTraitors()
+        {
+            if (!CanSendNetwork)
+            {
+                return;
+            }
+
+            int[] trapped = _trappedCorpses.Count > 0 ? new int[_trappedCorpses.Count] : Array.Empty<int>();
+            int idx = 0;
+            foreach (int corpseUid in _trappedCorpses.Keys)
+            {
+                trapped[idx++] = corpseUid;
+            }
+
+            int[] rigged = _riggedWeaponUids.Count > 0 ? new int[_riggedWeaponUids.Count] : Array.Empty<int>();
+            idx = 0;
+            foreach (int weaponUid in _riggedWeaponUids)
+            {
+                rigged[idx++] = weaponUid;
+            }
+
+            foreach (PlayerSessionState s in _sessions.Values)
+            {
+                if (s.Role == TttRole.Traitor && s.IsAlive && !s.IsBot && s.PeerId != 0L)
+                {
+                    SendTraitorHazardHintsSafe(s.PeerId, trapped, rigged);
+                }
+            }
+        }
+
+        public void RecordLastWords(ulong steamId, string text)
+        {
+            if (steamId == 0UL)
+            {
+                return;
+            }
+
+            string clean = TttTextSanitizer.SanitizeRichText(text, 120);
+            if (clean.Length == 0)
+            {
+                return;
+            }
+
+            _lastWords[steamId] = (clean, GetWorldTime());
+        }
+
+        public void MarkFriendlyFireOffender(ulong steamId)
+        {
+            if (steamId != 0UL)
+            {
+                _friendlyFireOffenders.Add(steamId);
+            }
+        }
+
+        public void RegisterServerFireBomb(ulong ownerSteamId, float x, float y, float z)
+        {
+            if (CurrentPhase != RoundPhase.Active || !IsFinite(x) || !IsFinite(y) || !IsFinite(z))
+            {
+                return;
+            }
+
+            if (ownerSteamId != 0UL && !_sessions.ContainsKey(ownerSteamId))
+            {
+                return;
+            }
+
+            float now = GetWorldTime();
+            if (_serverFireZones.Count >= MaxActiveFireZones)
+            {
+                _serverFireZones.RemoveAt(0);
+            }
+
+            _serverFireZones.Add(new ServerFireZone
+            {
+                OwnerSteamId = ownerSteamId,
+                X = x,
+                Y = y,
+                Z = z,
+                NextTickWorldTime = now + FireBombTickIntervalSeconds,
+                ExpireWorldTime = now + FireBombDurationSeconds
+            });
+        }
+
+        private void TickServerFireZones(float now)
+        {
+            if (_serverFireZones.Count == 0 || CurrentPhase != RoundPhase.Active)
+            {
+                return;
+            }
+
+            const float radiusSq = FireBombRadiusMeters * FireBombRadiusMeters;
+
+            for (int i = _serverFireZones.Count - 1; i >= 0; i--)
+            {
+                ServerFireZone zone = _serverFireZones[i];
+                float tickLimit = Math.Min(now, zone.ExpireWorldTime) + 0.0001f;
+
+                int guard = 0;
+                while (zone.NextTickWorldTime <= tickLimit && guard++ < 16)
+                {
+                    zone.NextTickWorldTime += FireBombTickIntervalSeconds;
+
+                    _hazardVictimScratch.Clear();
+                    foreach (PlayerSessionState s in _sessions.Values)
+                    {
+                        if (!s.IsAlive)
+                        {
+                            continue;
+                        }
+
+                        if (DistanceSquared(s.LastX, s.LastY, s.LastZ, zone.X, zone.Y, zone.Z) <= radiusSq)
+                        {
+                            _hazardVictimScratch.Add(s.SteamId);
+                        }
+                    }
+
+                    for (int v = 0; v < _hazardVictimScratch.Count; v++)
+                    {
+                        if (CurrentPhase != RoundPhase.Active)
+                        {
+                            return;
+                        }
+
+                        ApplyServerHazardDamage(
+                            _hazardVictimScratch[v],
+                            FireBombDamagePerTick,
+                            zone.OwnerSteamId,
+                            "Fire Bomb",
+                            ignoreArmor: true);
+                    }
+                }
+
+                if (now >= zone.ExpireWorldTime)
+                {
+                    _serverFireZones.RemoveAt(i);
+                }
+            }
+        }
+
+        public void BroadcastDisguiserSyncFiltered(ulong disguisedSteamId, bool active, bool includeProximityNonTraitors)
+        {
+            if (!CanSendNetwork)
+            {
+                return;
+            }
+
+            SendDisguiserSyncFilteredSafe(disguisedSteamId, active, includeProximityNonTraitors);
+        }
+
+        internal bool ShouldPeerReceiveDisguiserSync(
+            PlayerSessionState recipient,
+            ulong disguisedSteamId,
+            bool includeProximityNonTraitors)
+        {
+            if (recipient == null)
+            {
+                return false;
+            }
+
+            // Always sync to the disguised player, fellow Traitors, and dead spectators.
+            if (recipient.SteamId == disguisedSteamId ||
+                recipient.Role == TttRole.Traitor ||
+                !recipient.IsAlive)
+            {
+                return true;
+            }
+
+            if (!includeProximityNonTraitors ||
+                !_sessions.TryGetValue(disguisedSteamId, out PlayerSessionState? disguised))
+            {
+                return false;
+            }
+
+            const float maxDistSq = DisguiserProximitySyncMeters * DisguiserProximitySyncMeters;
+            float distSq = DistanceSquared(
+                recipient.LastX, recipient.LastY, recipient.LastZ,
+                disguised.LastX, disguised.LastY, disguised.LastZ);
+            return distSq <= maxDistSq;
+        }
+
+        public float GetIncomingDamageScaleForTarget(ulong targetSteamId)
+        {
+            if (ActiveGameMode != TttGameMode.Hunter || CurrentPhase != RoundPhase.Active)
+            {
+                return 1.0f;
+            }
+
+            if (!_sessions.TryGetValue(targetSteamId, out PlayerSessionState? target) ||
+                !target.IsAlive ||
+                target.Role != TttRole.Hunter)
+            {
+                return 1.0f;
+            }
+
+            int survivorCount = _initialHunterSurvivorCount;
+            if (survivorCount <= 0)
+            {
+                foreach (PlayerSessionState s in _sessions.Values)
+                {
+                    if (s.IsAlive && s.Role != TttRole.Hunter && s.Role != TttRole.None)
+                    {
+                        survivorCount++;
+                    }
+                }
+            }
+
+            return 100f / (120f + 35f * Math.Max(1, survivorCount));
+        }
+
+        public bool TryCollectMurderShard(ulong collectorSteamId)
+        {
+            if (CurrentPhase != RoundPhase.Active || ActiveGameMode != TttGameMode.Murder)
+            {
+                return false;
+            }
+
+            if (!_sessions.TryGetValue(collectorSteamId, out PlayerSessionState? collector) ||
+                !collector.IsAlive ||
+                collector.Role == TttRole.Traitor ||
+                collector.Role == TttRole.None)
+            {
+                return false;
+            }
+
+            collector.CollectedShards++;
+            if (collector.CollectedShards >= MurderShardsRequired)
+            {
+                collector.CollectedShards = 0;
+                _armedMurderBystanders.Add(collectorSteamId);
+                GrantRoundItem(collector, TttWeaponIds.MurderCrossbow);
+                GrantRoundItem(collector, "BoltBone");
+            }
+
+            float blindRem = Math.Max(0f, collector.MurderPenaltyUntilWorldTime - GetWorldTime());
+            var pkt = new ShardProgressPacket
+            {
+                Collected = collector.CollectedShards,
+                Required = MurderShardsRequired,
+                BlindRemainingSeconds = blindRem
+            };
+            _lastShardProgressForTest[collectorSteamId] = pkt;
+
+            if (CanSendNetwork && !collector.IsBot && collector.PeerId != 0L)
+            {
+                SendShardProgressSafe(collector.PeerId, pkt);
+            }
+
+            return true;
+        }
+
+        public bool SetHunterCloaked(ulong hunterSteamId, bool cloaked)
+        {
+            if (CurrentPhase != RoundPhase.Active || ActiveGameMode != TttGameMode.Hunter)
+            {
+                return false;
+            }
+
+            if (!_sessions.TryGetValue(hunterSteamId, out PlayerSessionState? hunter) ||
+                !hunter.IsAlive ||
+                hunter.Role != TttRole.Hunter)
+            {
+                return false;
+            }
+
+            if (hunter.DisguiserActive == cloaked)
+            {
+                return true;
+            }
+
+            hunter.DisguiserActive = cloaked;
+            BroadcastModeAuraSync();
+            return true;
+        }
+
+        public void ApplyServerHazardDamage(
+            ulong victimSteamId,
+            float rawDamage,
+            ulong killerSteamId,
+            string weaponName,
+            bool ignoreArmor = false)
+        {
+            if (CurrentPhase != RoundPhase.Active ||
+                float.IsNaN(rawDamage) ||
+                float.IsInfinity(rawDamage) ||
+                rawDamage <= 0f)
+            {
+                return;
+            }
+
+            if (!_sessions.TryGetValue(victimSteamId, out PlayerSessionState? victim) || !victim.IsAlive)
+            {
+                return;
+            }
+
+            // Jester deals 0 damage (including traps/fire/hazards).
+            if (killerSteamId != 0UL &&
+                killerSteamId != victimSteamId &&
+                _sessions.TryGetValue(killerSteamId, out PlayerSessionState? hazardKiller) &&
+                hazardKiller.Role == TttRole.Jester)
+            {
+                return;
+            }
+
+            string resolvedWeapon = TttTextSanitizer.SanitizeRichText(weaponName, 64);
+            if (resolvedWeapon.Length == 0)
+            {
+                resolvedWeapon = "Hazard";
+            }
+
+            if (CanSendNetwork &&
+                !victim.IsBot &&
+                TryForwardHazardDamageViaFirewallSafe(victim, rawDamage, killerSteamId, resolvedWeapon, ignoreArmor))
+            {
+                return;
+            }
+
+            bool armorApplied = !ignoreArmor &&
+                                Settings.BodyArmorValue > 0f &&
+                                (victim.ShadowArmor >= Settings.BodyArmorValue || victim.HasBodyArmor);
+            float armorMitigation = armorApplied
+                ? Math.Min(0.75f, (Settings.BodyArmorValue / 20f) * 0.30f)
+                : 0f;
+            float modeScale = GetIncomingDamageScaleForTarget(victim.SteamId);
+            float finalDamage = rawDamage * (1.0f - armorMitigation) * modeScale;
+
+            float now = GetWorldTime();
+            PlayerSessionState? killer = null;
+            if (killerSteamId != 0UL && killerSteamId != victimSteamId)
+            {
+                _sessions.TryGetValue(killerSteamId, out killer);
+            }
+
+            if (IsKarmaActiveForCurrentRound && killer != null && KarmaManager.IsSameTeam(killer.Role, victim.Role))
+            {
+                float effectiveFriendly = Math.Min(victim.ShadowHp, finalDamage);
+                if (effectiveFriendly > 0f)
+                {
+                    int penalty = KarmaManager.ComputeDamagePenalty(
+                        effectiveFriendly,
+                        victim.Karma,
+                        Settings.StartingKarma);
+                    killer.Karma = _karmaManager.ApplyDelta(
+                        killer.SteamId,
+                        -penalty,
+                        Settings.MinKarma,
+                        Settings.StartingKarma);
+                    killer.FriendlyDamageDealt += effectiveFriendly;
+                    MarkFriendlyFireOffender(killer.SteamId);
+                }
+            }
+
+            if (killerSteamId != 0UL && killerSteamId != victimSteamId)
+            {
+                victim.LastDamagedBySteamId = killerSteamId;
+                victim.LastDamagedWorldTime = now;
+                victim.LastDamagedWeapon = resolvedWeapon;
+            }
+
+            float killDistance = killer != null
+                ? Distance3D(killer.LastX, killer.LastY, killer.LastZ, victim.LastX, victim.LastY, victim.LastZ)
+                : 0f;
+
+            bool isLethal = _shadowHpAuditor.ApplyAuthoritativeDamage(
+                victim.SteamId,
+                killerSteamId,
+                finalDamage,
+                resolvedWeapon,
+                killDistance,
+                victim.LastX,
+                victim.LastY,
+                victim.LastZ,
+                out _);
+
+            if (isLethal)
+            {
+                HandlePlayerDeath(
+                    victim.SteamId,
+                    killerSteamId,
+                    resolvedWeapon,
+                    killDistance,
+                    victim.LastX,
+                    victim.LastY,
+                    victim.LastZ);
+            }
+        }
+
+        public void HandlePlayerDeath(
+            ulong victimSteamId,
+            ulong killerSteamId,
+            string weaponName,
+            float killDistanceMeters,
+            float posX,
+            float posY,
+            float posZ)
+        {
+            if (!_sessions.TryGetValue(victimSteamId, out PlayerSessionState? victim) || !victim.IsAlive)
+            {
+                return;
+            }
+
+            victim.IsAlive = false;
+            victim.ShadowHp = 0f;
+            bool wasDisguised = victim.DisguiserActive;
+            victim.DisguiserActive = false;
+            if (wasDisguised && CanSendNetwork)
+            {
+                // Zero-Leak: on unconfirmed death, clear disguiser ONLY for Traitors and dead spectators.
+                SendDisguiserSyncFilteredSafe(victimSteamId, active: false, includeProximityNonTraitors: false);
+            }
+
+            float now = GetWorldTime();
+            int corpseUid = ++_nextCorpseUid;
+            string resolvedWeapon = TttTextSanitizer.SanitizeRichText(weaponName, 64);
+            if (resolvedWeapon.Length == 0)
+            {
+                resolvedWeapon = "Unknown";
+            }
+
+            string lastWords = string.Empty;
+            if (_lastWords.TryGetValue(victimSteamId, out var lw) && (now - lw.WorldTime) <= LastWordsExpirySeconds)
+            {
+                lastWords = lw.Text;
+            }
+
+            float dnaLifetime = (killerSteamId != 0UL && killerSteamId != victimSteamId)
+                ? DnaTracker.ComputeDnaLifetimeSeconds(
+                    killDistanceMeters,
+                    Settings.DnaBaseSeconds,
+                    Settings.DnaDecayPerMeter,
+                    Settings.DnaMinFloorSeconds)
+                : 0f;
+
+            var meta = new CorpseMetadata
+            {
+                CorpseUid = corpseUid,
+                VictimSteamId = victimSteamId,
+                VictimName = victim.PlayerName,
+                VictimRole = victim.Role,
+                KillerSteamId = killerSteamId,
+                WeaponName = resolvedWeapon,
+                DeathWorldTime = now,
+                TimeSinceDeathSeconds = 0f,
+                KillDistanceMeters = killDistanceMeters,
+                DnaExpireWorldTime = dnaLifetime > 0f ? now + dnaLifetime : 0f,
+                LastWords = lastWords,
+                IsPubliclyConfirmed = false,
+                PosX = posX,
+                PosY = posY,
+                PosZ = posZ
+            };
+
+            RegisterCorpse(meta);
+
+            // CRITICAL: Spawn corpse from victim ZDO BEFORE SendEnterSpectator teleports victim +9600m away.
+            OnServerCorpseSpawnRequested?.Invoke(meta, victim.PeerId);
+
+            // If this Traitor was carrying a bagged corpse, spill/respawn it beside them on death.
+            if (victim.BaggedCorpseUid != 0)
+            {
+                int baggedUid = victim.BaggedCorpseUid;
+                victim.BaggedCorpseUid = 0;
+                victim.HasCorpseBag = false;
+
+                if (_baggedCorpses.TryGetValue(baggedUid, out CorpseMetadata? baggedMeta))
+                {
+                    _baggedCorpses.Remove(baggedUid);
+                    baggedMeta.PosX = posX + 0.8f;
+                    baggedMeta.PosY = posY;
+                    baggedMeta.PosZ = posZ + 0.8f;
+                    _corpses[baggedMeta.CorpseUid] = baggedMeta;
+
+                    long baggedPeerId = _sessions.TryGetValue(baggedMeta.VictimSteamId, out PlayerSessionState? baggedSession)
+                        ? baggedSession.PeerId
+                        : 0L;
+                    OnServerCorpseSpawnRequested?.Invoke(baggedMeta, baggedPeerId);
+                }
+            }
+
+            float holdX = Settings.ArenaCenterX + TttConstants.HoldingRoomOffsetX;
+            float holdY = TttConstants.HoldingRoomY;
+            float holdZ = Settings.ArenaCenterZ + TttConstants.HoldingRoomOffsetZ;
+
+            if (CanSendNetwork && !victim.IsBot && victim.PeerId != 0L)
+            {
+                SendEnterSpectatorSafe(victim.PeerId, posX, posY, posZ, 0f, holdX, holdY, holdZ);
+            }
+
+            if (victim.IsBot)
+            {
+                TttBotManager.Instance.OnBotKilled(victimSteamId);
+            }
+
+            OnPlayerSilentKilled?.Invoke(victimSteamId);
+
+            if (killerSteamId != 0UL && killerSteamId != victimSteamId)
+            {
+                _dnaTracker.RecordKill(
+                    corpseUid,
+                    killerSteamId,
+                    killDistanceMeters,
+                    now,
+                    Settings.DnaBaseSeconds,
+                    Settings.DnaDecayPerMeter,
+                    Settings.DnaMinFloorSeconds);
+            }
+
+            string killerName = "Environment";
+            PlayerSessionState? killer = null;
+            if (killerSteamId != 0UL &&
+                killerSteamId != victimSteamId &&
+                _sessions.TryGetValue(killerSteamId, out killer))
+            {
+                killerName = killer.PlayerName;
+                _roundKills[killerSteamId] = (_roundKills.TryGetValue(killerSteamId, out int k) ? k : 0) + 1;
+
+                if (IsKarmaActiveForCurrentRound)
+                {
+                    int delta = KarmaManager.ComputeKillDelta(
+                        killer.Role,
+                        victim.Role,
+                        victim.Karma,
+                        Settings.KarmaTeamKillPenalty,
+                        Settings.KarmaEnemyKillReward);
+                    killer.Karma = _karmaManager.ApplyDelta(
+                        killerSteamId,
+                        delta,
+                        Settings.MinKarma,
+                        Settings.StartingKarma);
+
+                    if (KarmaManager.IsSameTeam(killer.Role, victim.Role))
+                    {
+                        _friendlyFireOffenders.Add(killerSteamId);
+                    }
+                    else if (killer.Role != TttRole.None &&
+                             victim.Role != TttRole.None &&
+                             killer.Role != TttRole.Jester &&
+                             victim.Role != TttRole.Jester)
+                    {
+                        killer.EnemyKills++;
+                    }
+                }
+                else if (CurrentPhase == RoundPhase.Active &&
+                         killer.Role != TttRole.None &&
+                         victim.Role != TttRole.None &&
+                         (ActiveGameMode == TttGameMode.Duel || !KarmaManager.IsSameTeam(killer.Role, victim.Role)))
+                {
+                    killer.EnemyKills++;
+                }
+            }
+
+            string timestamp = FormatRoundElapsedTimestamp(now);
+            _killTimeline.Add($"{timestamp} {victim.PlayerName} ({victim.Role}) slain by {killerName} [{resolvedWeapon}]");
+
+            if (CurrentPhase == RoundPhase.Active)
+            {
+                if (ActiveGameMode == TttGameMode.Murder)
+                {
+                    // If an armed Lawbringer/Bystander falls, drop their Murder Crossbow for pickup.
+                    if (_armedMurderBystanders.Remove(victimSteamId))
+                    {
+                        OnMurderCrossbowDropRequested?.Invoke(victimSteamId, posX, posY, posZ);
+                    }
+
+                    // Lawbringer / armed Bystander killing an Innocent drops crossbow & suffers 10s blindness penalty.
+                    if (killer != null &&
+                        killer.IsAlive &&
+                        killer.Role != TttRole.Traitor &&
+                        victim.Role != TttRole.Traitor)
+                    {
+                        _armedMurderBystanders.Remove(killer.SteamId);
+                        OnMurderCrossbowDropRequested?.Invoke(killer.SteamId, killer.LastX, killer.LastY, killer.LastZ);
+                        killer.MurderPenaltyUntilWorldTime = now + MurderPenaltyDurationSeconds;
+
+                        var penaltyPkt = new ShardProgressPacket
+                        {
+                            Collected = killer.CollectedShards,
+                            Required = MurderShardsRequired,
+                            BlindRemainingSeconds = MurderPenaltyDurationSeconds
+                        };
+                        _lastShardProgressForTest[killer.SteamId] = penaltyPkt;
+                        if (CanSendNetwork && !killer.IsBot && killer.PeerId != 0L)
+                        {
+                            SendShardProgressSafe(killer.PeerId, penaltyPkt);
+                        }
+                    }
+                }
+                else if (ActiveGameMode == TttGameMode.Infection)
+                {
+                    if (victim.Role == TttRole.Infected)
+                    {
+                        QueueMidRoundRespawn(
+                            victimSteamId,
+                            now + InfectionInfectedRespawnDelaySeconds,
+                            TttConstants.NormalizedMaxHp,
+                            TttRole.Infected,
+                            resetLoadout: true,
+                            starterWeaponPrefab: TttWeaponIds.DraugrClaws,
+                            removeVictimCorpse: true,
+                            chooseFarthestFromSurvivors: true);
+                        BroadcastModeAuraSync();
+                    }
+                    else if (victim.Role.IsInnocentTeam())
+                    {
+                        QueueMidRoundRespawn(
+                            victimSteamId,
+                            now + InfectionSurvivorRespawnDelaySeconds,
+                            TttConstants.NormalizedMaxHp,
+                            TttRole.Infected,
+                            resetLoadout: true,
+                            starterWeaponPrefab: TttWeaponIds.DraugrClaws,
+                            removeVictimCorpse: true,
+                            chooseFarthestFromSurvivors: true);
+                    }
+                }
+                else if (ActiveGameMode == TttGameMode.Hunter)
+                {
+                    if (victim.Role == TttRole.Hunter)
+                    {
+                        BroadcastModeAuraSync();
+                    }
+                }
+                else if (ActiveGameMode == TttGameMode.ClassicTtt)
+                {
+                    // Jester Solo Victory: if killed during Active by an Innocent-team player, immediately trigger Jester win!
+                    // If killed by a Traitor or environment, Jester dies quietly without winning.
+                    if (victim.Role == TttRole.Jester)
+                    {
+                        if (killer != null && killer.Role.IsInnocentTeam())
+                        {
+                            StartPost(
+                                WinningTeam.Jester,
+                                $"{victim.PlayerName} tricked {killer.PlayerName} for a Jester Solo Victory!",
+                                now);
+                            return;
+                        }
+                    }
+
+                    // Phantom Haunting: when Phantom is killed by another living player, haunt that killer.
+                    if (victim.Role == TttRole.Phantom &&
+                        killer != null &&
+                        killer.IsAlive &&
+                        killerSteamId != 0UL &&
+                        killerSteamId != victimSteamId)
+                    {
+                        killer.HauntedByPhantomSteamId = victimSteamId;
+                        victim.HauntingKillerSteamId = killerSteamId;
+                        BroadcastPhantomHaunts();
+                    }
+
+                    // Phantom Revive: when a haunted killer dies while Active is still running, revive their haunting Phantom at 50 HP.
+                    if (victim.HauntedByPhantomSteamId != 0UL)
+                    {
+                        TryReviveHauntingPhantom(victim, now);
+                    }
+
+                    // Traitor kill Detective credit bonus
+                    if (killer != null &&
+                        killer.IsAlive &&
+                        killer.Role == TttRole.Traitor &&
+                        victim.Role == TttRole.Detective &&
+                        Settings.TraitorKillDetectiveCredits > 0)
+                    {
+                        killer.Credits += Settings.TraitorKillDetectiveCredits;
+                        if (CanSendNetwork && !killer.IsBot && killer.PeerId != 0L)
+                        {
+                            SendCreditUpdateSafe(killer.PeerId, killer.Credits, "killed_detective");
+                        }
+                    }
+
+                    if (victim.Role.IsInnocentTeam())
+                    {
+                        _casualtyInnocentSteamIds.Add(victimSteamId);
+                        AwardTraitorAttritionCreditIfEligible();
+
+                        if (Settings.HasteEnabled)
+                        {
+                            float bonus = Settings.HasteSecondsPerKill;
+                            float cap = Math.Max(Settings.HasteMaxSeconds, Settings.HasteStartingSeconds);
+                            float before = RemainingSeconds;
+                            RemainingSeconds = Math.Min(cap, RemainingSeconds + bonus);
+                            _hasteAddedTotalSeconds += Math.Max(0f, RemainingSeconds - before);
+                        }
+                    }
+
+                    // Refresh button visibility only when a Traitor dies (dead traitors lose active button UI).
+                    if (victim.Role == TttRole.Traitor)
+                    {
+                        _trapController.SendButtonsToTraitors(_sessions.Values, now, !CanSendNetwork);
+                    }
+                }
+
+                // Zero-Leak: send immediate updates ONLY to Traitors and dead spectators (including the victim);
+                // living Innocents/Detectives only receive regular 1s ticks and public corpse confirmation updates.
+                BroadcastTailoredRoundStates(privilegedOnly: true);
+                BroadcastTailoredRostersInternal(privilegedOnly: true);
+
+                // Defer win condition check to end of tick so simultaneous kills yield Draw.
+                _winCheckPending = true;
+            }
+            else
+            {
+                BroadcastTailoredRoundStates();
+                BroadcastTailoredRosters();
+            }
+        }
+
+        public List<ScoreboardPlayerView> BuildTailoredRosterForViewer(TttRole viewerRole, bool viewerIsAlive)
+        {
+            bool canSeeMia = viewerRole == TttRole.Traitor || !viewerIsAlive || CurrentPhase != RoundPhase.Active;
+            bool showAllRoles = CurrentPhase == RoundPhase.Post || (!viewerIsAlive && Settings.SpectatorsSeeAllRoles);
+            bool revealDetectivePublicly =
+                ActiveGameMode != TttGameMode.Murder &&
+                (Settings.DetectiveHaloEnabled || CurrentPhase != RoundPhase.Active);
+
+            var rows = new List<ScoreboardPlayerView>(_sessions.Count);
+            foreach (PlayerSessionState s in _sessions.Values)
+            {
+                PlayerLifeStatus status;
+                if (s.IsAlive)
+                {
+                    status = PlayerLifeStatus.Alive;
+                }
+                else if (s.CorpseConfirmed)
+                {
+                    status = PlayerLifeStatus.ConfirmedDead;
+                }
+                else if (canSeeMia)
+                {
+                    status = PlayerLifeStatus.MissingInAction;
+                }
+                else
+                {
+                    // Living Innocents and Detectives see unconfirmed dead players as Alive.
+                    status = PlayerLifeStatus.Alive;
+                }
+
+                TttRole revealedRole;
+                if (showAllRoles)
+                {
+                    revealedRole = s.Role;
+                }
+                else if (s.Role == TttRole.Detective && revealDetectivePublicly)
+                {
+                    revealedRole = TttRole.Detective;
+                }
+                else if (s.Role == TttRole.Infected && ActiveGameMode == TttGameMode.Infection)
+                {
+                    revealedRole = TttRole.Infected;
+                }
+                else if (s.CorpseConfirmed)
+                {
+                    revealedRole = s.Role;
+                }
+                else if (viewerRole == TttRole.Traitor && (s.Role == TttRole.Traitor || s.Role == TttRole.Glitch))
+                {
+                    revealedRole = TttRole.Traitor;
+                }
+                else
+                {
+                    revealedRole = TttRole.None;
+                }
+
+                // Zero-Leak: freeze scoreboard Karma to round-start values during Active so live RDM deltas never leak kills.
+                int displayKarma = CurrentPhase == RoundPhase.Active &&
+                                   _karmaBeforeRound.TryGetValue(s.SteamId, out int startKarma)
+                    ? startKarma
+                    : s.Karma;
+
+                rows.Add(new ScoreboardPlayerView
+                {
+                    SteamId = s.SteamId,
+                    Name = s.PlayerName,
+                    Status = status,
+                    RevealedRole = revealedRole,
+                    Karma = displayKarma,
+                    IsDetective = s.Role == TttRole.Detective && (showAllRoles || revealDetectivePublicly)
+                });
+            }
+
+            rows.Sort((a, b) =>
+            {
+                int nameCmp = string.Compare(a.Name, b.Name, StringComparison.OrdinalIgnoreCase);
+                return nameCmp != 0 ? nameCmp : a.SteamId.CompareTo(b.SteamId);
+            });
+
+            return rows;
+        }
+
+        public void BroadcastTailoredRosters()
+        {
+            BroadcastTailoredRostersInternal(privilegedOnly: false);
+        }
+
+        private void BroadcastTailoredRostersInternal(bool privilegedOnly)
+        {
+            if (!CanSendNetwork)
+            {
+                return;
+            }
+
+            foreach (PlayerSessionState s in _sessions.Values)
+            {
+                if (s.IsBot || s.PeerId == 0L)
+                {
+                    continue;
+                }
+
+                if (privilegedOnly && s.IsAlive && s.Role != TttRole.Traitor)
+                {
+                    continue;
+                }
+
+                List<ScoreboardPlayerView> rows = BuildTailoredRosterForViewer(s.Role, s.IsAlive);
+                SendRosterSyncSafe(s.PeerId, rows);
+            }
+        }
+
+        public List<SpectatorTargetInfo> BuildSpectatorTargets()
+        {
+            bool revealAll = CurrentPhase != RoundPhase.Active || Settings.SpectatorsSeeAllRoles;
+            bool revealDetectivePublicly = ActiveGameMode != TttGameMode.Murder && Settings.DetectiveHaloEnabled;
+            var targets = new List<SpectatorTargetInfo>();
+
+            foreach (PlayerSessionState s in _sessions.Values)
+            {
+                if (!s.IsAlive)
+                {
+                    continue;
+                }
+
+                TttRole knownRole = (revealAll || (s.Role == TttRole.Detective && revealDetectivePublicly) || s.CorpseConfirmed)
+                    ? s.Role
+                    : TttRole.None;
+
+                targets.Add(new SpectatorTargetInfo
+                {
+                    SteamId = s.SteamId,
+                    Name = s.PlayerName,
+                    PosX = s.LastX,
+                    PosY = s.LastY,
+                    PosZ = s.LastZ,
+                    HealthBracket = ComputeHealthBracket(s.ShadowHp, TttConstants.NormalizedMaxHp),
+                    KnownRole = knownRole
+                });
+            }
+
+            return targets;
+        }
+
+        public List<RadarBlipInfo> BuildRadarBlipsForViewer(ulong viewerSteamId)
+        {
+            var blips = new List<RadarBlipInfo>();
+            if (!_sessions.TryGetValue(viewerSteamId, out PlayerSessionState? viewer) || !viewer.IsAlive)
+            {
+                return blips;
+            }
+
+            bool revealDetectivePublicly = ActiveGameMode != TttGameMode.Murder && Settings.DetectiveHaloEnabled;
+
+            foreach (PlayerSessionState other in _sessions.Values)
+            {
+                if (!other.IsAlive || other.SteamId == viewerSteamId)
+                {
+                    continue;
+                }
+
+                float bx = other.LastX;
+                float by = other.LastY;
+                float bz = other.LastZ;
+
+                if (viewer.Role != TttRole.Traitor &&
+                    TryGetDecoyPosition(other.SteamId, out float dx, out float dy, out float dz))
+                {
+                    bx = dx;
+                    by = dy;
+                    bz = dz;
+                }
+
+                byte roleHint;
+                if (viewer.Role == TttRole.Traitor && (other.Role == TttRole.Traitor || other.Role == TttRole.Glitch))
+                {
+                    roleHint = (byte)TttRole.Traitor;
+                }
+                else if (other.Role == TttRole.Detective && revealDetectivePublicly)
+                {
+                    roleHint = (byte)TttRole.Detective;
+                }
+                else
+                {
+                    roleHint = (byte)TttRole.None;
+                }
+
+                blips.Add(new RadarBlipInfo
+                {
+                    X = bx,
+                    Y = by,
+                    Z = bz,
+                    RoleHint = roleHint
+                });
+            }
+
+            return blips;
+        }
+
+        public static List<AccoladeEntry> ComputeRoundAccolades(
+            IReadOnlyList<PlayerSessionState> participants,
+            IReadOnlyDictionary<ulong, int> roundKills,
+            WinningTeam winner)
+        {
+            var accolades = new List<AccoladeEntry>(4);
+            if (participants == null || participants.Count == 0)
+            {
+                return accolades;
+            }
+
+            // 1. MVP
+            PlayerSessionState? mvp = null;
+            int bestMvpScore = 0;
+            for (int i = 0; i < participants.Count; i++)
+            {
+                PlayerSessionState p = participants[i];
+                if (p.Role == TttRole.None) continue;
+
+                bool onWinningTeam =
+                    (winner == WinningTeam.Traitors && p.Role == TttRole.Traitor) ||
+                    (winner == WinningTeam.Murderer && p.Role == TttRole.Traitor) ||
+                    (winner == WinningTeam.Infected && p.Role == TttRole.Infected) ||
+                    (winner == WinningTeam.Hunter && p.Role == TttRole.Hunter) ||
+                    (winner == WinningTeam.Duelist && p.IsAlive) ||
+                    (winner == WinningTeam.Innocents && p.Role.IsInnocentTeam()) ||
+                    (winner == WinningTeam.Jester && p.Role == TttRole.Jester);
+
+                int score = p.EnemyKills * 3 +
+                            p.CorpsesIdentified * 2 +
+                            (onWinningTeam && p.IsAlive ? 2 : (p.IsAlive ? 1 : 0)) -
+                            (p.FriendlyDamageDealt > 0f ? 2 : 0);
+
+                if (score > bestMvpScore ||
+                    (score == bestMvpScore && score > 0 && mvp != null &&
+                     (p.EnemyKills > mvp.EnemyKills ||
+                      (p.EnemyKills == mvp.EnemyKills && p.Karma > mvp.Karma))))
+                {
+                    bestMvpScore = score;
+                    mvp = p;
+                }
+            }
+
+            if (mvp != null)
+            {
+                accolades.Add(new AccoladeEntry
+                {
+                    Title = "MVP",
+                    WinnerName = mvp.PlayerName,
+                    Detail = $"{mvp.EnemyKills} enemy kill(s), {mvp.CorpsesIdentified} ID(s)"
+                });
+            }
+
+            // 2. Master Detective
+            PlayerSessionState? masterDet = null;
+            for (int i = 0; i < participants.Count; i++)
+            {
+                PlayerSessionState p = participants[i];
+                if (p.Role == TttRole.None || p.CorpsesIdentified <= 0) continue;
+
+                if (masterDet == null ||
+                    p.CorpsesIdentified > masterDet.CorpsesIdentified ||
+                    (p.CorpsesIdentified == masterDet.CorpsesIdentified &&
+                     p.Role == TttRole.Detective && masterDet.Role != TttRole.Detective))
+                {
+                    masterDet = p;
+                }
+            }
+
+            if (masterDet != null)
+            {
+                accolades.Add(new AccoladeEntry
+                {
+                    Title = "Master Detective",
+                    WinnerName = masterDet.PlayerName,
+                    Detail = $"{masterDet.CorpsesIdentified} corpse(s) identified"
+                });
+            }
+
+            // 3. Silent Assassin
+            PlayerSessionState? silentAssassin = null;
+            for (int i = 0; i < participants.Count; i++)
+            {
+                PlayerSessionState p = participants[i];
+                if (p.Role != TttRole.Traitor || p.EnemyKills <= 0) continue;
+
+                if (silentAssassin == null ||
+                    p.EnemyKills > silentAssassin.EnemyKills ||
+                    (p.EnemyKills == silentAssassin.EnemyKills && p.IsAlive && !silentAssassin.IsAlive) ||
+                    (p.EnemyKills == silentAssassin.EnemyKills && p.FriendlyDamageDealt < silentAssassin.FriendlyDamageDealt))
+                {
+                    silentAssassin = p;
+                }
+            }
+
+            if (silentAssassin != null)
+            {
+                accolades.Add(new AccoladeEntry
+                {
+                    Title = "Silent Assassin",
+                    WinnerName = silentAssassin.PlayerName,
+                    Detail = $"{silentAssassin.EnemyKills} elimination(s)"
+                });
+            }
+
+            // 4. Trigger-Happy
+            PlayerSessionState? triggerHappy = null;
+            for (int i = 0; i < participants.Count; i++)
+            {
+                PlayerSessionState p = participants[i];
+                if (p.Role == TttRole.None || p.FriendlyDamageDealt <= 0f) continue;
+
+                if (triggerHappy == null || p.FriendlyDamageDealt > triggerHappy.FriendlyDamageDealt)
+                {
+                    triggerHappy = p;
+                }
+            }
+
+            if (triggerHappy != null)
+            {
+                accolades.Add(new AccoladeEntry
+                {
+                    Title = "Trigger-Happy",
+                    WinnerName = triggerHappy.PlayerName,
+                    Detail = $"{(int)Math.Round(triggerHappy.FriendlyDamageDealt)} friendly damage"
+                });
+            }
+
+            _ = roundKills;
+            return accolades;
+        }
+
+        private void ResolveModeAndMutatorsForRound()
+        {
+            if (IsWarmupDuelActive)
+            {
+                ActiveGameMode = TttGameMode.Duel;
+                ActiveMutators = RoundMutator.None;
+                return;
+            }
+
+            if (ForcedNextGameMode.HasValue)
+            {
+                ActiveGameMode = ForcedNextGameMode.Value;
+                ForcedNextGameMode = null;
+            }
+            else
+            {
+                ActiveGameMode = Settings.DefaultGameMode;
+            }
+
+            if (ForcedNextMutators.HasValue)
+            {
+                ActiveMutators = MapRotationAndVoteManager.FilterMutatorsForMode(ForcedNextMutators.Value, ActiveGameMode);
+                ForcedNextMutators = null;
+            }
+            else
+            {
+                System.Random rng = ArenaRngOverrideForTest ?? _arenaRng;
+                ActiveMutators = MapRotationAndVoteManager.RollChaosMutator(
+                    CurrentRoundId,
+                    Settings.ChaosRoundInterval,
+                    Settings.AllowedMutators,
+                    ActiveGameMode,
+                    rng);
+            }
+        }
+
+        private void GrantRoundItem(PlayerSessionState session, string prefabName)
+        {
+            if (session == null || string.IsNullOrWhiteSpace(prefabName))
+            {
+                return;
+            }
+
+            if (!_grantedItemsForTest.TryGetValue(session.SteamId, out List<string>? list))
+            {
+                list = new List<string>(4);
+                _grantedItemsForTest[session.SteamId] = list;
+            }
+
+            list.Add(prefabName);
+            OnServerGrantWeaponRequested?.Invoke(session.SteamId, prefabName);
+
+            if (CanSendNetwork && !session.IsBot && session.PeerId != 0L)
+            {
+                SendGrantShopItemSafe(session.PeerId, prefabName);
+            }
+        }
+
+        private void TransitionToWait()
+        {
+            if (CanSendNetwork)
+            {
+                SyncSettingsFromTttConfigSafe();
+                _configSyncAccum = 0f;
+                _configSyncedOnce = true;
+            }
+
+            CurrentPhase = RoundPhase.Wait;
+            IsWarmupDuelActive = false;
+            IsRoundPaused = false;
+            ActiveGameMode = Settings.DefaultGameMode;
+            ActiveMutators = RoundMutator.None;
+            RemainingSeconds = 0f;
+            _baseClockRemainingSeconds = 0f;
+            _hasteAddedTotalSeconds = 0f;
+            _stateSyncAccum = 0f;
+            _spectatorSyncAccum = 0f;
+            _winCheckPending = false;
+            _initialHunterSurvivorCount = 0;
+
+            _corpses.Clear();
+            _baggedCorpses.Clear();
+            _trappedCorpses.Clear();
+            _activeDecoys.Clear();
+            _riggedWeaponUids.Clear();
+            _serverFireZones.Clear();
+            _pendingMidRoundRespawns.Clear();
+            _armedMurderBystanders.Clear();
+            _dnaTracker.Reset();
+            _roundKills.Clear();
+            _karmaBeforeRound.Clear();
+            _friendlyFireOffenders.Clear();
+            _casualtyInnocentSteamIds.Clear();
+            _lastWords.Clear();
+            _voidRespawnNextAllowed.Clear();
+            _killTimeline.Clear();
+            _disconnectedRoundEntries.Clear();
+            _lastRolePackets.Clear();
+            _lastMidRoundRespawnsForTest.Clear();
+            _lastShardProgressForTest.Clear();
+            _grantedItemsForTest.Clear();
+            _activeTraitorVisibleRoster = Array.Empty<ulong>();
+            _activeDetectiveRoster = Array.Empty<ulong>();
+            _activeRoundHasGlitch = false;
+            _trapController.ResetRoundCooldowns();
+            MapRotation.CloseVote();
+
+            foreach (PlayerSessionState s in _sessions.Values)
+            {
+                ResetSessionForNewRound(s);
+            }
+
+            _shadowHpAuditor.ResetAll(_sessions.Values);
+            _trapController.ClearButtonsForAllPeers(_sessions.Values, !CanSendNetwork);
+            BroadcastPhantomHaunts();
+            BroadcastModeAuraSync();
+            TttBotManager.Instance.OnRoundResetToLiving(this);
+
+            OnWaitResetRequested?.Invoke();
+
+            BroadcastTailoredRoundStates();
+            BroadcastTailoredRosters();
+        }
+
+        private void StartPrep(float now)
+        {
+            if (CanSendNetwork)
+            {
+                SyncSettingsFromTttConfigSafe();
+                _configSyncAccum = 0f;
+                _configSyncedOnce = true;
+            }
+
+            EnsureMapRotationSynced();
+
+            if (!IsWarmupDuelActive &&
+                CurrentRoundId > 0 &&
+                (MapRotation.IsVoteOpen || MapRotation.RoundsPlayedOnCurrentArena >= MapRotation.RoundsPerArena))
+            {
+                string prevArena = MapRotation.CurrentArenaName;
+                System.Random rng = ArenaRngOverrideForTest ?? _arenaRng;
+                string nextArena = MapRotation.FinalizeNextArena(rng);
+                Settings.ActiveArenaName = nextArena;
+
+                if (CanSendNetwork)
+                {
+                    PersistActiveArenaToConfigSafe(nextArena);
+                }
+
+                if (!string.Equals(prevArena, nextArena, StringComparison.OrdinalIgnoreCase))
+                {
+                    OnArenaChanged?.Invoke(nextArena);
+                }
+            }
+
+            CurrentRoundId++;
+            ResolveModeAndMutatorsForRound();
+
+            CurrentPhase = RoundPhase.Prep;
+            IsRoundPaused = false;
+            RemainingSeconds = Settings.PrepSeconds;
+            _baseClockRemainingSeconds = ComputeInitialActiveClockSeconds();
+            _hasteAddedTotalSeconds = 0f;
+            _stateSyncAccum = 0f;
+            _spectatorSyncAccum = 0f;
+            _traitorMilestoneAwarded = false;
+            _initialInnocentCount = 0;
+            _initialHunterSurvivorCount = 0;
+            _winCheckPending = false;
+            LastWinningTeam = WinningTeam.None;
+
+            _corpses.Clear();
+            _baggedCorpses.Clear();
+            _trappedCorpses.Clear();
+            _activeDecoys.Clear();
+            _riggedWeaponUids.Clear();
+            _serverFireZones.Clear();
+            _pendingMidRoundRespawns.Clear();
+            _armedMurderBystanders.Clear();
+            _dnaTracker.Reset();
+            _roundKills.Clear();
+            _karmaBeforeRound.Clear();
+            _friendlyFireOffenders.Clear();
+            _casualtyInnocentSteamIds.Clear();
+            _lastWords.Clear();
+            _voidRespawnNextAllowed.Clear();
+            _killTimeline.Clear();
+            _disconnectedRoundEntries.Clear();
+            _lastRolePackets.Clear();
+            _lastMidRoundRespawnsForTest.Clear();
+            _lastShardProgressForTest.Clear();
+            _grantedItemsForTest.Clear();
+            _activeTraitorVisibleRoster = Array.Empty<ulong>();
+            _activeDetectiveRoster = Array.Empty<ulong>();
+            _activeRoundHasGlitch = false;
+            _trapController.ResetRoundCooldowns();
+
+            foreach (PlayerSessionState s in _sessions.Values)
+            {
+                ResetSessionForNewRound(s);
+                _karmaBeforeRound[s.SteamId] = s.Karma;
+            }
+
+            _shadowHpAuditor.ResetAll(_sessions.Values);
+            _trapController.ClearButtonsForAllPeers(_sessions.Values, !CanSendNetwork);
+            BroadcastPhantomHaunts();
+            BroadcastModeAuraSync();
+
+            if (CanSendNetwork)
+            {
+                SendArenaSyncAllSafe(BuildArenaSyncPacket());
+            }
+
+            OnPrepStarted?.Invoke(CurrentRoundId);
+            TttBotManager.Instance.OnRoundResetToLiving(this);
+            BroadcastTailoredRoundStates();
+            BroadcastTailoredRosters();
+            _ = now;
+        }
+
+        private float ComputeInitialActiveClockSeconds()
+        {
+            if (ActiveGameMode == TttGameMode.Duel)
+            {
+                return DuelRoundSeconds;
+            }
+
+            if (ActiveGameMode == TttGameMode.ClassicTtt && Settings.HasteEnabled)
+            {
+                return Settings.HasteStartingSeconds;
+            }
+
+            return Settings.RoundSeconds;
+        }
+
+        private void StartActive(float now)
+        {
+            if (CanSendNetwork)
+            {
+                SyncSettingsFromTttConfigSafe();
+                _configSyncAccum = 0f;
+                _configSyncedOnce = true;
+            }
+
+            CurrentPhase = RoundPhase.Active;
+            _activeStartWorldTime = now;
+            float startClock = ComputeInitialActiveClockSeconds();
+            RemainingSeconds = startClock;
+            _baseClockRemainingSeconds = startClock;
+            _hasteAddedTotalSeconds = 0f;
+            _stateSyncAccum = 0f;
+            _winCheckPending = false;
+            _initialInnocentCount = 0;
+            _initialHunterSurvivorCount = 0;
+            _casualtyInnocentSteamIds.Clear();
+            _pendingMidRoundRespawns.Clear();
+            _armedMurderBystanders.Clear();
+            _grantedItemsForTest.Clear();
+            _traitorMilestoneAwarded = false;
+            _lastRolePackets.Clear();
+
+            var playerList = new List<PlayerSessionState>(_sessions.Values);
+
+            Dictionary<ulong, TttRole> assigned = RoleAssigner.AssignRoles(
+                playerList,
+                Settings.TraitorRatio,
+                Settings.DetectiveRatio,
+                Settings.MinPlayersForDetective,
+                Settings.MinDetectiveKarma,
+                RoleRngOverrideForTest,
+                Settings.EnableExtraRoles,
+                Settings.MinPlayersForExtraRole,
+                Settings.ExtraRoleChance,
+                ForcedExtraRoleOverrideForTest,
+                ActiveGameMode,
+                ActiveMutators);
+
+            foreach (PlayerSessionState s in playerList)
+            {
+                TttRole role = assigned.TryGetValue(s.SteamId, out TttRole r) ? r : TttRole.Innocent;
+                s.Role = role;
+                s.IsAlive = true;
+                s.CorpseConfirmed = false;
+                s.DisguiserActive = false;
+                s.HauntedByPhantomSteamId = 0UL;
+                s.HauntingKillerSteamId = 0UL;
+                s.CollectedShards = 0;
+                s.MurderPenaltyUntilWorldTime = 0f;
+
+                if (ActiveGameMode == TttGameMode.ClassicTtt)
+                {
+                    if (role == TttRole.Traitor)
+                    {
+                        s.RecentTraitorCount++;
+                        s.RecentDetectiveCount = 0;
+                        s.Credits = Math.Max(0, Settings.TraitorStartingCredits);
+                    }
+                    else if (role == TttRole.Detective)
+                    {
+                        s.RecentDetectiveCount++;
+                        s.RecentTraitorCount = 0;
+                        s.Credits = Math.Max(0, Settings.DetectiveStartingCredits);
+                        s.HasDnaScanner = true;
+                        if (Settings.DetectiveFreeArmor)
+                        {
+                            s.HasBodyArmor = true;
+                            s.ShadowArmor = Settings.BodyArmorValue;
+                        }
+                        _initialInnocentCount++;
+                    }
+                    else if (role.IsInnocentTeam())
+                    {
+                        s.RecentTraitorCount = 0;
+                        s.RecentDetectiveCount = 0;
+                        s.Credits = 0;
+                        _initialInnocentCount++;
+                    }
+                    else
+                    {
+                        // Jester (neutral/solo): does not count toward Innocent attrition.
+                        s.RecentTraitorCount = 0;
+                        s.RecentDetectiveCount = 0;
+                        s.Credits = 0;
+                    }
+                }
+                else
+                {
+                    s.Credits = 0;
+                    if (role == TttRole.Traitor || role == TttRole.Infected || role == TttRole.Hunter)
+                    {
+                        s.RecentTraitorCount++;
+                        s.RecentDetectiveCount = 0;
+                    }
+                    else if (role == TttRole.Detective)
+                    {
+                        s.RecentDetectiveCount++;
+                        s.RecentTraitorCount = 0;
+                    }
+                    else
+                    {
+                        s.RecentTraitorCount = 0;
+                        s.RecentDetectiveCount = 0;
+                    }
+
+                    if (ActiveGameMode == TttGameMode.Hunter)
+                    {
+                        if (role == TttRole.Hunter)
+                        {
+                            s.HasAssassinDagger = true;
+                            s.HasDisguiser = true;
+                            s.DisguiserActive = true;
+                        }
+                        else if (role != TttRole.None)
+                        {
+                            _initialHunterSurvivorCount++;
+                        }
+                    }
+                    else if (ActiveGameMode == TttGameMode.Murder && role == TttRole.Detective)
+                    {
+                        _armedMurderBystanders.Add(s.SteamId);
+                    }
+                }
+            }
+
+            RebuildActiveRoleRosters();
+
+            bool goldenCrossbowsOnly = (ActiveMutators & RoundMutator.GoldenCrossbowsOnly) != 0;
+
+            foreach (PlayerSessionState s in playerList)
+            {
+                RoleAssignmentPacket pkt = BuildRoleAssignmentPacketForSession(s);
+                _lastRolePackets[s.SteamId] = pkt;
+
+                if (CanSendNetwork && !s.IsBot && s.PeerId != 0L)
+                {
+                    SendAssignRoleSafe(s.PeerId, pkt);
+                    if (s.Credits > 0)
+                    {
+                        SendCreditUpdateSafe(s.PeerId, s.Credits, "round_start");
+                    }
+                }
+
+                if (ActiveGameMode == TttGameMode.ClassicTtt && s.Role == TttRole.Detective)
+                {
+                    GrantRoundItem(s, TttShopItemIds.DnaScanner);
+                    if (Settings.DetectiveFreeArmor)
+                    {
+                        GrantRoundItem(s, TttShopItemIds.BodyArmor);
+                    }
+                }
+                else if (ActiveGameMode == TttGameMode.Infection && s.Role == TttRole.Infected)
+                {
+                    GrantRoundItem(s, TttWeaponIds.DraugrClaws);
+                }
+                else if (ActiveGameMode == TttGameMode.Murder)
+                {
+                    if (s.Role == TttRole.Traitor)
+                    {
+                        GrantRoundItem(s, TttWeaponIds.MurderKnife);
+                    }
+                    else if (s.Role == TttRole.Detective)
+                    {
+                        GrantRoundItem(s, TttWeaponIds.MurderCrossbow);
+                        GrantRoundItem(s, "BoltBone");
+                    }
+                }
+                else if (ActiveGameMode == TttGameMode.Hunter && s.Role == TttRole.Hunter)
+                {
+                    GrantRoundItem(s, TttShopItemIds.AssassinDagger);
+                    GrantRoundItem(s, TttWeaponIds.SmokeBomb);
+                }
+                else if (ActiveGameMode == TttGameMode.Duel)
+                {
+                    GrantRoundItem(s, TttWeaponIds.Arbalest);
+                    GrantRoundItem(s, TttWeaponIds.Crowbar);
+                    GrantRoundItem(s, "BoltBone");
+                }
+
+                if (goldenCrossbowsOnly && s.IsAlive)
+                {
+                    GrantRoundItem(s, TttWeaponIds.InstagibCrossbow);
+                    GrantRoundItem(s, "BoltBone");
+                }
+            }
+
+            BroadcastPhantomHaunts();
+            BroadcastModeAuraSync();
+            if (ActiveGameMode == TttGameMode.ClassicTtt)
+            {
+                _trapController.SendButtonsToTraitors(playerList, now, !CanSendNetwork);
+            }
+            else
+            {
+                _trapController.ClearButtonsForAllPeers(playerList, !CanSendNetwork);
+            }
+
+            if (CanSendNetwork)
+            {
+                SendArenaSyncAllSafe(BuildArenaSyncPacket());
+            }
+
+            OnActiveStarted?.Invoke(CurrentRoundId);
+            BroadcastTailoredRoundStates();
+            BroadcastTailoredRosters();
+        }
+
+        private void StartPost(WinningTeam winner, string reason, float now)
+        {
+            if (CanSendNetwork)
+            {
+                SyncSettingsFromTttConfigSafe();
+                _configSyncAccum = 0f;
+                _configSyncedOnce = true;
+            }
+
+            bool applyClassicKarma = ActiveGameMode == TttGameMode.ClassicTtt && !IsWarmupDuelActive;
+
+            CurrentPhase = RoundPhase.Post;
+            LastWinningTeam = winner;
+            RemainingSeconds = Settings.PostSeconds;
+            _stateSyncAccum = 0f;
+            _winCheckPending = false;
+            _serverFireZones.Clear();
+            _pendingMidRoundRespawns.Clear();
+            _armedMurderBystanders.Clear();
+
+            _trapController.ClearButtonsForAllPeers(_sessions.Values, !CanSendNetwork);
+
+            var participants = new List<PlayerSessionState>(_sessions.Count);
+            var entries = new List<RoundSummaryEntry>(_sessions.Count + _disconnectedRoundEntries.Count);
+            var autoKickCandidates = new List<(ulong SteamId, string Name)>();
+
+            foreach (PlayerSessionState s in _sessions.Values)
+            {
+                s.HauntedByPhantomSteamId = 0UL;
+                s.HauntingKillerSteamId = 0UL;
+
+                if (s.DisguiserActive || s.HasDisguiser)
+                {
+                    s.DisguiserActive = false;
+                    if (CanSendNetwork)
+                    {
+                        SendDisguiserSyncFilteredSafe(s.SteamId, active: false, includeProximityNonTraitors: true, forceAllPublic: true);
+                    }
+                }
+
+                if (s.Role == TttRole.None)
+                {
+                    continue;
+                }
+
+                participants.Add(s);
+
+                if (applyClassicKarma && !_friendlyFireOffenders.Contains(s.SteamId))
+                {
+                    s.Karma = _karmaManager.ApplyCleanRoundBonus(
+                        s.SteamId,
+                        Settings.KarmaCleanRoundBonus,
+                        Settings.MinKarma,
+                        Settings.StartingKarma);
+                }
+
+                if (applyClassicKarma && Settings.KarmaAutoKickEnabled && !s.IsBot)
+                {
+                    bool isAdminExempt = AdminExemptOverrideForTest != null
+                        ? AdminExemptOverrideForTest(s.SteamId)
+                        : (CanSendNetwork && TttAdminCommands.IsAuthorizedAdmin(s.PeerId, s.SteamId));
+
+                    if (KarmaManager.ShouldAutoKick(s.Karma, Settings.KarmaAutoKickEnabled, Settings.KarmaKickThreshold, isAdminExempt))
+                    {
+                        autoKickCandidates.Add((s.SteamId, s.PlayerName));
+                    }
+                }
+
+                int before = _karmaBeforeRound.TryGetValue(s.SteamId, out int kb) ? kb : s.Karma;
+                int kills = _roundKills.TryGetValue(s.SteamId, out int kc) ? kc : 0;
+
+                entries.Add(new RoundSummaryEntry
+                {
+                    SteamId = s.SteamId,
+                    Name = s.PlayerName,
+                    Role = s.Role,
+                    Survived = s.IsAlive,
+                    Kills = kills,
+                    KarmaBefore = before,
+                    KarmaAfter = s.Karma
+                });
+            }
+
+            for (int i = 0; i < _disconnectedRoundEntries.Count; i++)
+            {
+                entries.Add(_disconnectedRoundEntries[i]);
+            }
+
+            if (applyClassicKarma && CanSendNetwork && Settings.PersistKarmaJson)
+            {
+                _karmaManager.Save();
+            }
+
+            MapVoteStatePacket voteState = IsWarmupDuelActive
+                ? MapRotation.GetCurrentState()
+                : MapRotation.OnRoundEnded();
+            string nextArenaName;
+            if (IsWarmupDuelActive)
+            {
+                nextArenaName = MapRotation.CurrentArenaName;
+            }
+            else if (MapRotation.IsVoteOpen)
+            {
+                nextArenaName = "Vote Open";
+            }
+            else if (MapRotation.RoundsPlayedOnCurrentArena >= MapRotation.RoundsPerArena && MapRotation.Pool.Count >= 2)
+            {
+                nextArenaName = MapRotation.PeekSequentialNextArena();
+            }
+            else
+            {
+                nextArenaName = MapRotation.CurrentArenaName;
+            }
+
+            string presetLabel = BuildCurrentConfigSnapshot().PresetLabel;
+            var summary = new RoundSummaryData
+            {
+                RoundId = CurrentRoundId,
+                Winner = winner,
+                WinReason = reason,
+                Players = entries,
+                KillTimeline = new List<string>(_killTimeline),
+                Accolades = ComputeRoundAccolades(participants, _roundKills, winner),
+                NextArenaName = nextArenaName,
+                ActiveMode = ActiveGameMode,
+                ActiveMutators = ActiveMutators,
+                PresetLabel = presetLabel
+            };
+
+            LastRoundSummary = summary;
+
+            if (CanSendNetwork)
+            {
+                SendRoundSummaryAllSafe(summary);
+                if (!IsWarmupDuelActive && MapRotation.IsVoteOpen)
+                {
+                    SendMapVoteOptionsAllSafe(voteState);
+                }
+            }
+
+            BroadcastPhantomHaunts();
+            BroadcastModeAuraSync();
+            OnPostStarted?.Invoke(summary);
+            BroadcastTailoredRoundStates();
+            BroadcastTailoredRosters();
+
+            for (int i = 0; i < autoKickCandidates.Count; i++)
+            {
+                (ulong kickSteamId, string kickName) = autoKickCandidates[i];
+                OnAutoKickRequested?.Invoke(kickSteamId, kickName);
+                if (CanSendNetwork)
+                {
+                    KickPlayerSafe(kickName);
+                }
+            }
+
+            _ = now;
+        }
+
+        private void ResolveActiveTimeoutWin(float now)
+        {
+            switch (ActiveGameMode)
+            {
+                case TttGameMode.Infection:
+                {
+                    int aliveSurvivors = 0;
+                    foreach (PlayerSessionState s in _sessions.Values)
+                    {
+                        if (s.IsAlive && s.Role.IsInnocentTeam())
+                        {
+                            aliveSurvivors++;
+                        }
+                    }
+
+                    if (aliveSurvivors > 0)
+                    {
+                        StartPost(WinningTeam.Innocents, "Survivors outlasted the Draugr Infection!", now);
+                    }
+                    else
+                    {
+                        StartPost(WinningTeam.Infected, "All Survivors have been infected!", now);
+                    }
+                    break;
+                }
+
+                case TttGameMode.Murder:
+                    StartPost(WinningTeam.Innocents, "Bystanders survived until time expired.", now);
+                    break;
+
+                case TttGameMode.Hunter:
+                    StartPost(WinningTeam.Innocents, "Survivors outlasted the Shadow Hunter!", now);
+                    break;
+
+                case TttGameMode.Duel:
+                    StartPost(WinningTeam.Draw, "Duel time expired.", now);
+                    break;
+
+                default:
+                    StartPost(WinningTeam.Innocents, "Time expired.", now);
+                    break;
+            }
+        }
+
+        private bool CheckActiveWinConditions(float now)
+        {
+            if (CurrentPhase != RoundPhase.Active || _sessions.Count == 0)
+            {
+                return false;
+            }
+
+            switch (ActiveGameMode)
+            {
+                case TttGameMode.Infection:
+                {
+                    int aliveSurvivors = 0;
+                    int aliveInfected = 0;
+                    foreach (PlayerSessionState s in _sessions.Values)
+                    {
+                        if (!s.IsAlive || s.Role == TttRole.None)
+                        {
+                            continue;
+                        }
+
+                        if (s.Role == TttRole.Infected)
+                        {
+                            aliveInfected++;
+                        }
+                        else if (s.Role.IsInnocentTeam())
+                        {
+                            aliveSurvivors++;
+                        }
+                    }
+
+                    int pendingInfected = 0;
+                    for (int i = 0; i < _pendingMidRoundRespawns.Count; i++)
+                    {
+                        if (_pendingMidRoundRespawns[i].NewRole == TttRole.Infected)
+                        {
+                            pendingInfected++;
+                        }
+                    }
+
+                    if (aliveSurvivors == 0)
+                    {
+                        StartPost(WinningTeam.Infected, "All Survivors have been infected!", now);
+                        return true;
+                    }
+
+                    if (aliveInfected == 0 && pendingInfected == 0)
+                    {
+                        StartPost(WinningTeam.Innocents, "All Infected eliminated.", now);
+                        return true;
+                    }
+
+                    return false;
+                }
+
+                case TttGameMode.Murder:
+                {
+                    int aliveMurderers = 0;
+                    int aliveNonMurderers = 0;
+                    foreach (PlayerSessionState s in _sessions.Values)
+                    {
+                        if (!s.IsAlive || s.Role == TttRole.None)
+                        {
+                            continue;
+                        }
+
+                        if (s.Role == TttRole.Traitor)
+                        {
+                            aliveMurderers++;
+                        }
+                        else
+                        {
+                            aliveNonMurderers++;
+                        }
+                    }
+
+                    if (aliveMurderers == 0 && aliveNonMurderers > 0)
+                    {
+                        StartPost(WinningTeam.Innocents, "The Murderer was eliminated!", now);
+                        return true;
+                    }
+
+                    if (aliveNonMurderers == 0 && aliveMurderers > 0)
+                    {
+                        StartPost(WinningTeam.Murderer, "The Murderer eliminated all Bystanders!", now);
+                        return true;
+                    }
+
+                    if (aliveMurderers == 0 && aliveNonMurderers == 0)
+                    {
+                        StartPost(WinningTeam.Draw, "All combatants eliminated.", now);
+                        return true;
+                    }
+
+                    return false;
+                }
+
+                case TttGameMode.Hunter:
+                {
+                    int aliveHunters = 0;
+                    int aliveSurvivors = 0;
+                    foreach (PlayerSessionState s in _sessions.Values)
+                    {
+                        if (!s.IsAlive || s.Role == TttRole.None)
+                        {
+                            continue;
+                        }
+
+                        if (s.Role == TttRole.Hunter)
+                        {
+                            aliveHunters++;
+                        }
+                        else
+                        {
+                            aliveSurvivors++;
+                        }
+                    }
+
+                    if (aliveHunters == 0 && aliveSurvivors > 0)
+                    {
+                        StartPost(WinningTeam.Innocents, "The Shadow Hunter was slain!", now);
+                        return true;
+                    }
+
+                    if (aliveSurvivors == 0 && aliveHunters > 0)
+                    {
+                        StartPost(WinningTeam.Hunter, "The Shadow Hunter eliminated all Survivors!", now);
+                        return true;
+                    }
+
+                    if (aliveHunters == 0 && aliveSurvivors == 0)
+                    {
+                        StartPost(WinningTeam.Draw, "All combatants eliminated.", now);
+                        return true;
+                    }
+
+                    return false;
+                }
+
+                case TttGameMode.Duel:
+                {
+                    int aliveCount = 0;
+                    PlayerSessionState? lastAlive = null;
+                    foreach (PlayerSessionState s in _sessions.Values)
+                    {
+                        if (!s.IsAlive || s.Role == TttRole.None)
+                        {
+                            continue;
+                        }
+
+                        aliveCount++;
+                        lastAlive = s;
+                    }
+
+                    if (aliveCount == 1)
+                    {
+                        string winnerName = lastAlive?.PlayerName ?? "Champion";
+                        StartPost(WinningTeam.Duelist, $"{winnerName} won the Duel!", now);
+                        return true;
+                    }
+
+                    if (aliveCount == 0)
+                    {
+                        StartPost(WinningTeam.Draw, "All duelists fell!", now);
+                        return true;
+                    }
+
+                    return false;
+                }
+
+                default:
+                {
+                    int aliveTraitors = 0;
+                    int aliveInnocents = 0;
+
+                    foreach (PlayerSessionState s in _sessions.Values)
+                    {
+                        // Living Jester is neutral/solo and MUST NOT prevent Traitors or Innocents from winning.
+                        if (!s.IsAlive || s.Role == TttRole.None || s.Role == TttRole.Jester)
+                        {
+                            continue;
+                        }
+
+                        if (s.Role == TttRole.Traitor)
+                        {
+                            aliveTraitors++;
+                        }
+                        else if (s.Role.IsInnocentTeam())
+                        {
+                            aliveInnocents++;
+                        }
+                    }
+
+                    if (aliveTraitors == 0 && aliveInnocents > 0)
+                    {
+                        StartPost(WinningTeam.Innocents, "All Traitors eliminated.", now);
+                        return true;
+                    }
+
+                    if (aliveInnocents == 0 && aliveTraitors > 0)
+                    {
+                        StartPost(WinningTeam.Traitors, "All Innocents eliminated.", now);
+                        return true;
+                    }
+
+                    if (aliveTraitors == 0 && aliveInnocents == 0)
+                    {
+                        StartPost(WinningTeam.Draw, "All combatants eliminated.", now);
+                        return true;
+                    }
+
+                    return false;
+                }
+            }
+        }
+
+        private void AwardTraitorAttritionCreditIfEligible()
+        {
+            if (_traitorMilestoneAwarded || _initialInnocentCount <= 0 || ActiveGameMode != TttGameMode.ClassicTtt)
+            {
+                return;
+            }
+
+            if ((float)_casualtyInnocentSteamIds.Count / _initialInnocentCount >= 0.35f)
+            {
+                _traitorMilestoneAwarded = true;
+                int bonus = Math.Max(0, Settings.TraitorMilestoneCredits);
+                if (bonus <= 0)
+                {
+                    return;
+                }
+
+                foreach (PlayerSessionState s in _sessions.Values)
+                {
+                    if (s.IsAlive && s.Role == TttRole.Traitor)
+                    {
+                        s.Credits += bonus;
+                        if (CanSendNetwork && !s.IsBot && s.PeerId != 0L)
+                        {
+                            SendCreditUpdateSafe(s.PeerId, s.Credits, "innocent_casualties_35pct");
+                        }
+                    }
+                }
+            }
+        }
+
+        private void TickRadarScans(float now)
+        {
+            float radarInterval = Math.Max(5.0f, Settings.RadarIntervalSeconds);
+            foreach (PlayerSessionState s in _sessions.Values)
+            {
+                if (!s.IsAlive || !s.HasRadar)
+                {
+                    continue;
+                }
+
+                if (s.NextRadarPingWorldTime <= 0f || now >= s.NextRadarPingWorldTime)
+                {
+                    s.NextRadarPingWorldTime = now + radarInterval;
+                    if (CanSendNetwork && !s.IsBot && s.PeerId != 0L)
+                    {
+                        List<RadarBlipInfo> blips = BuildRadarBlipsForViewer(s.SteamId);
+                        SendRadarPingSafe(s.PeerId, blips);
+                    }
+                }
+            }
+        }
+
+        private void BroadcastTailoredRoundStates(bool privilegedOnly = false)
+        {
+            if (!CanSendNetwork)
+            {
+                return;
+            }
+
+            bool hasteEnabled = Settings.HasteEnabled && ActiveGameMode == TttGameMode.ClassicTtt;
+
+            foreach (PlayerSessionState s in _sessions.Values)
+            {
+                if (s.IsBot || s.PeerId == 0L)
+                {
+                    continue;
+                }
+
+                if (privilegedOnly && s.IsAlive && s.Role != TttRole.Traitor)
+                {
+                    continue;
+                }
+
+                bool canSeeRealClock =
+                    s.Role == TttRole.Traitor ||
+                    !s.IsAlive ||
+                    CurrentPhase != RoundPhase.Active ||
+                    ActiveGameMode != TttGameMode.ClassicTtt;
+
+                var pkt = new RoundStatePacket
+                {
+                    RoundId = CurrentRoundId,
+                    Phase = CurrentPhase,
+                    RemainingSeconds = canSeeRealClock
+                        ? Math.Max(0f, RemainingSeconds)
+                        : Math.Max(0f, _baseClockRemainingSeconds),
+                    IsHaste = hasteEnabled && CurrentPhase == RoundPhase.Active,
+                    HasteAddedSeconds = canSeeRealClock ? _hasteAddedTotalSeconds : 0f,
+                    LocalIsDead = !s.IsAlive,
+                    ActiveMode = ActiveGameMode,
+                    ActiveMutators = ActiveMutators
+                };
+
+                SendRoundStateSafe(s.PeerId, pkt);
+            }
+        }
+
+        private void BroadcastSpectatorTargets()
+        {
+            if (!CanSendNetwork)
+            {
+                return;
+            }
+
+            List<SpectatorTargetInfo> targets = BuildSpectatorTargets();
+
+            foreach (PlayerSessionState s in _sessions.Values)
+            {
+                if (!s.IsAlive && !s.IsBot && s.PeerId != 0L)
+                {
+                    SendSpectatorTargetsSafe(s.PeerId, targets);
+                }
+            }
+        }
+
+        private static HealthBracket ComputeHealthBracket(float currentHp, float maxHp)
+        {
+            float pct = maxHp > 0f ? (currentHp / maxHp) * 100f : 0f;
+            if (pct >= 90f) return HealthBracket.Healthy;
+            if (pct >= 70f) return HealthBracket.Hurt;
+            if (pct >= 45f) return HealthBracket.Wounded;
+            if (pct >= 20f) return HealthBracket.BadlyWounded;
+            return HealthBracket.NearDeath;
+        }
+
+        internal void HandleServerSearchCorpse(ulong searcherSteamId, int corpseUid, bool covert)
+        {
+            if (CurrentPhase != RoundPhase.Active)
+            {
+                return;
+            }
+
+            if (!_sessions.TryGetValue(searcherSteamId, out PlayerSessionState? searcher))
+            {
+                return;
+            }
+
+            if (!_corpses.TryGetValue(corpseUid, out CorpseMetadata? meta))
+            {
+                return;
+            }
+
+            // Restrict covert inspection strictly to Traitors or dead spectators BEFORE range or mine effects.
+            if (covert && searcher.IsAlive && searcher.Role != TttRole.Traitor)
+            {
+                return;
+            }
+
+            if (searcher.IsAlive)
+            {
+                float maxRange = (!covert && searcher.HasBinoculars)
+                    ? BinocularsInspectRangeMeters
+                    : TttConstants.MaxInteractionDistanceMeters;
+                float distSq = DistanceSquared(
+                    searcher.LastX, searcher.LastY, searcher.LastZ,
+                    meta.PosX, meta.PosY, meta.PosZ);
+                if (distSq > maxRange * maxRange)
+                {
+                    return;
+                }
+            }
+
+            // Draugr Corpse Mine detonation on living non-Traitor inspection.
+            if (_trappedCorpses.TryGetValue(corpseUid, out ulong planterSteamId) &&
+                searcher.IsAlive &&
+                searcher.Role != TttRole.Traitor)
+            {
+                _trappedCorpses.Remove(corpseUid);
+                _corpses.Remove(corpseUid);
+                _dnaTracker.RemoveSamplesForCorpse(corpseUid, ownerFsm: this);
+
+                if (CanSendNetwork)
+                {
+                    SendCorpseBurnedAllSafe(corpseUid);
+                }
+
+                OnServerCorpseRemoved?.Invoke(corpseUid);
+                SendTraitorHazardHintsToTraitors();
+
+                float blastX = meta.PosX;
+                float blastY = meta.PosY;
+                float blastZ = meta.PosZ;
+                float radiusSq = CorpseMineBlastRadiusMeters * CorpseMineBlastRadiusMeters;
+
+                _hazardVictimScratch.Clear();
+                foreach (PlayerSessionState s in _sessions.Values)
+                {
+                    if (!s.IsAlive)
+                    {
+                        continue;
+                    }
+
+                    if (DistanceSquared(s.LastX, s.LastY, s.LastZ, blastX, blastY, blastZ) <= radiusSq)
+                    {
+                        _hazardVictimScratch.Add(s.SteamId);
+                    }
+                }
+
+                for (int i = 0; i < _hazardVictimScratch.Count; i++)
+                {
+                    ApplyServerHazardDamage(
+                        _hazardVictimScratch[i],
+                        CorpseMineBlastDamage,
+                        planterSteamId,
+                        "Draugr Corpse Mine",
+                        ignoreArmor: true);
+                }
+
+                return;
+            }
+
+            float now = GetWorldTime();
+            meta.TimeSinceDeathSeconds = Math.Max(0f, now - meta.DeathWorldTime);
+            bool hasDna = _dnaTracker.HasActiveDna(corpseUid, now, out float dnaRemaining);
+
+            bool blockedByDetectiveOnly =
+                !covert &&
+                searcher.IsAlive &&
+                !meta.IsPubliclyConfirmed &&
+                Settings.CorpseConfirmMode == CorpseConfirmMode.DetectiveOnly &&
+                searcher.Role != TttRole.Detective &&
+                HasAnyLivingDetective();
+
+            if (blockedByDetectiveOnly)
+            {
+                if (CanSendNetwork && !searcher.IsBot && searcher.PeerId != 0L)
+                {
+                    SendReceiveChatSafe(
+                        searcher.PeerId,
+                        ChatChannel.System,
+                        "Corpse",
+                        0,
+                        "Only a Detective can publicly confirm bodies!");
+                    SendOpenCorpseUiSafe(
+                        searcher.PeerId,
+                        meta,
+                        isPublicConfirm: false,
+                        hasDna: false,
+                        dnaRemainingSec: 0f);
+                }
+
+                return;
+            }
+
+            if (!covert && searcher.IsAlive)
+            {
+                if (!meta.IsPubliclyConfirmed)
+                {
+                    meta.IsPubliclyConfirmed = true;
+                    searcher.CorpsesIdentified++;
+
+                    if (_sessions.TryGetValue(meta.VictimSteamId, out PlayerSessionState? victimSession))
+                    {
+                        victimSession.CorpseConfirmed = true;
+                        if (victimSession.HasDisguiser && CanSendNetwork)
+                        {
+                            SendDisguiserSyncFilteredSafe(
+                                victimSession.SteamId,
+                                active: false,
+                                includeProximityNonTraitors: true,
+                                forceAllPublic: true);
+                        }
+                    }
+
+                    if (CanSendNetwork)
+                    {
+                        PublishConfirmedCorpseMetadataToZdoSafe(meta);
+                    }
+
+                    OnCorpsePubliclyConfirmed?.Invoke(meta);
+
+                    int confirmBonus = Math.Max(0, Settings.DetectiveConfirmTraitorCredits);
+                    if (meta.VictimRole == TttRole.Traitor && confirmBonus > 0)
+                    {
+                        foreach (PlayerSessionState s in _sessions.Values)
+                        {
+                            if (s.IsAlive && s.Role == TttRole.Detective)
+                            {
+                                s.Credits += confirmBonus;
+                                if (CanSendNetwork && !s.IsBot && s.PeerId != 0L)
+                                {
+                                    SendCreditUpdateSafe(s.PeerId, s.Credits, "confirmed_traitor");
+                                }
+                            }
+                        }
+                    }
+
+                    if (CanSendNetwork)
+                    {
+                        string toast = $"{searcher.PlayerName} confirmed the body of {meta.VictimName} ({meta.VictimRole}).";
+                        foreach (PlayerSessionState s in _sessions.Values)
+                        {
+                            if (!s.IsBot && s.PeerId != 0L)
+                            {
+                                SendReceiveChatSafe(s.PeerId, ChatChannel.System, "Corpse", 0, toast);
+                            }
+                        }
+                    }
+
+                    BroadcastTailoredRosters();
+                }
+
+                // Send corpse inspection UI strictly to the inspecting player (no global modal spam).
+                if (CanSendNetwork && !searcher.IsBot && searcher.PeerId != 0L)
+                {
+                    bool showDna = hasDna && searcher.Role == TttRole.Detective;
+                    SendOpenCorpseUiSafe(
+                        searcher.PeerId,
+                        meta,
+                        isPublicConfirm: true,
+                        hasDna: showDna,
+                        dnaRemainingSec: showDna ? dnaRemaining : 0f);
+                }
+            }
+            else if (CanSendNetwork && !searcher.IsBot && searcher.PeerId != 0L)
+            {
+                bool showDna = hasDna && searcher.Role == TttRole.Detective && searcher.IsAlive;
+                SendOpenCorpseUiSafe(
+                    searcher.PeerId,
+                    meta,
+                    isPublicConfirm: false,
+                    hasDna: showDna,
+                    dnaRemainingSec: showDna ? dnaRemaining : 0f);
+            }
+        }
+
+        private bool HasAnyLivingDetective()
+        {
+            foreach (PlayerSessionState s in _sessions.Values)
+            {
+                if (s.IsAlive && s.Role == TttRole.Detective)
+                {
+                    return true;
+                }
+            }
+
+            return false;
+        }
+
+        internal void HandleServerSampleDna(ulong detectiveSteamId, int corpseUid)
+        {
+            if (CurrentPhase != RoundPhase.Active)
+            {
+                return;
+            }
+
+            if (!_sessions.TryGetValue(detectiveSteamId, out PlayerSessionState? detective) ||
+                !detective.IsAlive ||
+                detective.Role != TttRole.Detective ||
+                !detective.HasDnaScanner)
+            {
+                return;
+            }
+
+            if (!_corpses.TryGetValue(corpseUid, out CorpseMetadata? meta))
+            {
+                return;
+            }
+
+            float distSq = DistanceSquared(
+                detective.LastX, detective.LastY, detective.LastZ,
+                meta.PosX, meta.PosY, meta.PosZ);
+            if (distSq > TttConstants.MaxInteractionDistanceMeters * TttConstants.MaxInteractionDistanceMeters)
+            {
+                return;
+            }
+
+            float now = GetWorldTime();
+            if (_dnaTracker.TryStartSample(detectiveSteamId, corpseUid, now, out _))
+            {
+                _dnaTracker.Tick(now, _lookupAlivePosDelegate, _lookupDecoyPosDelegate, ownerFsm: this);
+            }
+        }
+
+        private void HandleServerActivateTraitorButton(ulong steamId, int buttonId)
+        {
+            _trapController.TryActivateButton(steamId, buttonId, GetWorldTime(), this);
+        }
+
+        private void HandleServerActivateTester(ulong steamId, string testerId)
+        {
+            if (!_trapController.TryActivateTester(steamId, testerId, GetWorldTime(), this, out string failReason) &&
+                !string.IsNullOrEmpty(failReason) &&
+                CanSendNetwork &&
+                _sessions.TryGetValue(steamId, out PlayerSessionState? activator) &&
+                activator.IsAlive &&
+                activator.PeerId != 0L)
+            {
+                SendReceiveChatSafe(activator.PeerId, ChatChannel.System, "Tester", 0, failReason);
+            }
+        }
+
+        private void HandleServerFireBombDeploy(ulong ownerSteamId, float x, float y, float z)
+        {
+            if (CurrentPhase != RoundPhase.Active || !IsFinite(x) || !IsFinite(y) || !IsFinite(z))
+            {
+                return;
+            }
+
+            if (!_sessions.TryGetValue(ownerSteamId, out PlayerSessionState? owner) || !owner.IsAlive)
+            {
+                return;
+            }
+
+            const float maxThrowRangeSq = FireBombMaxDeployRangeMeters * FireBombMaxDeployRangeMeters;
+            if (DistanceSquared(owner.LastX, owner.LastY, owner.LastZ, x, y, z) > maxThrowRangeSq)
+            {
+                return;
+            }
+
+            RegisterServerFireBomb(ownerSteamId, x, y, z);
+        }
+
+        internal void HandleServerToggleDisguiser(ulong steamId)
+        {
+            if (CurrentPhase != RoundPhase.Active)
+            {
+                return;
+            }
+
+            if (_sessions.TryGetValue(steamId, out PlayerSessionState? s) &&
+                s.IsAlive &&
+                s.HasDisguiser &&
+                (s.Role == TttRole.Traitor || s.Role == TttRole.Hunter))
+            {
+                s.DisguiserActive = !s.DisguiserActive;
+                if (s.Role == TttRole.Hunter)
+                {
+                    BroadcastModeAuraSync();
+                }
+
+                if (CanSendNetwork)
+                {
+                    SendDisguiserSyncFilteredSafe(steamId, s.DisguiserActive, includeProximityNonTraitors: true);
+                }
+            }
+        }
+
+        internal void HandleServerCorpseTactical(
+            ulong steamId,
+            CorpseTacticalAction action,
+            int corpseUid,
+            float x,
+            float y,
+            float z)
+        {
+            if (CurrentPhase != RoundPhase.Active || !IsFinite(x) || !IsFinite(y) || !IsFinite(z))
+            {
+                return;
+            }
+
+            if (!_sessions.TryGetValue(steamId, out PlayerSessionState? s) || !s.IsAlive)
+            {
+                return;
+            }
+
+            switch (action)
+            {
+                case CorpseTacticalAction.DragMove:
+                {
+                    if (!_corpses.TryGetValue(corpseUid, out CorpseMetadata? meta))
+                    {
+                        return;
+                    }
+
+                    float maxSq = CorpseDragMaxRangeMeters * CorpseDragMaxRangeMeters;
+                    if (DistanceSquared(s.LastX, s.LastY, s.LastZ, meta.PosX, meta.PosY, meta.PosZ) > maxSq ||
+                        DistanceSquared(s.LastX, s.LastY, s.LastZ, x, y, z) > maxSq)
+                    {
+                        return;
+                    }
+
+                    float voidKillY = Settings.ArenaElevationY - TttConstants.VoidKillPlaneOffset;
+                    if (y < s.LastY - 1.5f && y >= voidKillY)
+                    {
+                        return;
+                    }
+
+                    if (y < voidKillY)
+                    {
+                        _corpses.Remove(corpseUid);
+                        bool hadTrap = _trappedCorpses.Remove(corpseUid);
+                        _dnaTracker.RemoveSamplesForCorpse(corpseUid, ownerFsm: this);
+                        OnServerCorpseRemoved?.Invoke(corpseUid);
+                        if (CanSendNetwork)
+                        {
+                            SendCorpseBurnedAllSafe(corpseUid);
+                        }
+                        if (hadTrap)
+                        {
+                            SendTraitorHazardHintsToTraitors();
+                        }
+                    }
+                    else
+                    {
+                        meta.PosX = x;
+                        meta.PosY = y;
+                        meta.PosZ = z;
+                        OnServerCorpseMoved?.Invoke(corpseUid, x, y, z);
+                    }
+                    break;
+                }
+
+                case CorpseTacticalAction.BagHide:
+                {
+                    if (s.Role != TttRole.Traitor || !s.HasCorpseBag || s.BaggedCorpseUid != 0)
+                    {
+                        return;
+                    }
+
+                    if (!_corpses.TryGetValue(corpseUid, out CorpseMetadata? meta) || meta.IsPubliclyConfirmed)
+                    {
+                        return;
+                    }
+
+                    float maxSq = CorpseBagAndMineMaxRangeMeters * CorpseBagAndMineMaxRangeMeters;
+                    if (DistanceSquared(s.LastX, s.LastY, s.LastZ, meta.PosX, meta.PosY, meta.PosZ) > maxSq)
+                    {
+                        return;
+                    }
+
+                    _corpses.Remove(corpseUid);
+                    bool hadTrap = _trappedCorpses.Remove(corpseUid);
+                    _baggedCorpses[corpseUid] = meta;
+                    s.BaggedCorpseUid = corpseUid;
+                    OnServerCorpseRemoved?.Invoke(corpseUid);
+                    if (hadTrap)
+                    {
+                        SendTraitorHazardHintsToTraitors();
+                    }
+                    break;
+                }
+
+                case CorpseTacticalAction.BagDump:
+                {
+                    if (s.Role != TttRole.Traitor || s.BaggedCorpseUid == 0)
+                    {
+                        return;
+                    }
+
+                    float voidKillY = Settings.ArenaElevationY - TttConstants.VoidKillPlaneOffset;
+                    if (!IsFinite(s.LastX) || !IsFinite(s.LastY) || !IsFinite(s.LastZ) || s.LastY < voidKillY)
+                    {
+                        return;
+                    }
+
+                    int baggedUid = s.BaggedCorpseUid;
+                    if (!_baggedCorpses.TryGetValue(baggedUid, out CorpseMetadata? meta))
+                    {
+                        s.BaggedCorpseUid = 0;
+                        s.HasCorpseBag = false;
+                        return;
+                    }
+
+                    _baggedCorpses.Remove(baggedUid);
+                    meta.PosX = s.LastX;
+                    meta.PosY = s.LastY;
+                    meta.PosZ = s.LastZ;
+                    _corpses[meta.CorpseUid] = meta;
+                    s.HasCorpseBag = false;
+                    s.BaggedCorpseUid = 0;
+
+                    long victimPeerId = _sessions.TryGetValue(meta.VictimSteamId, out PlayerSessionState? vs)
+                        ? vs.PeerId
+                        : 0L;
+                    OnServerCorpseSpawnRequested?.Invoke(meta, victimPeerId);
+                    break;
+                }
+
+                case CorpseTacticalAction.PlantMine:
+                {
+                    if (s.Role != TttRole.Traitor || !s.HasCorpseMine)
+                    {
+                        return;
+                    }
+
+                    if (!_corpses.TryGetValue(corpseUid, out CorpseMetadata? meta) ||
+                        meta.IsPubliclyConfirmed ||
+                        _trappedCorpses.ContainsKey(corpseUid))
+                    {
+                        return;
+                    }
+
+                    float maxSq = CorpseBagAndMineMaxRangeMeters * CorpseBagAndMineMaxRangeMeters;
+                    if (DistanceSquared(s.LastX, s.LastY, s.LastZ, meta.PosX, meta.PosY, meta.PosZ) > maxSq)
+                    {
+                        return;
+                    }
+
+                    s.HasCorpseMine = false;
+                    _trappedCorpses[corpseUid] = steamId;
+                    SendTraitorHazardHintsToTraitors();
+                    break;
+                }
+
+                case CorpseTacticalAction.FlareBurn:
+                {
+                    if (s.Role != TttRole.Traitor || !s.HasFlareGun)
+                    {
+                        return;
+                    }
+
+                    if (!_corpses.TryGetValue(corpseUid, out CorpseMetadata? meta))
+                    {
+                        return;
+                    }
+
+                    float maxSq = FlareBurnMaxRangeMeters * FlareBurnMaxRangeMeters;
+                    if (DistanceSquared(s.LastX, s.LastY, s.LastZ, meta.PosX, meta.PosY, meta.PosZ) > maxSq)
+                    {
+                        return;
+                    }
+
+                    s.HasFlareGun = false;
+                    _corpses.Remove(corpseUid);
+                    bool hadTrap = _trappedCorpses.Remove(corpseUid);
+                    _dnaTracker.RemoveSamplesForCorpse(corpseUid, ownerFsm: this);
+
+                    OnServerCorpseRemoved?.Invoke(corpseUid);
+                    if (CanSendNetwork)
+                    {
+                        SendCorpseBurnedAllSafe(corpseUid);
+                    }
+
+                    if (hadTrap)
+                    {
+                        SendTraitorHazardHintsToTraitors();
+                    }
+                    break;
+                }
+            }
+        }
+
+        internal void HandleServerClientReportDeath(ulong steamId, string cause)
+        {
+            _ = cause; // Ignore untrusted client-supplied death cause strings.
+
+            if (CurrentPhase != RoundPhase.Active)
+            {
+                return;
+            }
+
+            if (!_sessions.TryGetValue(steamId, out PlayerSessionState? session) || !session.IsAlive)
+            {
+                return;
+            }
+
+            float minSafeVoidY = Settings.ArenaElevationY - TttConstants.VoidKillPlaneOffset + 5f;
+            if (session.ShadowHp > 15f && session.LastY >= minSafeVoidY)
+            {
+                return;
+            }
+
+            float now = GetWorldTime();
+            ulong killerSteamId = 0UL;
+            string weapon = "Environment";
+            float dist = 0f;
+
+            if (session.LastDamagedBySteamId != 0UL &&
+                session.LastDamagedBySteamId != steamId &&
+                (now - session.LastDamagedWorldTime) <= VoidAttributionWindowSeconds)
+            {
+                killerSteamId = session.LastDamagedBySteamId;
+                if (!string.IsNullOrWhiteSpace(session.LastDamagedWeapon))
+                {
+                    weapon = session.LastDamagedWeapon;
+                }
+
+                if (_sessions.TryGetValue(killerSteamId, out PlayerSessionState? killer))
+                {
+                    dist = Distance3D(killer.LastX, killer.LastY, killer.LastZ, session.LastX, session.LastY, session.LastZ);
+                }
+            }
+
+            HandlePlayerDeath(steamId, killerSteamId, weapon, dist, session.LastX, session.LastY, session.LastZ);
+        }
+
+        internal void HandleServerCastMapVote(ulong steamId, int optionIndex)
+        {
+            if (CurrentPhase != RoundPhase.Post || !_sessions.ContainsKey(steamId))
+            {
+                return;
+            }
+
+            if (MapRotation.TryCastVote(steamId, optionIndex, out MapVoteStatePacket updated) && CanSendNetwork)
+            {
+                SendMapVoteOptionsAllSafe(updated);
+            }
+        }
+
+        public void ResetAll()
+        {
+            _sessions.Clear();
+            _peerToSteam.Clear();
+            _corpses.Clear();
+            _baggedCorpses.Clear();
+            _trappedCorpses.Clear();
+            _activeDecoys.Clear();
+            _riggedWeaponUids.Clear();
+            _serverFireZones.Clear();
+            _pendingMidRoundRespawns.Clear();
+            _armedMurderBystanders.Clear();
+            _hazardVictimScratch.Clear();
+            _activePeersScratch.Clear();
+            _toRemoveScratch.Clear();
+            _peerNameCache.Clear();
+            _peerSanitizedNameCache.Clear();
+            _voiceDirectoryScratch.Clear();
+            _roundKills.Clear();
+            _karmaBeforeRound.Clear();
+            _friendlyFireOffenders.Clear();
+            _casualtyInnocentSteamIds.Clear();
+            _lastWords.Clear();
+            _voidRespawnNextAllowed.Clear();
+            _killTimeline.Clear();
+            _disconnectedRoundEntries.Clear();
+            _lastRolePackets.Clear();
+            _lastMidRoundRespawnsForTest.Clear();
+            _lastShardProgressForTest.Clear();
+            _grantedItemsForTest.Clear();
+            _activeTraitorVisibleRoster = Array.Empty<ulong>();
+            _activeDetectiveRoster = Array.Empty<ulong>();
+            _activeRoundHasGlitch = false;
+            _lastBroadcastHauntedSteamIds = Array.Empty<ulong>();
+            _lastModeAuraPacket = new ModeAuraSyncPacket();
+            _dnaTracker.Reset();
+            _shadowHpAuditor.ResetAll(Array.Empty<PlayerSessionState>());
+            _trapController.ResetRoundCooldowns();
+            MapRotation.Reset();
+
+            CurrentPhase = RoundPhase.Wait;
+            CurrentRoundId = 0;
+            ActiveGameMode = Settings.DefaultGameMode;
+            ActiveMutators = RoundMutator.None;
+            IsWarmupDuelActive = false;
+            ForcedNextGameMode = null;
+            ForcedNextMutators = null;
+            RemainingSeconds = 0f;
+            _baseClockRemainingSeconds = 0f;
+            _hasteAddedTotalSeconds = 0f;
+            _activeStartWorldTime = 0f;
+            _stateSyncAccum = 0f;
+            _spectatorSyncAccum = 0f;
+            _configSyncAccum = 0f;
+            _configSyncedOnce = false;
+            _runtimeBoundVoicePortOverride = null;
+            _nextCorpseUid = 0;
+            _initialInnocentCount = 0;
+            _initialHunterSurvivorCount = 0;
+            _traitorMilestoneAwarded = false;
+            _winCheckPending = false;
+            IsArenaEditModePaused = false;
+            IsRoundPaused = false;
+            LastWinningTeam = WinningTeam.None;
+            LastRoundSummary = null;
+        }
+
+        private (bool alive, float x, float y, float z) LookupAlivePlayerPosition(ulong steamId)
+        {
+            if (_sessions.TryGetValue(steamId, out PlayerSessionState? s) && s.IsAlive)
+            {
+                return (true, s.LastX, s.LastY, s.LastZ);
+            }
+
+            return (false, 0f, 0f, 0f);
+        }
+
+        private (bool hasDecoy, float x, float y, float z) LookupDecoyPosition(ulong steamId)
+        {
+            if (TryGetDecoyPosition(steamId, out float x, out float y, out float z))
+            {
+                return (true, x, y, z);
+            }
+
+            return (false, 0f, 0f, 0f);
+        }
+
+        private PlayerSessionState RegisterNewSession(ulong steamId, long peerId, string cleanName, float now)
+        {
+            bool spawnAlive = CurrentPhase == RoundPhase.Wait || CurrentPhase == RoundPhase.Prep;
+            var session = new PlayerSessionState
+            {
+                SteamId = steamId,
+                PeerId = peerId,
+                PlayerName = cleanName,
+                Role = TttRole.None,
+                IsAlive = spawnAlive,
+                Karma = _karmaManager.GetKarma(steamId, Settings.StartingKarma),
+                ShadowHp = TttConstants.NormalizedMaxHp,
+                VoiceSpeakerId = _nextSpeakerId++,
+                VoiceSessionToken = GenerateVoiceToken(),
+                LastSafeArenaX = Settings.ArenaCenterX,
+                LastSafeArenaY = Settings.ArenaElevationY + 1f,
+                LastSafeArenaZ = Settings.ArenaCenterZ
+            };
+
+            _sessions[steamId] = session;
+            _peerToSteam[peerId] = steamId;
+            _shadowHpAuditor.RegisterSession(session);
+
+            if (CanSendNetwork)
+            {
+                SendConfigSyncSafe(peerId, BuildCurrentConfigSnapshot());
+                ushort advertisedVoicePort = ResolveAdvertisedVoicePort(Settings.VoiceUdpPort, Settings.VoicePublicPort);
+                SendVoiceAuthSafe(
+                    peerId,
+                    advertisedVoicePort,
+                    session.VoiceSessionToken,
+                    session.VoiceSpeakerId,
+                    Settings.VoicePublicHost);
+                SendArenaSyncSafe(peerId, BuildArenaSyncPacket());
+                if (CurrentPhase == RoundPhase.Active)
+                {
+                    SendModeAuraSyncSafe(peerId, BuildModeAuraSyncPacket());
+                }
+            }
+
+            if (CurrentPhase == RoundPhase.Prep)
+            {
+                _karmaBeforeRound[steamId] = session.Karma;
+                session.IsAlive = true;
+                OnPlayerJoinedDuringPrep?.Invoke(session);
+            }
+            else if (!spawnAlive && CanSendNetwork)
+            {
+                float ax = Settings.ArenaCenterX;
+                float az = Settings.ArenaCenterZ;
+                SendEnterSpectatorSafe(
+                    peerId,
+                    ax,
+                    Settings.ArenaElevationY,
+                    az,
+                    0f,
+                    ax + TttConstants.HoldingRoomOffsetX,
+                    TttConstants.HoldingRoomY,
+                    az + TttConstants.HoldingRoomOffsetZ);
+            }
+
+            BroadcastTailoredRosters();
+            _ = now;
+            return session;
+        }
+
+        private void HandlePlayerDisconnected(ulong sid, float now)
+        {
+            if (!_sessions.TryGetValue(sid, out PlayerSessionState? leaving))
+            {
+                return;
+            }
+
+            if (CurrentPhase == RoundPhase.Active && leaving.Role != TttRole.None)
+            {
+                if (leaving.IsAlive)
+                {
+                    ulong killerSteamId = 0UL;
+                    string weapon = "Disconnected";
+                    float dist = 0f;
+
+                    if (leaving.LastDamagedBySteamId != 0UL &&
+                        leaving.LastDamagedBySteamId != sid &&
+                        (now - leaving.LastDamagedWorldTime) <= DisconnectAttributionWindowSeconds)
+                    {
+                        killerSteamId = leaving.LastDamagedBySteamId;
+                        if (!string.IsNullOrWhiteSpace(leaving.LastDamagedWeapon))
+                        {
+                            weapon = leaving.LastDamagedWeapon;
+                        }
+
+                        if (_sessions.TryGetValue(killerSteamId, out PlayerSessionState? killer))
+                        {
+                            dist = Distance3D(killer.LastX, killer.LastY, killer.LastZ, leaving.LastX, leaving.LastY, leaving.LastZ);
+                        }
+                    }
+
+                    HandlePlayerDeath(sid, killerSteamId, weapon, dist, leaving.LastX, leaving.LastY, leaving.LastZ);
+                }
+
+                int before = _karmaBeforeRound.TryGetValue(sid, out int kb) ? kb : leaving.Karma;
+                int kills = _roundKills.TryGetValue(sid, out int kc) ? kc : 0;
+                _disconnectedRoundEntries.Add(new RoundSummaryEntry
+                {
+                    SteamId = sid,
+                    Name = leaving.PlayerName,
+                    Role = leaving.Role,
+                    Survived = false,
+                    Kills = kills,
+                    KarmaBefore = before,
+                    KarmaAfter = leaving.Karma
+                });
+            }
+
+            // Clear any Phantom haunting links referencing the leaving player.
+            bool hauntChanged = false;
+            if (leaving.HauntingKillerSteamId != 0UL)
+            {
+                if (_sessions.TryGetValue(leaving.HauntingKillerSteamId, out PlayerSessionState? hauntedKiller) &&
+                    hauntedKiller.HauntedByPhantomSteamId == sid)
+                {
+                    hauntedKiller.HauntedByPhantomSteamId = 0UL;
+                    hauntChanged = true;
+                }
+                leaving.HauntingKillerSteamId = 0UL;
+            }
+
+            if (leaving.HauntedByPhantomSteamId != 0UL)
+            {
+                if (_sessions.TryGetValue(leaving.HauntedByPhantomSteamId, out PlayerSessionState? phantom) &&
+                    phantom.HauntingKillerSteamId == sid)
+                {
+                    phantom.HauntingKillerSteamId = 0UL;
+                }
+                leaving.HauntedByPhantomSteamId = 0UL;
+                hauntChanged = true;
+            }
+
+            RemoveDecoy(sid, 0);
+            _voidRespawnNextAllowed.Remove(sid);
+            _armedMurderBystanders.Remove(sid);
+            for (int i = _pendingMidRoundRespawns.Count - 1; i >= 0; i--)
+            {
+                if (_pendingMidRoundRespawns[i].SteamId == sid)
+                {
+                    _pendingMidRoundRespawns.RemoveAt(i);
+                }
+            }
+            _peerToSteam.Remove(leaving.PeerId);
+            _peerNameCache.Remove(leaving.PeerId);
+            _peerSanitizedNameCache.Remove(leaving.PeerId);
+            _sessions.Remove(sid);
+
+            if (hauntChanged)
+            {
+                BroadcastPhantomHaunts();
+            }
+
+            OnPlayerDisconnected?.Invoke(sid);
+
+            if (_sessions.Count == 0 && CurrentPhase != RoundPhase.Wait)
+            {
+                TransitionToWait();
+                return;
+            }
+
+            if (CurrentPhase == RoundPhase.Active)
+            {
+                _winCheckPending = true;
+            }
+
+            BroadcastTailoredRosters();
+        }
+
+        internal void UpdatePlayerPositionAndCheckVoid(PlayerSessionState session, float x, float y, float z, float now)
+        {
+            session.LastX = x;
+            session.LastY = y;
+            session.LastZ = z;
+
+            float elevationY = Settings.ArenaElevationY;
+            if (y >= elevationY - 12f)
+            {
+                session.LastSafeArenaX = x;
+                session.LastSafeArenaY = y;
+                session.LastSafeArenaZ = z;
+                return;
+            }
+
+            if (!session.IsAlive || y >= elevationY - TttConstants.VoidKillPlaneOffset)
+            {
+                return;
+            }
+
+            if (CurrentPhase == RoundPhase.Prep || CurrentPhase == RoundPhase.Wait)
+            {
+                if (!_voidRespawnNextAllowed.TryGetValue(session.SteamId, out float nextAllowed) || now >= nextAllowed)
+                {
+                    _voidRespawnNextAllowed[session.SteamId] = now + VoidRespawnCooldownSeconds;
+                    session.LastY = elevationY;
+                    OnPlayerJoinedDuringPrep?.Invoke(session);
+                }
+            }
+            else if (CurrentPhase == RoundPhase.Active)
+            {
+                ulong killerSteamId = 0UL;
+                string weapon = "Fell from Sky Arena";
+                float dist = 0f;
+
+                if (session.LastDamagedBySteamId != 0UL &&
+                    session.LastDamagedBySteamId != session.SteamId &&
+                    (now - session.LastDamagedWorldTime) <= VoidAttributionWindowSeconds)
+                {
+                    killerSteamId = session.LastDamagedBySteamId;
+                    weapon = !string.IsNullOrWhiteSpace(session.LastDamagedWeapon)
+                        ? session.LastDamagedWeapon
+                        : "Pushed into Void";
+
+                    if (_sessions.TryGetValue(killerSteamId, out PlayerSessionState? killer))
+                    {
+                        dist = Distance3D(
+                            killer.LastX, killer.LastY, killer.LastZ,
+                            session.LastSafeArenaX, session.LastSafeArenaY, session.LastSafeArenaZ);
+                    }
+                }
+
+                float deathX = session.LastSafeArenaY > 1f ? session.LastSafeArenaX : Settings.ArenaCenterX;
+                float deathY = session.LastSafeArenaY > 1f ? session.LastSafeArenaY : elevationY + 1f;
+                float deathZ = session.LastSafeArenaY > 1f ? session.LastSafeArenaZ : Settings.ArenaCenterZ;
+
+                HandlePlayerDeath(session.SteamId, killerSteamId, weapon, dist, deathX, deathY, deathZ);
+            }
+        }
+
+        private void ResetSessionForNewRound(PlayerSessionState s)
+        {
+            s.Role = TttRole.None;
+            s.IsAlive = true;
+            s.CorpseConfirmed = false;
+            s.Credits = 0;
+            s.DisguiserActive = false;
+            s.HasDisguiser = false;
+            s.HasRadar = false;
+            s.HasBodyArmor = false;
+            s.HasAssassinDagger = false;
+            s.HasDnaScanner = false;
+            s.HasDefuser = false;
+            s.HasFlareGun = false;
+            s.TeleporterCharges = 0;
+            s.HasTeleportMark = false;
+            s.TeleportMarkX = 0f;
+            s.TeleportMarkY = 0f;
+            s.TeleportMarkZ = 0f;
+            s.ActiveDecoyUid = 0;
+            s.NextRadarPingWorldTime = 0f;
+            s.LastDamagedBySteamId = 0UL;
+            s.LastDamagedWorldTime = 0f;
+            s.LastDamagedWeapon = string.Empty;
+            s.LastSafeArenaX = Settings.ArenaCenterX;
+            s.LastSafeArenaY = Settings.ArenaElevationY + 1f;
+            s.LastSafeArenaZ = Settings.ArenaCenterZ;
+            s.FriendlyDamageDealt = 0f;
+            s.EnemyKills = 0;
+            s.CorpsesIdentified = 0;
+            s.HasMisfireCrossbow = false;
+            s.HoldingRiggedArbalestFromTraitor = 0UL;
+            s.HasCorpseBag = false;
+            s.BaggedCorpseUid = 0;
+            s.HasCorpseMine = false;
+            s.HasHarpoon = false;
+            s.HasGoldenCrossbow = false;
+            s.HasBinoculars = false;
+            s.HauntedByPhantomSteamId = 0UL;
+            s.HauntingKillerSteamId = 0UL;
+            s.CollectedShards = 0;
+            s.MurderPenaltyUntilWorldTime = 0f;
+            s.HasFrostCrossbow = false;
+            s.FrostCrossbowShotsRemaining = 0;
+            s.LastCrowbarShoveWorldTime = 0f;
+            s.LastEquippedWeaponName = string.Empty;
+        }
+
+        private ArenaSyncPacket BuildArenaSyncPacket()
+        {
+            return new ArenaSyncPacket
+            {
+                ArenaName = MapRotation.CurrentArenaName,
+                CenterX = Settings.ArenaCenterX,
+                ElevationY = Settings.ArenaElevationY,
+                CenterZ = Settings.ArenaCenterZ,
+                RoundOnArena = Math.Min(MapRotation.RoundsPerArena, MapRotation.RoundsPlayedOnCurrentArena + 1),
+                MaxRoundsPerArena = MapRotation.RoundsPerArena,
+                ActiveMode = ActiveGameMode,
+                ActiveMutators = ActiveMutators,
+                PresetLabel = BuildCurrentConfigSnapshot().PresetLabel
+            };
+        }
+
+        private string FormatRoundElapsedTimestamp(float now)
+        {
+            float elapsed = CurrentPhase == RoundPhase.Active ? Math.Max(0f, now - _activeStartWorldTime) : 0f;
+            int totalSecs = (int)elapsed;
+            int mins = totalSecs / 60;
+            int secs = totalSecs % 60;
+            return $"[{mins:00}:{secs:00}]";
+        }
+
+        private static string SanitizePlayerName(string? rawName, long peerId)
+        {
+            string clean = TttTextSanitizer.SanitizeRichText(rawName, 48);
+            return clean.Length > 0 ? clean : $"Viking_{peerId}";
+        }
+
+        private static bool IsFinite(float v) => !float.IsNaN(v) && !float.IsInfinity(v);
+
+        private static float DistanceSquared(float x1, float y1, float z1, float x2, float y2, float z2)
+        {
+            float dx = x1 - x2;
+            float dy = y1 - y2;
+            float dz = z1 - z2;
+            return dx * dx + dy * dy + dz * dz;
+        }
+
+        private static float Distance3D(float x1, float y1, float z1, float x2, float y2, float z2)
+        {
+            return (float)Math.Sqrt(DistanceSquared(x1, y1, z1, x2, y2, z2));
+        }
+
+        private ulong GenerateVoiceToken()
+        {
+            byte[] buf = new byte[8];
+            _tokenRng.GetBytes(buf);
+            ulong val = BitConverter.ToUInt64(buf, 0);
+            return val == 0UL ? 1UL : val;
+        }
+
+        private static bool? _valheimAssemblyAvailable;
+
+        internal static bool IsValheimAssemblyAvailable()
+        {
+            if (_valheimAssemblyAvailable.HasValue)
+            {
+                return _valheimAssemblyAvailable.Value;
+            }
+
+            try
+            {
+                _valheimAssemblyAvailable = ProbeValheimAssemblySafe();
+            }
+            catch
+            {
+                _valheimAssemblyAvailable = false;
+            }
+
+            return _valheimAssemblyAvailable.Value;
+        }
+
+        [MethodImpl(MethodImplOptions.NoInlining)]
+        private static bool ProbeValheimAssemblySafe()
+        {
+            return typeof(ZNet) != null;
+        }
+
+        private float GetWorldTime()
+        {
+            if (!CanSendNetwork)
+            {
+                return SimulatedWorldTime;
+            }
+
+            return GetValheimWorldTimeSafe();
+        }
+
+        // ------------------------------------------------------------------
+        // Isolated Valheim/BepInEx/RPC Bridge Helpers (NoInlining for net8.0 tests)
+        // ------------------------------------------------------------------
+
+        [MethodImpl(MethodImplOptions.NoInlining)]
+        private static bool IsValheimServerActiveSafe()
+        {
+            return ZNet.instance != null && ZNet.instance.IsServer();
+        }
+
+        [MethodImpl(MethodImplOptions.NoInlining)]
+        private static float GetValheimWorldTimeSafe()
+        {
+            return ZNet.instance != null ? (float)ZNet.instance.GetTimeSeconds() : 0f;
+        }
+
+        [MethodImpl(MethodImplOptions.NoInlining)]
+        private void SyncSettingsFromTttConfigSafe()
+        {
+            TttConfig? cfg = TttConfig.Instance;
+            if (cfg == null)
+            {
+                return;
+            }
+
+            Settings.Enabled = cfg.Enabled.Value;
+            Settings.MinPlayers = cfg.MinPlayers.Value;
+            Settings.PrepSeconds = cfg.PrepSeconds.Value;
+            Settings.RoundSeconds = cfg.RoundSeconds.Value;
+            Settings.PostSeconds = cfg.PostSeconds.Value;
+            Settings.HasteEnabled = cfg.HasteEnabled.Value;
+            Settings.HasteStartingSeconds = cfg.HasteStartingSeconds.Value;
+            Settings.HasteSecondsPerKill = cfg.HasteSecondsPerKill.Value;
+            Settings.HasteMaxSeconds = cfg.HasteMaxSeconds.Value;
+            Settings.PostRoundPvpEnabled = cfg.PostRoundPvpEnabled.Value;
+            Settings.EnableWaitWarmupDuels = cfg.EnableWaitWarmupDuels.Value;
+            Settings.DefaultGameMode = cfg.ParsedDefaultGameMode;
+            Settings.AllowedGameModes = cfg.AllowedGameModes.Value;
+            Settings.ChaosRoundInterval = cfg.ChaosRoundInterval.Value;
+            Settings.AllowedMutators = cfg.AllowedMutators.Value;
+            Settings.EnableModeVote = cfg.EnableModeVote.Value;
+            Settings.TraitorRatio = cfg.TraitorRatio.Value;
+            Settings.DetectiveRatio = cfg.DetectiveRatio.Value;
+            Settings.MinPlayersForDetective = cfg.MinPlayersForDetective.Value;
+            Settings.MinDetectiveKarma = cfg.MinDetectiveKarma.Value;
+            Settings.SpectatorsSeeAllRoles = cfg.SpectatorsSeeAllRoles.Value;
+            Settings.EnableExtraRoles = cfg.EnableExtraRoles.Value;
+            Settings.MinPlayersForExtraRole = cfg.MinPlayersForExtraRole.Value;
+            Settings.ExtraRoleChance = cfg.ExtraRoleChance.Value;
+            Settings.CorpseConfirmMode = cfg.ParsedCorpseConfirmMode;
+            Settings.DetectiveHaloEnabled = cfg.DetectiveHaloEnabled.Value;
+            Settings.DetectiveFreeArmor = cfg.DetectiveFreeArmor.Value;
+            Settings.DnaBaseSeconds = cfg.DnaBaseSeconds.Value;
+            Settings.DnaDecayPerMeter = cfg.DnaDecayPerMeter.Value;
+            Settings.DnaMinFloorSeconds = cfg.DnaMinFloorSeconds.Value;
+            Settings.TraitorStartingCredits = cfg.TraitorStartingCredits.Value;
+            Settings.DetectiveStartingCredits = cfg.DetectiveStartingCredits.Value;
+            Settings.TraitorMilestoneCredits = cfg.TraitorMilestoneCredits.Value;
+            Settings.TraitorKillDetectiveCredits = cfg.TraitorKillDetectiveCredits.Value;
+            Settings.DetectiveConfirmTraitorCredits = cfg.DetectiveConfirmTraitorCredits.Value;
+            Settings.StartingKarma = cfg.StartingKarma.Value;
+            Settings.MinKarma = cfg.MinKarma.Value;
+            Settings.PersistKarmaJson = cfg.PersistKarmaJson.Value;
+            Settings.KarmaAutoKickEnabled = cfg.KarmaAutoKickEnabled.Value;
+            Settings.KarmaKickThreshold = cfg.KarmaKickThreshold.Value;
+            Settings.KarmaDamageScalingEnabled = cfg.KarmaDamageScalingEnabled.Value;
+            Settings.KarmaMinDamageMultiplier = cfg.KarmaMinDamageMultiplier.Value;
+            Settings.KarmaTeamKillPenalty = cfg.KarmaTeamKillPenalty.Value;
+            Settings.KarmaEnemyKillReward = cfg.KarmaEnemyKillReward.Value;
+            Settings.KarmaCleanRoundBonus = cfg.KarmaCleanRoundBonus.Value;
+            Settings.WeaponDamageMultiplier = cfg.WeaponDamageMultiplier.Value;
+            Settings.HeadshotMultiplier = cfg.HeadshotMultiplier.Value;
+            Settings.BodyArmorValue = cfg.BodyArmorValue.Value;
+            Settings.C4FuseMinSeconds = cfg.C4FuseMinSeconds.Value;
+            Settings.C4FuseMaxSeconds = cfg.C4FuseMaxSeconds.Value;
+            Settings.RadarIntervalSeconds = cfg.RadarIntervalSeconds.Value;
+            Settings.HealingStationPoolHp = cfg.HealingStationPoolHp.Value;
+            Settings.ShopOverridesCsv = cfg.ShopOverridesCsv.Value;
+            Settings.VoiceUdpPort = _runtimeBoundVoicePortOverride ?? (ushort)cfg.VoiceUdpPort.Value;
+            Settings.ProximityMaxMeters = cfg.ProximityMaxMeters.Value;
+            Settings.TraitorRadioEnabled = cfg.TraitorRadioEnabled.Value;
+            Settings.PrepAllTalkEnabled = cfg.PrepAllTalkEnabled.Value;
+            Settings.VoicePublicHost = cfg.VoicePublicHost.Value;
+            Settings.VoicePublicPort = cfg.VoicePublicPort.Value;
+            Settings.ActiveArenaName = cfg.ActiveArenaName.Value;
+            Settings.ArenaCenterX = cfg.ArenaCenterX.Value;
+            Settings.ArenaCenterZ = cfg.ArenaCenterZ.Value;
+            Settings.ArenaElevationY = cfg.ArenaElevationY.Value;
+            Settings.ArenaRotation = cfg.ArenaRotation.Value;
+            Settings.RoundsPerArena = cfg.RoundsPerArena.Value;
+            Settings.EnableMapVote = cfg.EnableMapVote.Value;
+            Settings.BotCombatInClassic = cfg.BotCombatInClassic.Value;
+            Settings.BotMoveSpeed = cfg.BotMoveSpeed.Value;
+
+            EnsureMapRotationSynced();
+
+            string fingerprint = ComputeConfigSyncFingerprint();
+            if (!string.Equals(_lastSyncedConfigFingerprint, fingerprint, StringComparison.Ordinal))
+            {
+                bool hadPrevious = _lastSyncedConfigFingerprint.Length > 0;
+                _lastSyncedConfigFingerprint = fingerprint;
+                if (hadPrevious)
+                {
+                    MarkConfigDirty();
+                    BroadcastConfigSync();
+                }
+            }
+        }
+
+        private string ComputeConfigSyncFingerprint()
+        {
+            return string.Concat(
+                Settings.Enabled ? "1" : "0", "|",
+                Settings.MinPlayers.ToString(), "|",
+                Settings.PrepSeconds.ToString("F2"), "|",
+                Settings.RoundSeconds.ToString("F2"), "|",
+                Settings.PostSeconds.ToString("F2"), "|",
+                Settings.HasteEnabled ? "1" : "0", "|",
+                Settings.PostRoundPvpEnabled ? "1" : "0", "|",
+                Settings.ProximityMaxMeters.ToString("F2"), "|",
+                Settings.TraitorRadioEnabled ? "1" : "0", "|",
+                Settings.PrepAllTalkEnabled ? "1" : "0", "|",
+                Settings.RadarIntervalSeconds.ToString("F2"), "|",
+                Settings.C4FuseMinSeconds.ToString("F2"), "|",
+                Settings.C4FuseMaxSeconds.ToString("F2"), "|",
+                Settings.HealingStationPoolHp.ToString("F2"), "|",
+                Settings.DetectiveHaloEnabled ? "1" : "0", "|",
+                ((byte)Settings.CorpseConfirmMode).ToString(), "|",
+                Settings.EnableExtraRoles ? "1" : "0", "|",
+                Settings.StartingKarma.ToString(), "|",
+                Settings.WeaponDamageMultiplier.ToString("F3"), "|",
+                Settings.HeadshotMultiplier.ToString("F3"), "|",
+                Settings.BodyArmorValue.ToString("F2"), "|",
+                ((byte)Settings.DefaultGameMode).ToString(), "|",
+                Settings.ChaosRoundInterval.ToString(), "|",
+                Settings.ShopOverridesCsv ?? string.Empty);
+        }
+
+        [MethodImpl(MethodImplOptions.NoInlining)]
+        private static void PersistDefaultGameModeToConfigSafe(TttGameMode mode)
+        {
+            if (TttConfig.Instance != null)
+            {
+                TttConfig.Instance.DefaultGameMode.Value = mode.ToString();
+            }
+        }
+
+        [MethodImpl(MethodImplOptions.NoInlining)]
+        private static void PersistActiveArenaToConfigSafe(string arenaName)
+        {
+            if (TttConfig.Instance != null)
+            {
+                TttConfig.Instance.ActiveArenaName.Value = arenaName;
+            }
+        }
+
+        [MethodImpl(MethodImplOptions.NoInlining)]
+        private void SubscribeRpcHandlersSafe()
+        {
+            UnicastRpcBus.OnServerSearchCorpse += HandleServerSearchCorpse;
+            UnicastRpcBus.OnServerSampleDna += HandleServerSampleDna;
+            UnicastRpcBus.OnServerActivateTraitorButton += HandleServerActivateTraitorButton;
+            UnicastRpcBus.OnServerActivateTester += HandleServerActivateTester;
+            UnicastRpcBus.OnServerToggleDisguiser += HandleServerToggleDisguiser;
+            UnicastRpcBus.OnServerCorpseTactical += HandleServerCorpseTactical;
+            UnicastRpcBus.OnServerClientReportDeath += HandleServerClientReportDeath;
+            UnicastRpcBus.OnServerCastMapVote += HandleServerCastMapVote;
+            UnicastRpcBus.OnServerFireBombDeploy += HandleServerFireBombDeploy;
+        }
+
+        private string GetOrCacheSanitizedPeerName(long peerId, string? rawName)
+        {
+            string normalizedRaw = rawName ?? string.Empty;
+            if (_peerNameCache.TryGetValue(peerId, out string? cachedRaw) &&
+                string.Equals(cachedRaw, normalizedRaw, StringComparison.Ordinal) &&
+                _peerSanitizedNameCache.TryGetValue(peerId, out string? cachedClean))
+            {
+                return cachedClean;
+            }
+
+            string clean = SanitizePlayerName(normalizedRaw, peerId);
+            _peerNameCache[peerId] = normalizedRaw;
+            _peerSanitizedNameCache[peerId] = clean;
+            return clean;
+        }
+
+        private void MigrateSyntheticSessionId(ulong oldSyntheticId, ulong newSteamId, long peerId, string cleanName)
+        {
+            if (!_sessions.TryGetValue(oldSyntheticId, out PlayerSessionState? oldSession))
+            {
+                return;
+            }
+
+            if (_sessions.TryGetValue(newSteamId, out PlayerSessionState? existingReal))
+            {
+                _sessions.Remove(oldSyntheticId);
+                existingReal.PeerId = peerId;
+                existingReal.PlayerName = cleanName;
+                _peerToSteam[peerId] = newSteamId;
+                return;
+            }
+
+            _sessions.Remove(oldSyntheticId);
+            oldSession.SteamId = newSteamId;
+            oldSession.PeerId = peerId;
+            oldSession.PlayerName = cleanName;
+            oldSession.Karma = _karmaManager.GetKarma(newSteamId, Settings.StartingKarma);
+            _sessions[newSteamId] = oldSession;
+            _peerToSteam[peerId] = newSteamId;
+            _shadowHpAuditor.RegisterSession(oldSession);
+
+            if (_karmaBeforeRound.TryGetValue(oldSyntheticId, out int beforeKarma))
+            {
+                _karmaBeforeRound.Remove(oldSyntheticId);
+                _karmaBeforeRound[newSteamId] = beforeKarma;
+            }
+
+            if (_roundKills.TryGetValue(oldSyntheticId, out int kills))
+            {
+                _roundKills.Remove(oldSyntheticId);
+                _roundKills[newSteamId] = kills;
+            }
+
+            if (_activeDecoys.TryGetValue(oldSyntheticId, out var decoy))
+            {
+                _activeDecoys.Remove(oldSyntheticId);
+                _activeDecoys[newSteamId] = decoy;
+            }
+
+            if (_friendlyFireOffenders.Remove(oldSyntheticId))
+            {
+                _friendlyFireOffenders.Add(newSteamId);
+            }
+
+            if (_casualtyInnocentSteamIds.Remove(oldSyntheticId))
+            {
+                _casualtyInnocentSteamIds.Add(newSteamId);
+            }
+
+            if (_lastWords.TryGetValue(oldSyntheticId, out var lw))
+            {
+                _lastWords.Remove(oldSyntheticId);
+                _lastWords[newSteamId] = lw;
+            }
+        }
+
+        [MethodImpl(MethodImplOptions.NoInlining)]
+        private void SyncConnectedPeersAndPositionsSafe(bool checkSyntheticUpgrades)
+        {
+            ZNet? znet = ZNet.instance;
+            ZRoutedRpc? routedRpc = ZRoutedRpc.instance;
+            if (znet == null || routedRpc == null)
+            {
+                return;
+            }
+
+            float now = (float)znet.GetTimeSeconds();
+            _activePeersScratch.Clear();
+            List<ZNetPeer> peers = znet.GetPeers();
+            if (peers != null)
+            {
+                for (int i = 0; i < peers.Count; i++)
+                {
+                    ZNetPeer peer = peers[i];
+                    if (peer != null && peer.IsReady())
+                    {
+                        _activePeersScratch[peer.m_uid] = GetOrCacheSanitizedPeerName(peer.m_uid, peer.m_playerName);
+                    }
+                }
+            }
+
+            if (!znet.IsDedicated())
+            {
+                long hostPeerId = routedRpc.GetServerPeerID();
+                string rawHostName = Player.m_localPlayer != null
+                    ? Player.m_localPlayer.GetPlayerName()
+                    : "Host";
+                _activePeersScratch[hostPeerId] = GetOrCacheSanitizedPeerName(hostPeerId, rawHostName);
+            }
+
+            // Remove disconnected peers (NEVER remove synthetic IsBot sessions for lacking a ZNetPeer!)
+            bool peerDirectoryChanged = false;
+            _toRemoveScratch.Clear();
+            foreach (KeyValuePair<ulong, PlayerSessionState> kv in _sessions)
+            {
+                if (kv.Value.IsBot)
+                {
+                    continue;
+                }
+
+                if (!_activePeersScratch.ContainsKey(kv.Value.PeerId))
+                {
+                    _toRemoveScratch.Add(kv.Key);
+                }
+            }
+
+            for (int i = 0; i < _toRemoveScratch.Count; i++)
+            {
+                HandlePlayerDisconnected(_toRemoveScratch[i], now);
+                peerDirectoryChanged = true;
+            }
+
+            // Add newly connected peers or update already-mapped peers without per-frame SteamIdResolver allocations
+            foreach (KeyValuePair<long, string> kv in _activePeersScratch)
+            {
+                long peerId = kv.Key;
+                string cleanName = kv.Value;
+
+                if (_peerToSteam.TryGetValue(peerId, out ulong mappedSteamId) &&
+                    _sessions.TryGetValue(mappedSteamId, out PlayerSessionState? mappedSession))
+                {
+                    if (!string.Equals(mappedSession.PlayerName, cleanName, StringComparison.Ordinal))
+                    {
+                        mappedSession.PlayerName = cleanName;
+                    }
+
+                    // Periodically check whether an early synthetic ID can upgrade to a real SteamID64.
+                    if (checkSyntheticUpgrades &&
+                        (mappedSteamId & SyntheticIdBit) != 0UL &&
+                        SteamIdResolver.TryResolveFromPeerId(peerId, out ulong upgradedSteamId) &&
+                        upgradedSteamId != mappedSteamId &&
+                        (upgradedSteamId & SyntheticIdBit) == 0UL)
+                    {
+                        MigrateSyntheticSessionId(mappedSteamId, upgradedSteamId, peerId, cleanName);
+                        peerDirectoryChanged = true;
+                    }
+
+                    continue;
+                }
+
+                if (!SteamIdResolver.TryResolveFromPeerId(peerId, out ulong steamId))
+                {
+                    continue;
+                }
+
+                if (!_sessions.TryGetValue(steamId, out PlayerSessionState? session))
+                {
+                    RegisterNewSession(steamId, peerId, cleanName, now);
+                    peerDirectoryChanged = true;
+                }
+                else
+                {
+                    if (session.PeerId != peerId)
+                    {
+                        _peerToSteam.Remove(session.PeerId);
+                        peerDirectoryChanged = true;
+                    }
+
+                    session.PeerId = peerId;
+                    session.PlayerName = cleanName;
+                    _peerToSteam[peerId] = steamId;
+                }
+            }
+
+            if (peerDirectoryChanged)
+            {
+                _voiceDirectoryScratch.Clear();
+                foreach (PlayerSessionState s in _sessions.Values)
+                {
+                    if (!s.IsBot)
+                    {
+                        _voiceDirectoryScratch.Add((s.VoiceSpeakerId, s.SteamId));
+                    }
+                }
+
+                UnicastRpcBus.SendVoiceDirectoryAll(_voiceDirectoryScratch);
+            }
+
+            // Update live positions from Player.GetAllPlayers() and check void kill plane
+            List<Player> players = Player.GetAllPlayers();
+            if (players != null)
+            {
+                for (int i = 0; i < players.Count; i++)
+                {
+                    Player p = players[i];
+                    if (p == null)
+                    {
+                        continue;
+                    }
+
+                    long ownerPeer = p.GetOwner();
+                    if (!znet.IsDedicated() && p == Player.m_localPlayer)
+                    {
+                        ownerPeer = routedRpc.GetServerPeerID();
+                    }
+
+                    if (TryGetSessionByPeer(ownerPeer, out PlayerSessionState session))
+                    {
+                        Vector3 pos = p.transform.position;
+                        UpdatePlayerPositionAndCheckVoid(session, pos.x, pos.y, pos.z, now);
+                    }
+                }
+            }
+        }
+
+        [MethodImpl(MethodImplOptions.NoInlining)]
+        private bool TryForwardHazardDamageViaFirewallSafe(
+            PlayerSessionState victim,
+            float rawDamage,
+            ulong killerSteamId,
+            string resolvedWeapon,
+            bool ignoreArmor)
+        {
+            ZNet? znet = ZNet.instance;
+            ZRoutedRpc? routedRpc = ZRoutedRpc.instance;
+            if (znet == null || !znet.IsServer() || routedRpc == null)
+            {
+                return false;
+            }
+
+            ZDOID charId = ZDOID.None;
+            if (!znet.IsDedicated() && victim.PeerId == routedRpc.GetServerPeerID())
+            {
+                charId = znet.m_characterID;
+            }
+            else
+            {
+                ZNetPeer? peer = znet.GetPeer(victim.PeerId);
+                if (peer != null)
+                {
+                    charId = peer.m_characterID;
+                }
+            }
+
+            if (charId == ZDOID.None)
+            {
+                return false;
+            }
+
+            bool armorApplied = Settings.BodyArmorValue > 0f &&
+                                (victim.ShadowArmor >= Settings.BodyArmorValue || victim.HasBodyArmor);
+            float armorMitigation = armorApplied
+                ? Math.Min(0.75f, (Settings.BodyArmorValue / 20f) * 0.30f)
+                : 0f;
+            float armorFactor = Math.Max(0.25f, 1.0f - armorMitigation);
+            float adjustedRaw = (ignoreArmor && armorApplied) ? (rawDamage / armorFactor) : rawDamage;
+
+            var hit = new HitData();
+            hit.m_damage.m_damage = adjustedRaw;
+            hit.m_point = new Vector3(victim.LastX, victim.LastY, victim.LastZ);
+            hit.m_dir = Vector3.up;
+
+            float hpBefore = victim.ShadowHp;
+            using (HandleRoutedRpcFirewall.BeginServerHazardAttribution(killerSteamId, resolvedWeapon))
+            {
+                routedRpc.InvokeRoutedRPC(victim.PeerId, charId, "RPC_Damage", hit);
+            }
+
+            return !victim.IsAlive || Math.Abs(victim.ShadowHp - hpBefore) > 0.0001f;
+        }
+
+        [MethodImpl(MethodImplOptions.NoInlining)]
+        private static void PublishConfirmedCorpseMetadataToZdoSafe(CorpseMetadata meta)
+        {
+            if (meta == null || meta.CorpseUid <= 0 || ZDOMan.instance == null)
+            {
+                return;
+            }
+
+            ZDO? targetZdo = null;
+
+            // O(1) fast-path via active TttCorpseComponent registry (avoids scanning arena ZDOs).
+            ValheimTTT.Death.TttCorpseComponent? corpseComp =
+                ValheimTTT.Death.TttCorpseComponent.FindByCorpseUid(meta.CorpseUid);
+            if (corpseComp != null)
+            {
+                ZNetView? nview = corpseComp.GetComponent<ZNetView>();
+                if (nview != null && nview.IsValid())
+                {
+                    targetZdo = nview.GetZDO();
+                }
+            }
+
+            if (targetZdo == null || !targetZdo.IsValid())
+            {
+                int corpsePrefabHash = ValheimTTT.Death.TttCorpsePrefab.PrefabName.GetStableHashCode();
+                foreach (ZDO zdo in ZDOMan.instance.m_objectsByID.Values)
+                {
+                    if (zdo == null || !zdo.IsValid() || zdo.GetPrefab() != corpsePrefabHash)
+                    {
+                        continue;
+                    }
+
+                    if (zdo.GetInt(TttZdoKeys.CorpseUid, 0) == meta.CorpseUid)
+                    {
+                        targetZdo = zdo;
+                        break;
+                    }
+                }
+            }
+
+            if (targetZdo == null || !targetZdo.IsValid())
+            {
+                return;
+            }
+
+            targetZdo.Set(TttZdoKeys.CorpseConfirmed, true);
+            targetZdo.Set(TttZdoKeys.ConfirmedName, meta.VictimName ?? string.Empty);
+            targetZdo.Set(TttZdoKeys.ConfirmedRole, (int)meta.VictimRole);
+            targetZdo.Set(TttZdoKeys.ConfirmedCause, meta.WeaponName ?? string.Empty);
+        }
+
+        [MethodImpl(MethodImplOptions.NoInlining)]
+        private static void SendAssignRoleSafe(long peerId, RoleAssignmentPacket pkt) =>
+            UnicastRpcBus.SendAssignRole(peerId, pkt);
+
+        [MethodImpl(MethodImplOptions.NoInlining)]
+        private static void SendCreditUpdateSafe(long peerId, int credits, string reason) =>
+            UnicastRpcBus.SendCreditUpdate(peerId, credits, reason);
+
+        [MethodImpl(MethodImplOptions.NoInlining)]
+        private static void SendRoundStateSafe(long peerId, RoundStatePacket pkt) =>
+            UnicastRpcBus.SendRoundState(peerId, pkt);
+
+        [MethodImpl(MethodImplOptions.NoInlining)]
+        private static void SendEnterSpectatorSafe(long peerId, float dx, float dy, float dz, float rotY, float hx, float hy, float hz) =>
+            UnicastRpcBus.SendEnterSpectator(peerId, dx, dy, dz, rotY, hx, hy, hz);
+
+        [MethodImpl(MethodImplOptions.NoInlining)]
+        private static void SendSpectatorTargetsSafe(long peerId, IReadOnlyList<SpectatorTargetInfo> targets) =>
+            UnicastRpcBus.SendSpectatorTargets(peerId, targets);
+
+        [MethodImpl(MethodImplOptions.NoInlining)]
+        private static void SendOpenCorpseUiSafe(long peerId, CorpseMetadata meta, bool isPublicConfirm, bool hasDna, float dnaRemainingSec) =>
+            UnicastRpcBus.SendOpenCorpseUi(peerId, meta, isPublicConfirm, hasDna, dnaRemainingSec);
+
+        [MethodImpl(MethodImplOptions.NoInlining)]
+        private static void SendReceiveChatSafe(long peerId, ChatChannel channel, string senderName, byte senderTag, string message) =>
+            UnicastRpcBus.SendReceiveChat(peerId, channel, senderName, senderTag, message);
+
+        [MethodImpl(MethodImplOptions.NoInlining)]
+        private static void SendGrantShopItemSafe(long peerId, string prefabName) =>
+            UnicastRpcBus.SendGrantShopItem(peerId, prefabName);
+
+        [MethodImpl(MethodImplOptions.NoInlining)]
+        private void SendDisguiserSyncFilteredSafe(
+            ulong disguisedSteamId,
+            bool active,
+            bool includeProximityNonTraitors,
+            bool forceAllPublic = false)
+        {
+            UnicastRpcBus.SendDisguiserSyncFiltered(disguisedSteamId, active, peerId =>
+            {
+                if (forceAllPublic)
+                {
+                    return true;
+                }
+
+                return TryGetSessionByPeer(peerId, out PlayerSessionState recipient) &&
+                       ShouldPeerReceiveDisguiserSync(recipient, disguisedSteamId, includeProximityNonTraitors);
+            });
+        }
+
+        [MethodImpl(MethodImplOptions.NoInlining)]
+        private static void SendRoundSummaryAllSafe(RoundSummaryData summary) =>
+            UnicastRpcBus.SendRoundSummaryAll(summary);
+
+        [MethodImpl(MethodImplOptions.NoInlining)]
+        private static void SendVoiceAuthSafe(long peerId, ushort udpPort, ulong token, uint speakerId, string advertisedHost = "") =>
+            UnicastRpcBus.SendVoiceAuth(peerId, udpPort, token, speakerId, advertisedHost ?? string.Empty);
+
+        [MethodImpl(MethodImplOptions.NoInlining)]
+        private static void SendConfigSyncSafe(long peerId, TttConfigSnapshotPacket snapshot) =>
+            UnicastRpcBus.SendConfigSync(peerId, snapshot);
+
+        [MethodImpl(MethodImplOptions.NoInlining)]
+        private static void SendConfigSyncAllSafe(TttConfigSnapshotPacket snapshot) =>
+            UnicastRpcBus.SendConfigSyncAll(snapshot);
+
+        [MethodImpl(MethodImplOptions.NoInlining)]
+        private static void SendMidRoundRespawnSafe(long peerId, MidRoundRespawnPacket pkt) =>
+            UnicastRpcBus.SendMidRoundRespawn(peerId, pkt);
+
+        [MethodImpl(MethodImplOptions.NoInlining)]
+        private static void SendModeAuraSyncSafe(long peerId, ModeAuraSyncPacket pkt) =>
+            UnicastRpcBus.SendModeAuraSync(peerId, pkt);
+
+        [MethodImpl(MethodImplOptions.NoInlining)]
+        private static void SendModeAuraSyncAllSafe(ModeAuraSyncPacket pkt) =>
+            UnicastRpcBus.SendModeAuraSyncAll(pkt);
+
+        [MethodImpl(MethodImplOptions.NoInlining)]
+        private static void SendShardProgressSafe(long peerId, ShardProgressPacket pkt) =>
+            UnicastRpcBus.SendShardProgress(peerId, pkt);
+
+        [MethodImpl(MethodImplOptions.NoInlining)]
+        private static void KickPlayerSafe(string playerName)
+        {
+            if (!string.IsNullOrWhiteSpace(playerName) && ZNet.instance != null && ZNet.instance.IsServer())
+            {
+                ZNet.instance.Kick(playerName);
+            }
+        }
+
+        [MethodImpl(MethodImplOptions.NoInlining)]
+        private static void SendArenaSyncSafe(long peerId, ArenaSyncPacket pkt) =>
+            UnicastRpcBus.SendArenaSync(peerId, pkt);
+
+        [MethodImpl(MethodImplOptions.NoInlining)]
+        private static void SendArenaSyncAllSafe(ArenaSyncPacket pkt) =>
+            UnicastRpcBus.SendArenaSyncAll(pkt);
+
+        [MethodImpl(MethodImplOptions.NoInlining)]
+        private static void SendRosterSyncSafe(long peerId, IReadOnlyList<ScoreboardPlayerView> rows) =>
+            UnicastRpcBus.SendRosterSync(peerId, rows);
+
+        [MethodImpl(MethodImplOptions.NoInlining)]
+        private static void SendRadarPingSafe(long peerId, IReadOnlyList<RadarBlipInfo> blips) =>
+            UnicastRpcBus.SendRadarPing(peerId, blips);
+
+        [MethodImpl(MethodImplOptions.NoInlining)]
+        private static void SendMapVoteOptionsAllSafe(MapVoteStatePacket pkt) =>
+            UnicastRpcBus.SendMapVoteOptionsAll(pkt);
+
+        [MethodImpl(MethodImplOptions.NoInlining)]
+        private static void SendCorpseBurnedAllSafe(int corpseUid) =>
+            UnicastRpcBus.SendCorpseBurnedAll(corpseUid);
+
+        [MethodImpl(MethodImplOptions.NoInlining)]
+        private static void SendTraitorHazardHintsSafe(long peerId, int[] trappedCorpses, int[] riggedWeapons) =>
+            UnicastRpcBus.SendTraitorHazardHints(peerId, trappedCorpses, riggedWeapons);
+
+        [MethodImpl(MethodImplOptions.NoInlining)]
+        private static void SendPhantomHauntSyncAllSafe(ulong[] hauntedSteamIds) =>
+            UnicastRpcBus.SendPhantomHauntSyncAll(hauntedSteamIds);
+
+        [MethodImpl(MethodImplOptions.NoInlining)]
+        private static IReadOnlyList<(float x, float y, float z, float yaw)>? TryGetAllArenaSpawnsSafe()
+        {
+            return ValheimTTT.Arena.SkyArenaManager.Instance.GetPlayerSpawns();
+        }
+
+        // ------------------------------------------------------------------
+        // Mode Auras, Generalized Holding-Room Respawns, Extra Roles & Admin
+        // ------------------------------------------------------------------
+
+        public ModeAuraSyncPacket BuildModeAuraSyncPacket()
+        {
+            if (CurrentPhase != RoundPhase.Active)
+            {
+                return new ModeAuraSyncPacket();
+            }
+
+            var infected = new List<ulong>(8);
+            var cloakedHunters = new List<ulong>(2);
+
+            foreach (PlayerSessionState s in _sessions.Values)
+            {
+                if (!s.IsAlive)
+                {
+                    continue;
+                }
+
+                if (s.Role == TttRole.Infected)
+                {
+                    infected.Add(s.SteamId);
+                }
+                else if (s.Role == TttRole.Hunter && s.DisguiserActive)
+                {
+                    cloakedHunters.Add(s.SteamId);
+                }
+            }
+
+            infected.Sort();
+            cloakedHunters.Sort();
+
+            return new ModeAuraSyncPacket
+            {
+                InfectedSteamIds = infected.Count > 0 ? infected.ToArray() : Array.Empty<ulong>(),
+                CloakedHunterSteamIds = cloakedHunters.Count > 0 ? cloakedHunters.ToArray() : Array.Empty<ulong>()
+            };
+        }
+
+        public void BroadcastModeAuraSync()
+        {
+            ModeAuraSyncPacket pkt = BuildModeAuraSyncPacket();
+            _lastModeAuraPacket = pkt;
+            if (CanSendNetwork)
+            {
+                SendModeAuraSyncAllSafe(pkt);
+            }
+        }
+
+        private void QueueMidRoundRespawn(
+            ulong steamId,
+            float respawnAtWorldTime,
+            float hp,
+            TttRole newRole,
+            bool resetLoadout,
+            string starterWeaponPrefab,
+            bool removeVictimCorpse,
+            bool chooseFarthestFromSurvivors)
+        {
+            for (int i = _pendingMidRoundRespawns.Count - 1; i >= 0; i--)
+            {
+                if (_pendingMidRoundRespawns[i].SteamId == steamId)
+                {
+                    _pendingMidRoundRespawns.RemoveAt(i);
+                }
+            }
+
+            _pendingMidRoundRespawns.Add(new PendingMidRoundRespawn
+            {
+                SteamId = steamId,
+                RespawnAtWorldTime = respawnAtWorldTime,
+                Hp = hp,
+                NewRole = newRole,
+                ResetLoadout = resetLoadout,
+                StarterWeaponPrefab = starterWeaponPrefab ?? string.Empty,
+                RemoveVictimCorpse = removeVictimCorpse,
+                ChooseFarthestFromSurvivors = chooseFarthestFromSurvivors
+            });
+        }
+
+        private void TickPendingMidRoundRespawns(float now)
+        {
+            if (_pendingMidRoundRespawns.Count == 0 || CurrentPhase != RoundPhase.Active)
+            {
+                return;
+            }
+
+            for (int i = _pendingMidRoundRespawns.Count - 1; i >= 0; i--)
+            {
+                PendingMidRoundRespawn pending = _pendingMidRoundRespawns[i];
+                if (now < pending.RespawnAtWorldTime)
+                {
+                    continue;
+                }
+
+                _pendingMidRoundRespawns.RemoveAt(i);
+                RespawnPlayerFromHoldingRoom(
+                    pending.SteamId,
+                    pending.Hp,
+                    pending.NewRole,
+                    pending.ResetLoadout,
+                    pending.StarterWeaponPrefab,
+                    pending.RemoveVictimCorpse,
+                    pending.ChooseFarthestFromSurvivors);
+            }
+        }
+
+        public bool RespawnPlayerFromHoldingRoom(
+            ulong steamId,
+            float hp,
+            TttRole newRole,
+            bool resetLoadout,
+            string starterWeaponPrefab,
+            bool removeVictimCorpse,
+            bool chooseFarthestFromSurvivors)
+        {
+            if (CurrentPhase != RoundPhase.Active ||
+                !_sessions.TryGetValue(steamId, out PlayerSessionState? session) ||
+                session.IsAlive)
+            {
+                return false;
+            }
+
+            if (newRole != TttRole.None)
+            {
+                session.Role = newRole;
+            }
+
+            session.IsAlive = true;
+            session.CorpseConfirmed = false;
+            session.ShadowHp = Math.Max(1f, Math.Min(TttConstants.NormalizedMaxHp, hp));
+            session.HauntingKillerSteamId = 0UL;
+
+            ResolveMidRoundRespawnPad(
+                session,
+                chooseFarthestFromSurvivors,
+                out float spawnX,
+                out float spawnY,
+                out float spawnZ,
+                out float spawnYaw);
+
+            session.LastX = spawnX;
+            session.LastY = spawnY;
+            session.LastZ = spawnZ;
+            session.LastSafeArenaX = spawnX;
+            session.LastSafeArenaY = spawnY;
+            session.LastSafeArenaZ = spawnZ;
+
+            if (removeVictimCorpse)
+            {
+                RemoveCorpsesForVictim(steamId, broadcastBurned: true);
+            }
+
+            RebuildActiveRoleRosters();
+            RoleAssignmentPacket rolePkt = BuildRoleAssignmentPacketForSession(session);
+            _lastRolePackets[steamId] = rolePkt;
+
+            var respawnPkt = new MidRoundRespawnPacket
+            {
+                X = spawnX,
+                Y = spawnY,
+                Z = spawnZ,
+                Yaw = spawnYaw,
+                Hp = session.ShadowHp,
+                ResetLoadout = resetLoadout,
+                StarterWeaponPrefab = starterWeaponPrefab ?? string.Empty,
+                NewRole = session.Role
+            };
+            _lastMidRoundRespawnsForTest[steamId] = respawnPkt;
+
+            OnServerMidRoundRespawn?.Invoke(steamId, respawnPkt);
+
+            if (session.IsBot)
+            {
+                TttBotManager.Instance.OnBotRevived(steamId, spawnX, spawnY, spawnZ);
+            }
+            else if (CanSendNetwork && session.PeerId != 0L)
+            {
+                SendMidRoundRespawnSafe(session.PeerId, respawnPkt);
+                SendAssignRoleSafe(session.PeerId, rolePkt);
+                bool canSeeRealClock =
+                    session.Role == TttRole.Traitor ||
+                    ActiveGameMode != TttGameMode.ClassicTtt;
+                SendRoundStateSafe(session.PeerId, new RoundStatePacket
+                {
+                    RoundId = CurrentRoundId,
+                    Phase = CurrentPhase,
+                    RemainingSeconds = canSeeRealClock
+                        ? Math.Max(0f, RemainingSeconds)
+                        : Math.Max(0f, _baseClockRemainingSeconds),
+                    IsHaste = Settings.HasteEnabled && ActiveGameMode == TttGameMode.ClassicTtt && CurrentPhase == RoundPhase.Active,
+                    HasteAddedSeconds = canSeeRealClock ? _hasteAddedTotalSeconds : 0f,
+                    LocalIsDead = false,
+                    ActiveMode = ActiveGameMode,
+                    ActiveMutators = ActiveMutators
+                });
+            }
+
+            if (!string.IsNullOrWhiteSpace(starterWeaponPrefab))
+            {
+                string grantedPrefab = starterWeaponPrefab!;
+                if (!_grantedItemsForTest.TryGetValue(steamId, out List<string>? granted))
+                {
+                    granted = new List<string>(2);
+                    _grantedItemsForTest[steamId] = granted;
+                }
+                granted.Add(grantedPrefab);
+                OnServerGrantWeaponRequested?.Invoke(steamId, grantedPrefab);
+            }
+
+            BroadcastModeAuraSync();
+            BroadcastTailoredRosters();
+            return true;
+        }
+
+        public void ResolveMidRoundRespawnPad(
+            PlayerSessionState session,
+            bool chooseFarthestFromSurvivors,
+            out float x,
+            out float y,
+            out float z,
+            out float yaw)
+        {
+            yaw = 0f;
+            IReadOnlyList<(float x, float y, float z, float yaw)>? spawns = SpawnPadsOverrideForTest;
+            if (spawns == null && CanSendNetwork)
+            {
+                spawns = TryGetAllArenaSpawnsSafe();
+            }
+
+            if (spawns != null && spawns.Count > 0)
+            {
+                if (chooseFarthestFromSurvivors)
+                {
+                    int bestIdx = PickFarthestPadIndexFromLivingSurvivors(spawns, session.SteamId);
+                    (x, y, z, yaw) = spawns[bestIdx];
+                    return;
+                }
+
+                int idx = (int)(session.SteamId % (ulong)spawns.Count);
+                (x, y, z, yaw) = spawns[idx];
+                return;
+            }
+
+            if (chooseFarthestFromSurvivors)
+            {
+                float cx = Settings.ArenaCenterX;
+                float cy = Settings.ArenaElevationY + 1.5f;
+                float cz = Settings.ArenaCenterZ;
+                var fallbackPads = new (float x, float y, float z, float yaw)[]
+                {
+                    (cx + 18f, cy, cz, 270f),
+                    (cx - 18f, cy, cz, 90f),
+                    (cx, cy, cz + 18f, 180f),
+                    (cx, cy, cz - 18f, 0f)
+                };
+                int bestIdx = PickFarthestPadIndexFromLivingSurvivors(fallbackPads, session.SteamId);
+                (x, y, z, yaw) = fallbackPads[bestIdx];
+                return;
+            }
+
+            float minSafeY = Settings.ArenaElevationY - 12f;
+            if (IsFinite(session.LastSafeArenaX) &&
+                IsFinite(session.LastSafeArenaY) &&
+                IsFinite(session.LastSafeArenaZ) &&
+                session.LastSafeArenaY >= minSafeY)
+            {
+                x = session.LastSafeArenaX;
+                y = session.LastSafeArenaY;
+                z = session.LastSafeArenaZ;
+                return;
+            }
+
+            x = Settings.ArenaCenterX;
+            y = Settings.ArenaElevationY + 1.5f;
+            z = Settings.ArenaCenterZ;
+        }
+
+        private int PickFarthestPadIndexFromLivingSurvivors(
+            IReadOnlyList<(float x, float y, float z, float yaw)> pads,
+            ulong excludeSteamId)
+        {
+            var survivors = new List<PlayerSessionState>(_sessions.Count);
+            foreach (PlayerSessionState s in _sessions.Values)
+            {
+                if (s.IsAlive &&
+                    s.SteamId != excludeSteamId &&
+                    s.Role != TttRole.Infected &&
+                    s.Role != TttRole.None)
+                {
+                    survivors.Add(s);
+                }
+            }
+
+            if (survivors.Count == 0)
+            {
+                return (int)(excludeSteamId % (ulong)pads.Count);
+            }
+
+            int bestIndex = 0;
+            float bestMinDistSq = -1f;
+            for (int i = 0; i < pads.Count; i++)
+            {
+                (float px, float py, float pz, _) = pads[i];
+                float minDistSq = float.MaxValue;
+                for (int s = 0; s < survivors.Count; s++)
+                {
+                    PlayerSessionState surv = survivors[s];
+                    float dSq = DistanceSquared(px, py, pz, surv.LastX, surv.LastY, surv.LastZ);
+                    if (dSq < minDistSq)
+                    {
+                        minDistSq = dSq;
+                    }
+                }
+
+                if (minDistSq > bestMinDistSq)
+                {
+                    bestMinDistSq = minDistSq;
+                    bestIndex = i;
+                }
+            }
+
+            return bestIndex;
+        }
+
+        private void RemoveCorpsesForVictim(ulong victimSteamId, bool broadcastBurned)
+        {
+            var corpseUidsToRemove = new List<int>(2);
+            foreach (KeyValuePair<int, CorpseMetadata> kv in _corpses)
+            {
+                if (kv.Value.VictimSteamId == victimSteamId)
+                {
+                    corpseUidsToRemove.Add(kv.Key);
+                }
+            }
+
+            bool anyTrapRemoved = false;
+            for (int i = 0; i < corpseUidsToRemove.Count; i++)
+            {
+                int uid = corpseUidsToRemove[i];
+                _corpses.Remove(uid);
+                if (_trappedCorpses.Remove(uid))
+                {
+                    anyTrapRemoved = true;
+                }
+                _dnaTracker.RemoveSamplesForCorpse(uid, ownerFsm: this);
+                OnServerCorpseRemoved?.Invoke(uid);
+                if (broadcastBurned && CanSendNetwork)
+                {
+                    SendCorpseBurnedAllSafe(uid);
+                }
+            }
+
+            if (anyTrapRemoved)
+            {
+                SendTraitorHazardHintsToTraitors();
+            }
+
+            var baggedToRemove = new List<int>(1);
+            foreach (KeyValuePair<int, CorpseMetadata> kv in _baggedCorpses)
+            {
+                if (kv.Value.VictimSteamId == victimSteamId)
+                {
+                    baggedToRemove.Add(kv.Key);
+                }
+            }
+
+            for (int i = 0; i < baggedToRemove.Count; i++)
+            {
+                int uid = baggedToRemove[i];
+                _baggedCorpses.Remove(uid);
+                foreach (PlayerSessionState s in _sessions.Values)
+                {
+                    if (s.BaggedCorpseUid == uid)
+                    {
+                        s.BaggedCorpseUid = 0;
+                    }
+                }
+            }
+        }
+
+        public ulong[] GetHauntedSteamIds()
+        {
+            var haunted = new List<ulong>(4);
+            foreach (PlayerSessionState s in _sessions.Values)
+            {
+                if (s.IsAlive && s.HauntedByPhantomSteamId != 0UL)
+                {
+                    haunted.Add(s.SteamId);
+                }
+            }
+
+            if (haunted.Count == 0)
+            {
+                return Array.Empty<ulong>();
+            }
+
+            haunted.Sort();
+            return haunted.ToArray();
+        }
+
+        public void BroadcastPhantomHaunts()
+        {
+            ulong[] ids = GetHauntedSteamIds();
+            _lastBroadcastHauntedSteamIds = ids;
+
+            if (CanSendNetwork)
+            {
+                SendPhantomHauntSyncAllSafe(ids);
+            }
+        }
+
+        private void TryReviveHauntingPhantom(PlayerSessionState deadKiller, float now)
+        {
+            ulong phantomSteamId = deadKiller.HauntedByPhantomSteamId;
+            deadKiller.HauntedByPhantomSteamId = 0UL;
+
+            if (phantomSteamId != 0UL &&
+                CurrentPhase == RoundPhase.Active &&
+                _sessions.TryGetValue(phantomSteamId, out PlayerSessionState? phantom) &&
+                !phantom.IsAlive &&
+                phantom.Role == TttRole.Phantom &&
+                phantom.HauntingKillerSteamId == deadKiller.SteamId)
+            {
+                bool revived = RespawnPlayerFromHoldingRoom(
+                    phantomSteamId,
+                    hp: 50f,
+                    newRole: TttRole.Phantom,
+                    resetLoadout: false,
+                    starterWeaponPrefab: string.Empty,
+                    removeVictimCorpse: true,
+                    chooseFarthestFromSurvivors: false);
+
+                if (revived)
+                {
+                    string ts = FormatRoundElapsedTimestamp(now);
+                    _killTimeline.Add($"{ts} {phantom.PlayerName} (Phantom) revived at 50 HP after killer {deadKiller.PlayerName} fell!");
+                }
+            }
+
+            BroadcastPhantomHaunts();
+        }
+
+        private void RebuildActiveRoleRosters()
+        {
+            var traitorVisible = new List<ulong>();
+            var detectives = new List<ulong>();
+            bool hasGlitch = false;
+            bool suppressDetectiveRoster = ActiveGameMode == TttGameMode.Murder || !Settings.DetectiveHaloEnabled;
+
+            foreach (PlayerSessionState s in _sessions.Values)
+            {
+                if (s.Role == TttRole.Traitor)
+                {
+                    traitorVisible.Add(s.SteamId);
+                }
+                else if (s.Role == TttRole.Glitch)
+                {
+                    traitorVisible.Add(s.SteamId);
+                    hasGlitch = true;
+                }
+                else if (s.Role == TttRole.Detective && !suppressDetectiveRoster)
+                {
+                    detectives.Add(s.SteamId);
+                }
+            }
+
+            // Shuffle Traitor + Glitch visible roster via Fisher-Yates so list position never leaks Glitch identity.
+            if (traitorVisible.Count > 1)
+            {
+                System.Random rng = ArenaRngOverrideForTest ?? _arenaRng;
+                for (int i = traitorVisible.Count - 1; i > 0; i--)
+                {
+                    int j;
+                    if (RoleRngOverrideForTest != null)
+                    {
+                        double sample = RoleRngOverrideForTest();
+                        if (double.IsNaN(sample) || sample < 0.0) sample = 0.0;
+                        if (sample >= 1.0) sample = 0.999999999;
+                        j = (int)(sample * (i + 1));
+                    }
+                    else
+                    {
+                        j = rng.Next(i + 1);
+                    }
+
+                    ulong tmp = traitorVisible[i];
+                    traitorVisible[i] = traitorVisible[j];
+                    traitorVisible[j] = tmp;
+                }
+            }
+
+            detectives.Sort();
+            _activeTraitorVisibleRoster = traitorVisible.Count > 0 ? traitorVisible.ToArray() : Array.Empty<ulong>();
+            _activeDetectiveRoster = detectives.Count > 0 ? detectives.ToArray() : Array.Empty<ulong>();
+            _activeRoundHasGlitch = hasGlitch;
+        }
+
+        public RoleAssignmentPacket BuildRoleAssignmentPacketForSession(PlayerSessionState session)
+        {
+            if (session == null)
+            {
+                return new RoleAssignmentPacket();
+            }
+
+            bool isTraitor = session.Role == TttRole.Traitor && ActiveGameMode == TttGameMode.ClassicTtt;
+            bool hideDetectives = ActiveGameMode == TttGameMode.Murder || !Settings.DetectiveHaloEnabled;
+            return new RoleAssignmentPacket
+            {
+                RoundId = CurrentRoundId,
+                Role = session.Role,
+                Credits = session.Credits,
+                FellowTraitorSteamIds = isTraitor
+                    ? (ulong[])_activeTraitorVisibleRoster.Clone()
+                    : Array.Empty<ulong>(),
+                DetectiveSteamIds = hideDetectives
+                    ? Array.Empty<ulong>()
+                    : (ulong[])_activeDetectiveRoster.Clone(),
+                HasGlitchWarning = isTraitor && _activeRoundHasGlitch
+            };
+        }
+
+        internal PlayerSessionState RegisterBotSession(
+            ulong botSteamId,
+            long botPeerId,
+            string botName,
+            float x,
+            float y,
+            float z)
+        {
+            string cleanName = SanitizePlayerName(botName, botPeerId);
+            if (_sessions.TryGetValue(botSteamId, out PlayerSessionState? existing))
+            {
+                existing.IsBot = true;
+                existing.PeerId = botPeerId;
+                existing.PlayerName = cleanName;
+                existing.LastX = x;
+                existing.LastY = y;
+                existing.LastZ = z;
+                existing.LastSafeArenaX = x;
+                existing.LastSafeArenaY = y;
+                existing.LastSafeArenaZ = z;
+                _peerToSteam[botPeerId] = botSteamId;
+                return existing;
+            }
+
+            bool spawnAlive = CurrentPhase == RoundPhase.Wait || CurrentPhase == RoundPhase.Prep;
+            var session = new PlayerSessionState
+            {
+                SteamId = botSteamId,
+                PeerId = botPeerId,
+                PlayerName = cleanName,
+                IsBot = true,
+                Role = TttRole.None,
+                IsAlive = spawnAlive,
+                Karma = _karmaManager.GetKarma(botSteamId, Settings.StartingKarma),
+                ShadowHp = TttConstants.NormalizedMaxHp,
+                VoiceSpeakerId = _nextSpeakerId++,
+                VoiceSessionToken = GenerateVoiceToken(),
+                LastX = x,
+                LastY = y,
+                LastZ = z,
+                LastSafeArenaX = x,
+                LastSafeArenaY = y,
+                LastSafeArenaZ = z
+            };
+
+            _sessions[botSteamId] = session;
+            _peerToSteam[botPeerId] = botSteamId;
+            _shadowHpAuditor.RegisterSession(session);
+
+            if (CurrentPhase == RoundPhase.Prep)
+            {
+                _karmaBeforeRound[botSteamId] = session.Karma;
+                session.IsAlive = true;
+            }
+
+            BroadcastTailoredRosters();
+            return session;
+        }
+
+        internal void RemoveBotSession(ulong botSteamId)
+        {
+            if (!_sessions.TryGetValue(botSteamId, out PlayerSessionState? session) || !session.IsBot)
+            {
+                return;
+            }
+
+            HandlePlayerDisconnected(botSteamId, GetWorldTime());
+        }
+
+        /// <summary>
+        /// Authoritative PvP weapon/hazard damage against a bot session (applies Jester 0-dmg, Karma scaling,
+        /// body armor mitigation, RDM friendly penalty, ShadowHpAuditor, and HandlePlayerDeath -> TTT_Corpse + DNA).
+        /// </summary>
+        public bool ApplyAuthoritativeBotDamage(
+            ulong botSteamId,
+            float rawDamage,
+            ulong killerSteamId,
+            string weaponName,
+            bool ignoreArmor = false)
+        {
+            if (CurrentPhase != RoundPhase.Active ||
+                float.IsNaN(rawDamage) ||
+                float.IsInfinity(rawDamage) ||
+                rawDamage <= 0f)
+            {
+                return false;
+            }
+
+            if (!_sessions.TryGetValue(botSteamId, out PlayerSessionState? victim) || !victim.IsAlive)
+            {
+                return false;
+            }
+
+            PlayerSessionState? killer = null;
+            if (killerSteamId != 0UL && killerSteamId != botSteamId)
+            {
+                _sessions.TryGetValue(killerSteamId, out killer);
+            }
+
+            if (killer != null && killer.Role == TttRole.Jester)
+            {
+                return false;
+            }
+
+            bool useKarmaScale = IsKarmaActiveForCurrentRound && Settings.KarmaDamageScalingEnabled;
+            float karmaScale = killer != null
+                ? KarmaManager.ComputeDamageScale(
+                    killer.Karma,
+                    Settings.MinKarma,
+                    Settings.StartingKarma,
+                    useKarmaScale,
+                    Settings.KarmaMinDamageMultiplier)
+                : 1.0f;
+
+            float scaledRaw = rawDamage * karmaScale;
+            ApplyServerHazardDamage(botSteamId, scaledRaw, killerSteamId, weaponName, ignoreArmor);
+            return true;
+        }
+
+        public bool ForceSwitchGameModeAndStartPrep(TttGameMode mode)
+        {
+            if (!Enum.IsDefined(typeof(TttGameMode), mode))
+            {
+                return false;
+            }
+
+            Settings.DefaultGameMode = mode;
+            ForcedNextGameMode = mode;
+            IsWarmupDuelActive = false;
+
+            if (CanSendNetwork)
+            {
+                PersistDefaultGameModeToConfigSafe(mode);
+            }
+
+            MarkConfigDirty();
+            BroadcastConfigSync();
+            StartPrep(GetWorldTime());
+            return true;
+        }
+
+        public void SetMutator(RoundMutator mutator, bool applyToCurrentRound = true)
+        {
+            ForcedNextMutators = mutator;
+
+            if (applyToCurrentRound && (CurrentPhase == RoundPhase.Prep || CurrentPhase == RoundPhase.Active))
+            {
+                ActiveMutators = MapRotationAndVoteManager.FilterMutatorsForMode(mutator, ActiveGameMode);
+
+                if (CurrentPhase == RoundPhase.Active && (ActiveMutators & RoundMutator.GoldenCrossbowsOnly) != 0)
+                {
+                    foreach (PlayerSessionState s in _sessions.Values)
+                    {
+                        if (s.IsAlive)
+                        {
+                            GrantRoundItem(s, TttWeaponIds.InstagibCrossbow);
+                            GrantRoundItem(s, "BoltBone");
+                        }
+                    }
+                }
+
+                if (CanSendNetwork)
+                {
+                    SendArenaSyncAllSafe(BuildArenaSyncPacket());
+                }
+
+                BroadcastTailoredRoundStates();
+            }
+        }
+
+        public void AdminRestartRound()
+        {
+            IsRoundPaused = false;
+            if (_sessions.Count == 0)
+            {
+                TransitionToWait();
+                return;
+            }
+
+            StartPrep(GetWorldTime());
+        }
+
+        public bool AdminEndRound(WinningTeam winner, string reason)
+        {
+            if (CurrentPhase != RoundPhase.Active && CurrentPhase != RoundPhase.Prep)
+            {
+                return false;
+            }
+
+            IsRoundPaused = false;
+            WinningTeam resolvedWinner = winner == WinningTeam.None ? WinningTeam.Draw : winner;
+            string resolvedReason = string.IsNullOrWhiteSpace(reason)
+                ? $"Round ended by Admin ({resolvedWinner})."
+                : reason;
+            StartPost(resolvedWinner, resolvedReason, GetWorldTime());
+            return true;
+        }
+
+        public void AdminPauseRound()
+        {
+            IsRoundPaused = true;
+            BroadcastTailoredRoundStates();
+        }
+
+        public void AdminResumeRound()
+        {
+            IsRoundPaused = false;
+            BroadcastTailoredRoundStates();
+        }
+
+        public bool ForceSwitchArenaAndStartPrep(string arenaName)
+        {
+            if (string.IsNullOrWhiteSpace(arenaName))
+            {
+                return false;
+            }
+
+            string cleanArena = TttTextSanitizer.SanitizeRichText(arenaName.Trim(), 64);
+            if (cleanArena.Length == 0)
+            {
+                return false;
+            }
+
+            Settings.ActiveArenaName = cleanArena;
+            MapRotation.SetCurrentArena(cleanArena);
+            MapRotation.CloseVote();
+
+            if (CanSendNetwork)
+            {
+                PersistActiveArenaToConfigSafe(cleanArena);
+            }
+
+            OnArenaChanged?.Invoke(cleanArena);
+            StartPrep(GetWorldTime());
+            return true;
+        }
+
+        public bool ForceSetRole(ulong targetSteamId, TttRole newRole, out string statusMessage)
+        {
+            statusMessage = string.Empty;
+            if (newRole == TttRole.None || !Enum.IsDefined(typeof(TttRole), newRole))
+            {
+                statusMessage = "Invalid role. Use Innocent, Detective, Traitor, Jester, Glitch, Phantom, Infected, or Hunter.";
+                return false;
+            }
+
+            if (!_sessions.TryGetValue(targetSteamId, out PlayerSessionState? target))
+            {
+                statusMessage = "Target player not found.";
+                return false;
+            }
+
+            target.Role = newRole;
+            if (newRole == TttRole.Traitor)
+            {
+                int minCreds = Math.Max(0, Settings.TraitorStartingCredits);
+                if (target.Credits < minCreds) target.Credits = minCreds;
+            }
+            else if (newRole == TttRole.Detective)
+            {
+                int minCreds = Math.Max(0, Settings.DetectiveStartingCredits);
+                if (target.Credits < minCreds) target.Credits = minCreds;
+                target.HasDnaScanner = true;
+                if (Settings.DetectiveFreeArmor)
+                {
+                    target.HasBodyArmor = true;
+                    target.ShadowArmor = Settings.BodyArmorValue;
+                }
+            }
+            else if (newRole == TttRole.Hunter)
+            {
+                target.Credits = 0;
+                target.HasAssassinDagger = true;
+                target.HasDisguiser = true;
+                target.DisguiserActive = true;
+            }
+            else
+            {
+                target.Credits = 0;
+            }
+
+            RebuildActiveRoleRosters();
+
+            // Refresh RoleAssignmentPacket for target AND all Traitors (in case Traitor/Glitch roster changed).
+            foreach (PlayerSessionState s in _sessions.Values)
+            {
+                if (s.SteamId == target.SteamId || s.Role == TttRole.Traitor)
+                {
+                    RoleAssignmentPacket pkt = BuildRoleAssignmentPacketForSession(s);
+                    _lastRolePackets[s.SteamId] = pkt;
+
+                    if (CanSendNetwork && !s.IsBot && s.PeerId != 0L)
+                    {
+                        SendAssignRoleSafe(s.PeerId, pkt);
+                        if (s.SteamId == target.SteamId)
+                        {
+                            SendCreditUpdateSafe(s.PeerId, s.Credits, "admin_forcerole");
+                            if (newRole == TttRole.Detective && ActiveGameMode == TttGameMode.ClassicTtt)
+                            {
+                                SendGrantShopItemSafe(s.PeerId, TttShopItemIds.DnaScanner);
+                                if (Settings.DetectiveFreeArmor)
+                                {
+                                    SendGrantShopItemSafe(s.PeerId, TttShopItemIds.BodyArmor);
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            if (ActiveGameMode == TttGameMode.ClassicTtt)
+            {
+                _trapController.SendButtonsToTraitors(_sessions.Values, GetWorldTime(), !CanSendNetwork);
+            }
+
+            BroadcastModeAuraSync();
+            BroadcastTailoredRosters();
+
+            statusMessage = $"Set {target.PlayerName} role to {newRole}.";
+            return true;
+        }
+
+        public bool AddCredits(ulong targetSteamId, int delta, out string statusMessage)
+        {
+            statusMessage = string.Empty;
+            if (!_sessions.TryGetValue(targetSteamId, out PlayerSessionState? target))
+            {
+                statusMessage = "Target player not found.";
+                return false;
+            }
+
+            int updated = Math.Max(0, target.Credits + delta);
+            target.Credits = updated;
+
+            if (CanSendNetwork && !target.IsBot && target.PeerId != 0L)
+            {
+                SendCreditUpdateSafe(target.PeerId, updated, "admin_addcredits");
+            }
+
+            statusMessage = $"Updated {target.PlayerName} credits to {updated} ({(delta >= 0 ? "+" : string.Empty)}{delta}).";
+            return true;
+        }
+    }
+}

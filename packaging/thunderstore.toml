@@ -1,0 +1,30 @@
+[config]
+schema_version = "0.0.1"
+
+[package]
+namespace = "ValheimTTT"
+name = "ValheimTTT"
+version_number = "3.0.0"
+description = "Trouble in Terrorist Town (TTT) total-conversion multiplayer mod for Valheim 1.0 with zero-leak two-plane networking, persistent corpses, 3D Opus voice, and sky arenas."
+website_url = "https://github.com/NickHarder/valheim-ttt"
+contains_nsfw_content = false
+
+[package.dependencies]
+denikson-BepInExPack_Valheim = "5.4.2360"
+ValheimModding-Jotunn = "2.30.3"
+
+[build]
+icon = "./icon.png"
+readme = "../README.md"
+outdir = "../dist"
+
+[[build.copy]]
+source = "../src/ValheimTTT/bin/Release/net48/ValheimTTT.dll"
+target = "plugins/ValheimTTT.dll"
+
+[publish]
+repository = "https://thunderstore.io"
+communities = ["valheim"]
+
+[publish.categories]
+valheim = ["mods", "server-side", "client-side"]

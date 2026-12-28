@@ -1,0 +1,57 @@
+# Turnkey ValheimTTT Dedicated Server (Valheim 1.0 + BepInEx + 2458/UDP Opus Voice)
+#
+# Quick start:
+#   1. Start once so BepInEx initializes directories:
+#        docker compose -f packaging/docker-compose.yml up -d
+#   2. Copy mods into the persistent BepInEx plugins directory:
+#        ./valheim-data/BepInEx/plugins/Jotunn/Jotunn.dll         (from ValheimModding-Jotunn 2.30.3+)
+#        ./valheim-data/BepInEx/plugins/ValheimTTT/ValheimTTT.dll (from dist/ValheimTTT-3.0.0.zip -> plugins/ValheimTTT.dll)
+#   3. Add your SteamID64 to ./valheim-config/adminlist.txt for /ttt_* admin commands.
+#   4. Restart the container so BepInEx generates:
+#        ./valheim-data/BepInEx/config/com.valheimttt.mod.cfg
+#   5. IMPORTANT (Docker / NAT Voice Setup):
+#        In ./valheim-data/BepInEx/config/com.valheimttt.mod.cfg under [Voice], set:
+#          VoicePublicHost = <your.public.ip.or.domain>
+#          VoicePublicPort = 2458   # or external forwarded port if remapped
+#        Then restart (or run `/ttt_config reload` in-game).
+#
+# Reference: https://github.com/lloesche/valheim-server-docker
+
+services:
+  valheim-ttt:
+    image: lloesche/valheim-server:latest
+    container_name: valheim-ttt-server
+    restart: unless-stopped
+    cap_add:
+      - sys_nice
+    stop_grace_period: 2m
+    ports:
+      # Standard Valheim game port (2456) and Steam server query port (2457)
+      - "2456-2457:2456-2457/udp"
+      # ValheimTTT embedded Concentus Opus 3D proximity / Traitor radio voice sidecar
+      - "2458:2458/udp"
+    environment:
+      SERVER_NAME: "ValheimTTT Viking Arena"
+      SERVER_PORT: "2456"
+      SERVER_PASS: "changeme_secret"
+      SERVER_PUBLIC: "false"
+      WORLD_NAME: "TTT_Arena"
+      # Enable BepInExPack_Valheim inside the container (Doorstop LD_PRELOAD)
+      BEPINEX: "true"
+      # IMPORTANT: Explicitly OMIT `-crossplay`!
+      # ValheimTTT requires direct Steamworks UDP (no PlayFab relay) so the server can
+      # deterministically authenticate peer SteamID64s, keep PvP hitreg low-jitter, and
+      # pair clients to the 2458/UDP voice star relay.
+      SERVER_ARGS: "-world TTT_Arena"
+      # Optional: set timezone & periodic backups
+      TZ: "UTC"
+      BACKUPS: "true"
+    volumes:
+      # Persistent worlds (/config/worlds_local), adminlist.txt (/config/adminlist.txt), and backups
+      - ./valheim-config:/config
+      # Valheim server files + BepInEx plugins & config:
+      #   - Jotunn:               ./valheim-data/BepInEx/plugins/Jotunn/
+      #   - ValheimTTT:           ./valheim-data/BepInEx/plugins/ValheimTTT/ValheimTTT.dll
+      #   - ValheimTTT config:    ./valheim-data/BepInEx/config/com.valheimttt.mod.cfg
+      #   - Custom sky arenas:    ./valheim-data/BepInEx/config/ValheimTTT/Arenas/
+      - ./valheim-data:/opt/valheim

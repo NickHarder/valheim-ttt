@@ -6,6 +6,9 @@ staging/
 
 # Local Valheim server / managed assemblies cache
 .valheim-server/
+.local/
+.nuget/
+.tools/
 Environment.props
 
 # OS & IDE files

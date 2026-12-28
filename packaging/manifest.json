@@ -1,0 +1,10 @@
+{
+  "name": "ValheimTTT",
+  "version_number": "3.0.0",
+  "website_url": "https://github.com/NickHarder/valheim-ttt",
+  "description": "Trouble in Terrorist Town (TTT) total-conversion multiplayer mod for Valheim 1.0 with zero-leak networking, silent deaths, DNA tracking, 6-DOF spectator drones, 3D Opus proximity/radio voice chat, and sky arenas.",
+  "dependencies": [
+    "denikson-BepInExPack_Valheim-5.4.2360",
+    "ValheimModding-Jotunn-2.30.3"
+  ]
+}

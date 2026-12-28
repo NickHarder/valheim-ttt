@@ -1,0 +1,660 @@
+using System;
+using System.Collections.Generic;
+using Jotunn.Managers;
+using UnityEngine;
+using ValheimTTT.Combat;
+using ValheimTTT.Config;
+using ValheimTTT.Core;
+using ValheimTTT.Network;
+using ValheimTTT.UI;
+
+namespace ValheimTTT.Death
+{
+    /// <summary>
+    /// Interactive TTT corpse component implementing all 3 Valheim 1.0 Hoverable methods
+    /// plus Interactable for public (E) vs covert (LeftAlt+E) corpse inspection,
+    /// Traitor booby-trap warnings, and tactical drag ([H]) / Hel's Shroud bag ([J]).
+    /// </summary>
+    public sealed class TttCorpseComponent : MonoBehaviour, Hoverable, Interactable
+    {
+        private const float RagdollSleepDelaySeconds = 2.5f;
+        private const float CorpseDragMaxRangeMeters = 2.8f;
+        private const float CorpseDragTetherRangeMeters = 4.5f;
+        private const float CorpseDragForwardOffsetMeters = 1.6f;
+        private const float CorpseDragSendIntervalSeconds = 0.125f; // 8 Hz
+        private const float CorpseBagMaxRangeMeters = 4.5f;
+
+        /// <summary>
+        /// Populated ONLY for Traitors from server-unicast OnTraitorHazardHintsReceived.
+        /// Never written to ZDOs and never populated for Innocents or Detectives.
+        /// </summary>
+        public static readonly HashSet<int> TraitorKnownTrappedCorpses = new HashSet<int>();
+
+        private static readonly List<TttCorpseComponent> ActiveCorpses = new List<TttCorpseComponent>();
+        private static TttCorpseTacticalManager? _tacticalManager;
+        private static bool _eventsWired;
+
+        private ZNetView? _nview;
+        private Rigidbody[]? _cachedRigidbodies;
+        private int _cachedCorpseUid;
+        private float _spawnTime;
+        private bool _bodiesPutToSleep;
+
+        public static bool LocalCarryingBaggedCorpse { get; private set; }
+
+        public int CorpseUid => ResolveCorpseUid();
+
+        public bool IsConfirmed
+        {
+            get
+            {
+                ZDO? zdo = GetValidZdo();
+                return zdo != null && zdo.GetBool(TttZdoKeys.CorpseConfirmed, false);
+            }
+        }
+
+        public static void WireClientEvents()
+        {
+            if (_eventsWired)
+            {
+                return;
+            }
+
+            _eventsWired = true;
+            UnicastRpcBus.OnTraitorHazardHintsReceived += HandleTraitorHazardHints;
+            UnicastRpcBus.OnRoundStateReceived += HandleRoundStateReceived;
+            TttCorpsePrefab.WireClientEvents();
+        }
+
+        public static void ClearTraitorHazardHints()
+        {
+            TraitorKnownTrappedCorpses.Clear();
+        }
+
+        public static void ResetLocalTacticalState()
+        {
+            TraitorKnownTrappedCorpses.Clear();
+            LocalCarryingBaggedCorpse = false;
+            _tacticalManager?.ResetState();
+        }
+
+        public static TttCorpseComponent? FindByCorpseUid(int corpseUid)
+        {
+            if (corpseUid <= 0)
+            {
+                return null;
+            }
+
+            for (int i = ActiveCorpses.Count - 1; i >= 0; i--)
+            {
+                TttCorpseComponent? c = ActiveCorpses[i];
+                if (c == null)
+                {
+                    ActiveCorpses.RemoveAt(i);
+                    continue;
+                }
+
+                if (c.ResolveCorpseUid() == corpseUid)
+                {
+                    return c;
+                }
+            }
+
+            return null;
+        }
+
+        private static void HandleTraitorHazardHints(int[]? trappedCorpseUids, int[]? riggedWeaponUids)
+        {
+            TraitorKnownTrappedCorpses.Clear();
+            if (CorpseInspectModal.LocalPlayerRole != TttRole.Traitor || trappedCorpseUids == null)
+            {
+                return;
+            }
+
+            for (int i = 0; i < trappedCorpseUids.Length; i++)
+            {
+                if (trappedCorpseUids[i] > 0)
+                {
+                    TraitorKnownTrappedCorpses.Add(trappedCorpseUids[i]);
+                }
+            }
+        }
+
+        private static void HandleRoundStateReceived(RoundStatePacket pkt)
+        {
+            if (pkt != null && (pkt.Phase == RoundPhase.Wait || pkt.Phase == RoundPhase.Prep))
+            {
+                ResetLocalTacticalState();
+            }
+        }
+
+        private static void EnsureTacticalManager()
+        {
+            if (_tacticalManager != null || GUIManager.IsHeadless())
+            {
+                return;
+            }
+
+            var go = new GameObject("ValheimTTT_CorpseTacticalManager");
+            DontDestroyOnLoad(go);
+            _tacticalManager = go.AddComponent<TttCorpseTacticalManager>();
+        }
+
+        public void Initialize(int corpseUid)
+        {
+            _cachedCorpseUid = corpseUid;
+        }
+
+        public void SnapRootPosition(Vector3 targetPos)
+        {
+            transform.position = targetPos;
+            if (_bodiesPutToSleep || _cachedRigidbodies == null)
+            {
+                return;
+            }
+
+            for (int i = 0; i < _cachedRigidbodies.Length; i++)
+            {
+                Rigidbody rb = _cachedRigidbodies[i];
+                if (rb != null && !rb.isKinematic)
+                {
+                    rb.linearVelocity = Vector3.zero;
+                    rb.angularVelocity = Vector3.zero;
+                }
+            }
+        }
+
+        private void Awake()
+        {
+            _nview = GetComponent<ZNetView>();
+            _cachedRigidbodies = GetComponentsInChildren<Rigidbody>(includeInactive: true);
+            _spawnTime = Time.time;
+
+            WireClientEvents();
+            EnsureTacticalManager();
+
+            // Safety net in case a Ragdoll component survived prefab cloning.
+            Ragdoll? strayRagdoll = GetComponent<Ragdoll>();
+            if (strayRagdoll != null)
+            {
+                DestroyImmediate(strayRagdoll);
+            }
+        }
+
+        private void OnEnable()
+        {
+            if (!ActiveCorpses.Contains(this))
+            {
+                ActiveCorpses.Add(this);
+            }
+        }
+
+        private void OnDisable()
+        {
+            ActiveCorpses.Remove(this);
+        }
+
+        private void OnDestroy()
+        {
+            ActiveCorpses.Remove(this);
+        }
+
+        private void Update()
+        {
+            if (!_bodiesPutToSleep && Time.time - _spawnTime >= RagdollSleepDelaySeconds)
+            {
+                _bodiesPutToSleep = true;
+                if (_cachedRigidbodies != null)
+                {
+                    for (int i = 0; i < _cachedRigidbodies.Length; i++)
+                    {
+                        Rigidbody rb = _cachedRigidbodies[i];
+                        if (rb != null)
+                        {
+                            rb.linearVelocity = Vector3.zero;
+                            rb.angularVelocity = Vector3.zero;
+                            rb.isKinematic = true;
+                            rb.Sleep();
+                        }
+                    }
+                }
+            }
+
+            // Sync authoritative server-side [H] drag position updates onto remote clients.
+            ZDO? zdo = GetValidZdo();
+            if (zdo != null)
+            {
+                Vector3 zdoPos = zdo.GetPosition();
+                float sqrDist = (transform.position - zdoPos).sqrMagnitude;
+                if (sqrDist > 0.0025f)
+                {
+                    if (sqrDist > 2.25f)
+                    {
+                        SnapRootPosition(zdoPos);
+                    }
+                    else
+                    {
+                        transform.position = Vector3.Lerp(transform.position, zdoPos, Mathf.Clamp01(Time.deltaTime * 16f));
+                    }
+                }
+            }
+        }
+
+        public string GetHoverText()
+        {
+            ZDO? zdo = GetValidZdo();
+            bool confirmed = zdo != null && zdo.GetBool(TttZdoKeys.CorpseConfirmed, false);
+            int corpseUid = ResolveCorpseUid();
+
+            bool isLiving = !SilentDeathPatches.IsLocalPlayerSpectating && !SilentDeathPatches.IsLocalDeathPending;
+            string dragKey = GetDragKeyLabel();
+            string bagKey = GetBagKeyLabel();
+            string dragLine = isLiving
+                ? $"\n[<color=yellow><b>{dragKey}</b></color>] Hold to Drag"
+                : string.Empty;
+            string bagLine = isLiving
+                && CorpseInspectModal.LocalPlayerRole == TttRole.Traitor
+                && ShopTransactionService.LocalOwnsCorpseBag
+                && !confirmed
+                ? $"\n[<color=yellow><b>{bagKey}</b></color>] Bag/Hide Corpse"
+                : string.Empty;
+
+            bool showTraitorTrapWarning = CorpseInspectModal.LocalPlayerRole == TttRole.Traitor
+                && corpseUid > 0
+                && TraitorKnownTrappedCorpses.Contains(corpseUid);
+
+            string trapLine = showTraitorTrapWarning ? "\n<color=#FF4D4D>[BOOBY-TRAPPED]</color>" : string.Empty;
+
+            if (!confirmed)
+            {
+                bool showCovertHint = CorpseInspectModal.LocalPlayerRole == TttRole.Traitor
+                    || SilentDeathPatches.IsLocalPlayerSpectating;
+                string covertLine = showCovertHint
+                    ? "\n[<color=yellow><b>LeftAlt+E</b></color>] Covert Search"
+                    : string.Empty;
+                return $"[<color=yellow><b>E</b></color>] Search Body{covertLine}{dragLine}{bagLine}{trapLine}";
+            }
+
+            string rawName = zdo!.GetString(TttZdoKeys.ConfirmedName, "Unknown");
+            string victimName = TttTextSanitizer.SanitizeRichText(rawName, 64);
+            if (string.IsNullOrEmpty(victimName))
+            {
+                victimName = "Unknown";
+            }
+
+            TttRole role = (TttRole)zdo.GetInt(TttZdoKeys.ConfirmedRole, 0);
+            string rawCause = zdo.GetString(TttZdoKeys.ConfirmedCause, "Unknown");
+            string cause = TttTextSanitizer.SanitizeRichText(rawCause, 80);
+            if (string.IsNullOrEmpty(cause))
+            {
+                cause = "Unknown";
+            }
+
+            string roleText = FormatRoleBadge(role);
+            return $"{victimName} ({roleText})\nCause: {cause}\n[<color=yellow><b>E</b></color>] Inspect Body{dragLine}{trapLine}";
+        }
+
+        public string GetHoverName()
+        {
+            ZDO? zdo = GetValidZdo();
+            bool confirmed = zdo != null && zdo.GetBool(TttZdoKeys.CorpseConfirmed, false);
+
+            if (!confirmed)
+            {
+                return "Unidentified Body";
+            }
+
+            string rawName = zdo!.GetString(TttZdoKeys.ConfirmedName, "Unknown");
+            string victimName = TttTextSanitizer.SanitizeRichText(rawName, 64);
+            if (string.IsNullOrEmpty(victimName))
+            {
+                victimName = "Unknown";
+            }
+
+            TttRole role = (TttRole)zdo.GetInt(TttZdoKeys.ConfirmedRole, 0);
+            return $"{victimName}'s Body ({role})";
+        }
+
+        public float GetHoverOffset()
+        {
+            return 0.5f;
+        }
+
+        public bool Interact(Humanoid user, bool hold, bool alt)
+        {
+            if (hold || user == null || user != Player.m_localPlayer)
+            {
+                return false;
+            }
+
+            if (SilentDeathPatches.IsLocalPlayerSpectating || SilentDeathPatches.IsLocalDeathPending)
+            {
+                return false;
+            }
+
+            int corpseUid = ResolveCorpseUid();
+            if (corpseUid <= 0)
+            {
+                return false;
+            }
+
+            bool covert = Input.GetKey(KeyCode.LeftAlt) || Input.GetKey(KeyCode.LeftControl);
+            UnicastRpcBus.SendSearchCorpse(corpseUid, covert);
+            return true;
+        }
+
+        public bool UseItem(Humanoid user, ItemDrop.ItemData item)
+        {
+            return false;
+        }
+
+        private ZDO? GetValidZdo()
+        {
+            if (_nview == null)
+            {
+                _nview = GetComponent<ZNetView>();
+            }
+
+            return _nview != null && _nview.IsValid() ? _nview.GetZDO() : null;
+        }
+
+        private int ResolveCorpseUid()
+        {
+            ZDO? zdo = GetValidZdo();
+            if (zdo != null)
+            {
+                int zdoUid = zdo.GetInt(TttZdoKeys.CorpseUid, 0);
+                if (zdoUid > 0)
+                {
+                    _cachedCorpseUid = zdoUid;
+                }
+            }
+
+            return _cachedCorpseUid;
+        }
+
+        private static string GetDragKeyLabel()
+        {
+            string? raw = TttConfig.Instance?.CorpseDragKey.Value;
+            string sanitized = TttTextSanitizer.SanitizeRichText(raw, 20);
+            return string.IsNullOrWhiteSpace(sanitized) ? "H" : sanitized.ToUpperInvariant();
+        }
+
+        private static string GetBagKeyLabel()
+        {
+            string? raw = TttConfig.Instance?.CorpseBagKey.Value;
+            string sanitized = TttTextSanitizer.SanitizeRichText(raw, 20);
+            return string.IsNullOrWhiteSpace(sanitized) ? "J" : sanitized.ToUpperInvariant();
+        }
+
+        private static string FormatRoleBadge(TttRole role)
+        {
+            return role switch
+            {
+                TttRole.Innocent => "<color=#4CFF4C>Innocent</color>",
+                TttRole.Detective => "<color=#4DA6FF>Detective</color>",
+                TttRole.Traitor => "<color=#FF4D4D>Traitor</color>",
+                TttRole.Jester => "<color=#FF66CC>Jester</color>",
+                TttRole.Glitch => "<color=#FFA64D>Glitch</color>",
+                TttRole.Phantom => "<color=#9B7BFF>Phantom</color>",
+                TttRole.Infected => "<color=#55FF66>INFECTED</color>",
+                TttRole.Hunter => "<color=#CC66FF>HUNTER</color>",
+                _ => "<color=#CCCCCC>Unknown</color>"
+            };
+        }
+
+        /// <summary>
+        /// Single client-side manager handling corpse drag ([H]) and Hel's Shroud bag ([J])
+        /// so N corpses on the arena never run N redundant per-frame input checks.
+        /// </summary>
+        private sealed class TttCorpseTacticalManager : MonoBehaviour
+        {
+            private int _draggingCorpseUid;
+            private float _nextDragSendTime;
+            private bool _hasBaggedCorpse;
+            private int _baggedCorpseUid;
+            private float _bagRequestTime;
+
+            public void ResetState()
+            {
+                _draggingCorpseUid = 0;
+                _nextDragSendTime = 0f;
+                _hasBaggedCorpse = false;
+                _baggedCorpseUid = 0;
+                _bagRequestTime = 0f;
+            }
+
+            private void Update()
+            {
+                if (!SilentDeathPatches.IsTttSessionActive
+                    || SilentDeathPatches.IsLocalPlayerSpectating
+                    || SilentDeathPatches.IsLocalDeathPending
+                    || SilentDeathPatches.LocalRoundPhase != RoundPhase.Active)
+                {
+                    _draggingCorpseUid = 0;
+                    return;
+                }
+
+                Player? local = Player.m_localPlayer;
+                GameCamera? cam = GameCamera.instance;
+                if (local == null || cam == null || IsUiBlockingInput())
+                {
+                    _draggingCorpseUid = 0;
+                    return;
+                }
+
+                // Reconcile optimistic bag state if server rejected BagHide (corpse stayed alive).
+                if (_hasBaggedCorpse
+                    && _baggedCorpseUid > 0
+                    && Time.unscaledTime - _bagRequestTime >= 0.65f
+                    && FindByCorpseUid(_baggedCorpseUid) != null)
+                {
+                    _hasBaggedCorpse = false;
+                    _baggedCorpseUid = 0;
+                    LocalCarryingBaggedCorpse = false;
+                }
+
+                HandleCorpseDrag(local, cam);
+                HandleCorpseBag(local, cam);
+            }
+
+            private void HandleCorpseDrag(Player local, GameCamera cam)
+            {
+                KeyCode dragKey = TttConfig.Instance?.CorpseDragKeyCode ?? KeyCode.H;
+                if (!Input.GetKey(dragKey))
+                {
+                    _draggingCorpseUid = 0;
+                    return;
+                }
+
+                if (_draggingCorpseUid <= 0)
+                {
+                    TttCorpseComponent? target = FindAimedCorpse(local, cam, CorpseDragMaxRangeMeters, unconfirmedOnly: false);
+                    if (target == null)
+                    {
+                        return;
+                    }
+
+                    _draggingCorpseUid = target.CorpseUid;
+                }
+
+                if (_draggingCorpseUid <= 0)
+                {
+                    return;
+                }
+
+                TttCorpseComponent? active = FindByCorpseUid(_draggingCorpseUid);
+                if (active == null
+                    || (active.transform.position - local.transform.position).sqrMagnitude
+                       > CorpseDragTetherRangeMeters * CorpseDragTetherRangeMeters)
+                {
+                    _draggingCorpseUid = 0;
+                    return;
+                }
+
+                if (Time.unscaledTime < _nextDragSendTime)
+                {
+                    return;
+                }
+
+                _nextDragSendTime = Time.unscaledTime + CorpseDragSendIntervalSeconds;
+
+                Vector3 forward = cam.transform.forward;
+                forward.y = 0f;
+                if (forward.sqrMagnitude < 0.0001f)
+                {
+                    forward = local.transform.forward;
+                    forward.y = 0f;
+                }
+
+                forward.Normalize();
+                Vector3 targetPos = local.transform.position + forward * CorpseDragForwardOffsetMeters + Vector3.up * 0.25f;
+
+                if (Physics.Raycast(targetPos + Vector3.up * 0.75f, Vector3.down, out RaycastHit groundHit, 2.2f, Physics.DefaultRaycastLayers, QueryTriggerInteraction.Ignore))
+                {
+                    targetPos.y = groundHit.point.y + 0.15f;
+                }
+
+                UnicastRpcBus.SendCorpseTactical(
+                    CorpseTacticalAction.DragMove,
+                    _draggingCorpseUid,
+                    targetPos.x,
+                    targetPos.y,
+                    targetPos.z);
+            }
+
+            private void HandleCorpseBag(Player local, GameCamera cam)
+            {
+                if (CorpseInspectModal.LocalPlayerRole != TttRole.Traitor)
+                {
+                    return;
+                }
+
+                KeyCode bagKey = TttConfig.Instance?.CorpseBagKeyCode ?? KeyCode.J;
+                if (!Input.GetKeyDown(bagKey))
+                {
+                    return;
+                }
+
+                if (!_hasBaggedCorpse)
+                {
+                    if (!ShopTransactionService.LocalOwnsCorpseBag)
+                    {
+                        return;
+                    }
+
+                    TttCorpseComponent? aimedUnconfirmed = FindAimedCorpse(local, cam, CorpseBagMaxRangeMeters, unconfirmedOnly: true);
+                    if (aimedUnconfirmed != null)
+                    {
+                        int uid = aimedUnconfirmed.CorpseUid;
+                        if (uid > 0)
+                        {
+                            Vector3 pos = aimedUnconfirmed.transform.position;
+                            UnicastRpcBus.SendCorpseTactical(CorpseTacticalAction.BagHide, uid, pos.x, pos.y, pos.z);
+                            _hasBaggedCorpse = true;
+                            _baggedCorpseUid = uid;
+                            _bagRequestTime = Time.unscaledTime;
+                            _draggingCorpseUid = 0;
+                            LocalCarryingBaggedCorpse = true;
+                            TttHudOverlay.NotifyToast($"Corpse bagged in Hel's Shroud — Press [{GetBagKeyLabel()}] to dump", 3.5f);
+                        }
+                    }
+
+                    return;
+                }
+
+                Vector3 dumpPos = local.transform.position;
+                UnicastRpcBus.SendCorpseTactical(CorpseTacticalAction.BagDump, 0, dumpPos.x, dumpPos.y, dumpPos.z);
+                _hasBaggedCorpse = false;
+                _baggedCorpseUid = 0;
+                LocalCarryingBaggedCorpse = false;
+                TttHudOverlay.NotifyToast("Corpse dumped from Shroud", 3.0f);
+            }
+
+            private static TttCorpseComponent? FindAimedCorpse(Player local, GameCamera cam, float maxRange, bool unconfirmedOnly)
+            {
+                Transform camTf = cam.transform;
+                float maxRangeSq = maxRange * maxRange;
+
+                if (Physics.Raycast(camTf.position, camTf.forward, out RaycastHit hit, maxRange + 1.5f, Physics.DefaultRaycastLayers, QueryTriggerInteraction.Collide))
+                {
+                    TttCorpseComponent? hitCorpse = hit.collider != null
+                        ? hit.collider.GetComponentInParent<TttCorpseComponent>()
+                        : null;
+                    if (hitCorpse != null
+                        && hitCorpse.CorpseUid > 0
+                        && (!unconfirmedOnly || !hitCorpse.IsConfirmed)
+                        && (hitCorpse.transform.position - local.transform.position).sqrMagnitude <= maxRangeSq)
+                    {
+                        return hitCorpse;
+                    }
+                }
+
+                // Fallback aim-cone check for flat ragdoll limbs that miss thin capsule raycasts.
+                TttCorpseComponent? best = null;
+                float bestDot = 0.72f;
+                Vector3 camPos = camTf.position;
+                Vector3 camFwd = camTf.forward;
+                Vector3 playerPos = local.transform.position;
+
+                for (int i = ActiveCorpses.Count - 1; i >= 0; i--)
+                {
+                    TttCorpseComponent? c = ActiveCorpses[i];
+                    if (c == null)
+                    {
+                        ActiveCorpses.RemoveAt(i);
+                        continue;
+                    }
+
+                    if (c.CorpseUid <= 0 || (unconfirmedOnly && c.IsConfirmed))
+                    {
+                        continue;
+                    }
+
+                    Vector3 cPos = c.transform.position;
+                    if ((cPos - playerPos).sqrMagnitude > maxRangeSq)
+                    {
+                        continue;
+                    }
+
+                    Vector3 toCorpse = cPos + Vector3.up * 0.25f - camPos;
+                    if (toCorpse.sqrMagnitude < 0.0001f)
+                    {
+                        continue;
+                    }
+
+                    float dot = Vector3.Dot(camFwd, toCorpse.normalized);
+                    if (dot > bestDot)
+                    {
+                        bestDot = dot;
+                        best = c;
+                    }
+                }
+
+                return best;
+            }
+
+            private static bool IsUiBlockingInput()
+            {
+                if (CorpseInspectModal.IsOpen
+                    || BuyMenuModal.IsOpen
+                    || ShopTransactionService.TttArsenalRuntime.IsDefuseModalOpen)
+                {
+                    return true;
+                }
+
+                if (Menu.IsVisible() || Console.IsVisible() || TextInput.IsVisible() || InventoryGui.IsVisible())
+                {
+                    return true;
+                }
+
+                if (Chat.instance != null && Chat.instance.HasFocus())
+                {
+                    return true;
+                }
+
+                return false;
+            }
+        }
+    }
+}

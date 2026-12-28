@@ -1,0 +1,1119 @@
+using System;
+using System.Collections.Generic;
+using System.Globalization;
+using System.Reflection;
+using System.Runtime.CompilerServices;
+using System.Text;
+using HarmonyLib;
+using UnityEngine;
+using ValheimTTT.Config;
+using ValheimTTT.Core;
+using ValheimTTT.Network;
+
+namespace ValheimTTT.Server
+{
+    /// <summary>
+    /// Server-authenticated admin console commands:
+    /// ttt_bots, ttt_clearbots, ttt_map, ttt_forcerole, ttt_addcredits,
+    /// ttt_preset, ttt_config, ttt_round, ttt_mode, ttt_mutator, ttt_enable.
+    /// Non-admin clients are strictly rejected server-side with "Admin permission required.".
+    /// </summary>
+    public static class TttAdminCommands
+    {
+        public const string PermissionDeniedMessage = "Admin permission required.";
+
+        private static bool _rpcSubscribed;
+        private static bool _commandsRegistered;
+
+        /// <summary>
+        /// Pure-C# admin permission evaluator (zero Unity/Valheim runtime dependencies).
+        /// Returns true ONLY when the caller is the local listen-host peer (non-dedicated) OR appears in m_adminList.
+        /// </summary>
+        internal static bool EvaluateAdminPermission(
+            bool isDedicated,
+            long senderPeerId,
+            long serverPeerId,
+            bool inAdminList)
+        {
+            if (!isDedicated && senderPeerId == serverPeerId)
+            {
+                return true;
+            }
+
+            return inAdminList;
+        }
+
+        /// <summary>
+        /// Authoritative server-side admin check.
+        /// Grants access ONLY to the listen-host local peer (!IsDedicated && senderPeerId == serverPeerId)
+        /// or a peer whose ID/socket hostname is present in ZNet.instance.m_adminList.
+        /// </summary>
+        public static bool IsAuthorizedAdmin(long senderPeerId, ulong steamId)
+        {
+            ZNet? znet = ZNet.instance;
+            ZRoutedRpc? routedRpc = ZRoutedRpc.instance;
+            if (znet == null || routedRpc == null)
+            {
+                return false;
+            }
+
+            bool isDedicated = znet.IsDedicated();
+            long serverPeerId = routedRpc.GetServerPeerID();
+            if (!isDedicated && senderPeerId == serverPeerId)
+            {
+                return EvaluateAdminPermission(isDedicated: false, senderPeerId, serverPeerId, inAdminList: false);
+            }
+
+            bool inAdminList = false;
+            SyncedList? adminList = znet.m_adminList;
+
+            ZNetPeer? peer = znet.GetPeer(senderPeerId);
+            if (peer != null)
+            {
+                string? hostName = peer.m_socket?.GetHostName();
+                if (!string.IsNullOrWhiteSpace(hostName))
+                {
+                    if (znet.IsAdmin(hostName) || (adminList != null && adminList.Contains(hostName)))
+                    {
+                        inAdminList = true;
+                    }
+                    else if (adminList != null)
+                    {
+                        string stripped = SteamIdResolver.StripSteamPrefix(hostName);
+                        if (!string.IsNullOrEmpty(stripped) &&
+                            (adminList.Contains(stripped) || adminList.Contains("Steam_" + stripped)))
+                        {
+                            inAdminList = true;
+                        }
+                    }
+                }
+            }
+
+            if (!inAdminList && steamId != 0UL && adminList != null)
+            {
+                ulong sid = steamId;
+                string rawId = sid.ToString(CultureInfo.InvariantCulture);
+                if (adminList.Contains(rawId) || adminList.Contains("Steam_" + rawId))
+                {
+                    inAdminList = true;
+                }
+            }
+
+            return EvaluateAdminPermission(isDedicated, senderPeerId, serverPeerId, inAdminList);
+        }
+
+        public static void Register()
+        {
+            if (!_rpcSubscribed)
+            {
+                _rpcSubscribed = true;
+                UnicastRpcBus.OnServerAdminCommand -= HandleServerAdminCommand;
+                UnicastRpcBus.OnServerAdminCommand += HandleServerAdminCommand;
+            }
+
+            if (RoundStateMachine.IsValheimAssemblyAvailable())
+            {
+                TryRegisterIfTerminalReadySafe();
+            }
+        }
+
+        [MethodImpl(MethodImplOptions.NoInlining)]
+        private static void TryRegisterIfTerminalReadySafe()
+        {
+            if (Terminal.m_terminalInitialized)
+            {
+                RegisterTerminalCommandsSafe();
+            }
+        }
+
+        [HarmonyPatch(typeof(Terminal), "InitTerminal")]
+        private static class TerminalInitPatch
+        {
+            [HarmonyPostfix]
+            private static void Postfix()
+            {
+                _commandsRegistered = false;
+                RegisterTerminalCommandsSafe();
+            }
+        }
+
+        [MethodImpl(MethodImplOptions.NoInlining)]
+        private static void RegisterTerminalCommandsSafe()
+        {
+            if (_commandsRegistered)
+            {
+                return;
+            }
+
+            _commandsRegistered = true;
+
+            _ = new Terminal.ConsoleCommand(
+                "ttt_bots",
+                "Spawn 0-15 ValheimTTT test bots (ttt_bots <count>). Admin only.",
+                args =>
+                {
+                    string arg1 = args.Length >= 2 ? args[1] : string.Empty;
+                    DispatchCommandFromConsole(args.Context, AdminCommandType.SpawnBots, arg1, string.Empty);
+                },
+                isCheat: false,
+                isNetwork: false,
+                onlyServer: false);
+
+            _ = new Terminal.ConsoleCommand(
+                "ttt_clearbots",
+                "Remove all spawned ValheimTTT test bots. Admin only.",
+                args =>
+                {
+                    DispatchCommandFromConsole(args.Context, AdminCommandType.ClearBots, string.Empty, string.Empty);
+                },
+                isCheat: false,
+                isNetwork: false,
+                onlyServer: false);
+
+            _ = new Terminal.ConsoleCommand(
+                "ttt_map",
+                "Switch active ValheimTTT sky arena and start Prep (ttt_map <arenaName>). Admin only.",
+                args =>
+                {
+                    string arg1 = args.Length >= 2 ? args[1] : string.Empty;
+                    DispatchCommandFromConsole(args.Context, AdminCommandType.SetMap, arg1, string.Empty);
+                },
+                isCheat: false,
+                isNetwork: false,
+                onlyServer: false);
+
+            _ = new Terminal.ConsoleCommand(
+                "ttt_forcerole",
+                "Force a player's TTT role (ttt_forcerole <role> [target]). Admin only.",
+                args =>
+                {
+                    string arg1 = args.Length >= 2 ? args[1] : string.Empty;
+                    string arg2 = args.Length >= 3 ? JoinTrailingArgs(args.Args, 2) : string.Empty;
+                    DispatchCommandFromConsole(args.Context, AdminCommandType.ForceRole, arg1, arg2);
+                },
+                isCheat: false,
+                isNetwork: false,
+                onlyServer: false);
+
+            _ = new Terminal.ConsoleCommand(
+                "ttt_addcredits",
+                "Add shop credits to a player (ttt_addcredits <amount> [target]). Admin only.",
+                args =>
+                {
+                    string arg1 = args.Length >= 2 ? args[1] : string.Empty;
+                    string arg2 = args.Length >= 3 ? JoinTrailingArgs(args.Args, 2) : string.Empty;
+                    DispatchCommandFromConsole(args.Context, AdminCommandType.AddCredits, arg1, arg2);
+                },
+                isCheat: false,
+                isNetwork: false,
+                onlyServer: false);
+
+            _ = new Terminal.ConsoleCommand(
+                "ttt_preset",
+                "List or apply a TTT ruleset preset (ttt_preset [list|Classic|CasualParty|CompetitiveHardcore|Chaos]). Admin only.",
+                args =>
+                {
+                    string arg1 = args.Length >= 2 ? args[1] : "list";
+                    DispatchCommandFromConsole(args.Context, AdminCommandType.ApplyPreset, arg1, string.Empty);
+                },
+                isCheat: false,
+                isNetwork: false,
+                onlyServer: false);
+
+            _ = new Terminal.ConsoleCommand(
+                "ttt_config",
+                "Inspect or modify server TTT config live (ttt_config <list|get <key>|set <key> <value>|reload|reset>). Admin only.",
+                args =>
+                {
+                    string sub = args.Length >= 2 ? args[1] : "list";
+                    string rest = args.Length >= 3 ? JoinTrailingArgs(args.Args, 2) : string.Empty;
+                    AdminCommandType cmdType = string.Equals(sub, "reload", StringComparison.OrdinalIgnoreCase)
+                        ? AdminCommandType.ReloadConfig
+                        : AdminCommandType.SetConfig;
+                    DispatchCommandFromConsole(args.Context, cmdType, sub, rest);
+                },
+                isCheat: false,
+                isNetwork: false,
+                onlyServer: false);
+
+            _ = new Terminal.ConsoleCommand(
+                "ttt_round",
+                "Control active round lifecycle (ttt_round <restart|end [innocents|traitors|draw]|pause|resume>). Admin only.",
+                args =>
+                {
+                    string arg1 = args.Length >= 2 ? args[1] : string.Empty;
+                    string arg2 = args.Length >= 3 ? JoinTrailingArgs(args.Args, 2) : string.Empty;
+                    DispatchCommandFromConsole(args.Context, AdminCommandType.ControlRound, arg1, arg2);
+                },
+                isCheat: false,
+                isNetwork: false,
+                onlyServer: false);
+
+            _ = new Terminal.ConsoleCommand(
+                "ttt_mode",
+                "Switch active TTT game mode and start Prep (ttt_mode <ClassicTtt|Murder|Infection|Hunter|Duel>). Admin only.",
+                args =>
+                {
+                    string arg1 = args.Length >= 2 ? args[1] : string.Empty;
+                    DispatchCommandFromConsole(args.Context, AdminCommandType.SetGameMode, arg1, string.Empty);
+                },
+                isCheat: false,
+                isNetwork: false,
+                onlyServer: false);
+
+            _ = new Terminal.ConsoleCommand(
+                "ttt_mutator",
+                "Set round mutator for next/active round (ttt_mutator <None|GoldenCrossbowsOnly|LowGravityValkyrieLeap|NiflheimDenseMist|DoubleTraitorsParanoia|SpeedHaste>). Admin only.",
+                args =>
+                {
+                    string arg1 = args.Length >= 2 ? JoinTrailingArgs(args.Args, 1) : string.Empty;
+                    DispatchCommandFromConsole(args.Context, AdminCommandType.SetMutator, arg1, string.Empty);
+                },
+                isCheat: false,
+                isNetwork: false,
+                onlyServer: false);
+
+            _ = new Terminal.ConsoleCommand(
+                "ttt_enable",
+                "Force-activate ValheimTTT on the current world for this session. Admin only.",
+                args =>
+                {
+                    DispatchCommandFromConsole(args.Context, AdminCommandType.EnableWorldTtt, string.Empty, string.Empty);
+                },
+                isCheat: false,
+                isNetwork: false,
+                onlyServer: false);
+        }
+
+        private static string JoinTrailingArgs(string[]? args, int startIndex)
+        {
+            if (args == null || startIndex >= args.Length)
+            {
+                return string.Empty;
+            }
+
+            return string.Join(" ", args, startIndex, args.Length - startIndex).Trim();
+        }
+
+        [MethodImpl(MethodImplOptions.NoInlining)]
+        private static void DispatchCommandFromConsole(
+            Terminal? context,
+            AdminCommandType cmd,
+            string arg1,
+            string arg2)
+        {
+            ZNet? znet = ZNet.instance;
+            ZRoutedRpc? routedRpc = ZRoutedRpc.instance;
+
+            if (znet == null || routedRpc == null)
+            {
+                context?.AddString("[ValheimTTT] Must be in an active world to run TTT admin commands.");
+                return;
+            }
+
+            Vector3 pos = Player.m_localPlayer != null ? Player.m_localPlayer.transform.position : Vector3.zero;
+            float yaw = Player.m_localPlayer != null ? Player.m_localPlayer.transform.eulerAngles.y : 0f;
+
+            if (znet.IsServer())
+            {
+                long serverPeerId = routedRpc.GetServerPeerID();
+                ulong localSteamId = SteamIdResolver.ResolveFromPeerId(serverPeerId);
+                (bool _, string msg) = ExecuteServerAdminCommandCore(
+                    RoundStateMachine.Instance,
+                    localSteamId,
+                    cmd,
+                    arg1,
+                    arg2);
+                context?.AddString($"[ValheimTTT] {msg}");
+                if (!znet.IsDedicated())
+                {
+                    SendAdminReplySafe(serverPeerId, msg);
+                }
+                return;
+            }
+
+            // Remote client forwards command to server for strict server-side IsAuthorizedAdmin verification.
+            UnicastRpcBus.SendAdminCommand(cmd, arg1, arg2, pos.x, pos.y, pos.z, yaw);
+        }
+
+        private static bool IsHandledByAdminCommands(AdminCommandType cmd) =>
+            cmd == AdminCommandType.SpawnBots ||
+            cmd == AdminCommandType.ClearBots ||
+            cmd == AdminCommandType.SetMap ||
+            cmd == AdminCommandType.ForceRole ||
+            cmd == AdminCommandType.AddCredits ||
+            cmd == AdminCommandType.SetConfig ||
+            cmd == AdminCommandType.ReloadConfig ||
+            cmd == AdminCommandType.ApplyPreset ||
+            cmd == AdminCommandType.ControlRound ||
+            cmd == AdminCommandType.SetGameMode ||
+            cmd == AdminCommandType.SetMutator ||
+            cmd == AdminCommandType.EnableWorldTtt;
+
+        private static void HandleServerAdminCommand(
+            ulong senderSteamId,
+            long senderPeerId,
+            AdminCommandType cmd,
+            string arg1,
+            string arg2,
+            float x,
+            float y,
+            float z,
+            float yaw)
+        {
+            _ = x;
+            _ = y;
+            _ = z;
+            _ = yaw;
+
+            if (!IsHandledByAdminCommands(cmd))
+            {
+                return;
+            }
+
+            if (ZNet.instance == null || !ZNet.instance.IsServer())
+            {
+                return;
+            }
+
+            if (!IsAuthorizedAdmin(senderPeerId, senderSteamId))
+            {
+                SendAdminReplySafe(senderPeerId, PermissionDeniedMessage);
+                return;
+            }
+
+            (bool _, string message) = ExecuteServerAdminCommandCore(
+                RoundStateMachine.Instance,
+                senderSteamId,
+                cmd,
+                arg1,
+                arg2);
+
+            SendAdminReplySafe(senderPeerId, message);
+        }
+
+        /// <summary>
+        /// Pure-C# server execution core for /ttt_bots, /ttt_clearbots, /ttt_map, /ttt_forcerole, and /ttt_addcredits.
+        /// Directly callable from net8.0 xUnit tests.
+        /// </summary>
+        internal static (bool Success, string Message) ExecuteServerAdminCommandCore(
+            RoundStateMachine fsm,
+            ulong senderSteamId,
+            AdminCommandType cmd,
+            string arg1,
+            string arg2,
+            TttBotManager? botManager = null)
+        {
+            if (fsm == null)
+            {
+                return (false, "RoundStateMachine unavailable.");
+            }
+
+            TttBotManager bots = botManager ?? TttBotManager.Instance;
+            string safeArg1 = (arg1 ?? string.Empty).Trim();
+            string safeArg2 = (arg2 ?? string.Empty).Trim();
+
+            switch (cmd)
+            {
+                case AdminCommandType.SpawnBots:
+                {
+                    if (!int.TryParse(safeArg1, NumberStyles.Integer, CultureInfo.InvariantCulture, out int requestedCount))
+                    {
+                        return (false, "Usage: ttt_bots <0-15>");
+                    }
+
+                    int clamped = Math.Max(0, Math.Min(TttBotManager.MaxBots, requestedCount));
+                    if (clamped == 0)
+                    {
+                        int cleared = bots.ClearBots(fsm);
+                        return (true, $"Cleared {cleared} TTT bot(s).");
+                    }
+
+                    int spawned = bots.SpawnBots(clamped, fsm);
+                    return (true, $"Spawned {spawned} TTT bot(s).");
+                }
+
+                case AdminCommandType.ClearBots:
+                {
+                    int cleared = bots.ClearBots(fsm);
+                    return (true, $"Cleared {cleared} TTT bot(s).");
+                }
+
+                case AdminCommandType.SetMap:
+                {
+                    if (string.IsNullOrWhiteSpace(safeArg1))
+                    {
+                        return (false, "Usage: ttt_map <arenaName>");
+                    }
+
+                    if (!fsm.ForceSwitchArenaAndStartPrep(safeArg1))
+                    {
+                        return (false, $"Failed to switch arena to '{safeArg1}'.");
+                    }
+
+                    return (true, $"Switched arena to '{fsm.Settings.ActiveArenaName}' and started Prep.");
+                }
+
+                case AdminCommandType.ForceRole:
+                {
+                    if (!Enum.TryParse(safeArg1, ignoreCase: true, out TttRole targetRole) ||
+                        targetRole == TttRole.None ||
+                        !Enum.IsDefined(typeof(TttRole), targetRole))
+                    {
+                        return (false, "Usage: ttt_forcerole <Innocent|Detective|Traitor|Jester|Glitch|Phantom|Infected|Hunter> [player]");
+                    }
+
+                    if (!TryResolveTargetSession(fsm, senderSteamId, safeArg2, out PlayerSessionState? target))
+                    {
+                        return (false, $"Player '{safeArg2}' not found.");
+                    }
+
+                    bool ok = fsm.ForceSetRole(target!.SteamId, targetRole, out string status);
+                    return (ok, status);
+                }
+
+                case AdminCommandType.AddCredits:
+                {
+                    if (!int.TryParse(safeArg1, NumberStyles.Integer, CultureInfo.InvariantCulture, out int amount))
+                    {
+                        return (false, "Usage: ttt_addcredits <amount> [player]");
+                    }
+
+                    int clampedAmount = Math.Max(-100, Math.Min(100, amount));
+                    if (!TryResolveTargetSession(fsm, senderSteamId, safeArg2, out PlayerSessionState? target))
+                    {
+                        return (false, $"Player '{safeArg2}' not found.");
+                    }
+
+                    bool ok = fsm.AddCredits(target!.SteamId, clampedAmount, out string status);
+                    return (ok, status);
+                }
+
+                case AdminCommandType.ApplyPreset:
+                {
+                    if (string.IsNullOrWhiteSpace(safeArg1) ||
+                        string.Equals(safeArg1, "list", StringComparison.OrdinalIgnoreCase))
+                    {
+                        var sb = new StringBuilder("Presets: ");
+                        IReadOnlyList<TttPresetProfile> all = TttPresetCatalog.GetAll();
+                        for (int i = 0; i < all.Count; i++)
+                        {
+                            if (i > 0) sb.Append(", ");
+                            sb.Append(all[i].Name);
+                        }
+
+                        return (true, sb.ToString());
+                    }
+
+                    if (!TttPresetCatalog.TryParsePreset(safeArg1, out TttPresetId presetId) ||
+                        presetId == TttPresetId.Custom)
+                    {
+                        return (false, "Usage: ttt_preset [list|Classic|CasualParty|CompetitiveHardcore|Chaos]");
+                    }
+
+                    if (fsm.CanSendNetwork)
+                    {
+                        ApplyPresetToLiveConfigSafe(presetId);
+                    }
+
+                    fsm.ApplyPresetToSettings(presetId);
+                    fsm.SyncSettingsFromConfigNow();
+                    fsm.MarkConfigDirty();
+                    fsm.BroadcastConfigSync();
+
+                    string toast = $"Applied preset '{presetId}'.";
+                    if (fsm.CanSendNetwork)
+                    {
+                        BroadcastSystemToastSafe(fsm, toast);
+                    }
+
+                    return (true, toast);
+                }
+
+                case AdminCommandType.ReloadConfig:
+                {
+                    if (fsm.CanSendNetwork)
+                    {
+                        ReloadLiveConfigSafe();
+                    }
+
+                    fsm.SyncSettingsFromConfigNow();
+                    fsm.MarkConfigDirty();
+                    fsm.BroadcastConfigSync();
+                    return (true, $"Reloaded config from disk (rev {fsm.ConfigRevision}).");
+                }
+
+                case AdminCommandType.SetConfig:
+                {
+                    return ExecuteConfigSubcommand(fsm, safeArg1, safeArg2);
+                }
+
+                case AdminCommandType.ControlRound:
+                {
+                    if (string.IsNullOrWhiteSpace(safeArg1))
+                    {
+                        return (false, "Usage: ttt_round <restart|end [innocents|traitors|draw]|pause|resume>");
+                    }
+
+                    if (string.Equals(safeArg1, "restart", StringComparison.OrdinalIgnoreCase))
+                    {
+                        fsm.AdminRestartRound();
+                        return (true, "Restarted round into Prep.");
+                    }
+
+                    if (string.Equals(safeArg1, "pause", StringComparison.OrdinalIgnoreCase))
+                    {
+                        fsm.AdminPauseRound();
+                        return (true, "Round paused.");
+                    }
+
+                    if (string.Equals(safeArg1, "resume", StringComparison.OrdinalIgnoreCase))
+                    {
+                        fsm.AdminResumeRound();
+                        return (true, "Round resumed.");
+                    }
+
+                    if (string.Equals(safeArg1, "end", StringComparison.OrdinalIgnoreCase))
+                    {
+                        WinningTeam winner = WinningTeam.Draw;
+                        if (!string.IsNullOrWhiteSpace(safeArg2))
+                        {
+                            if (!TryParseWinningTeam(safeArg2, out winner))
+                            {
+                                return (false, "Usage: ttt_round end [innocents|traitors|draw|jester|infected|murderer|hunter|duelist]");
+                            }
+                        }
+
+                        if (!fsm.AdminEndRound(winner, $"Round ended by Admin ({winner})."))
+                        {
+                            return (false, $"Cannot end round during phase {fsm.CurrentPhase}.");
+                        }
+
+                        return (true, $"Ended round with winner: {winner}.");
+                    }
+
+                    return (false, "Usage: ttt_round <restart|end [innocents|traitors|draw]|pause|resume>");
+                }
+
+                case AdminCommandType.SetGameMode:
+                {
+                    if (!TryParseGameMode(safeArg1, out TttGameMode mode))
+                    {
+                        return (false, "Usage: ttt_mode <ClassicTtt|Murder|Infection|Hunter|Duel>");
+                    }
+
+                    if (!fsm.ForceSwitchGameModeAndStartPrep(mode))
+                    {
+                        return (false, $"Failed to switch game mode to '{safeArg1}'.");
+                    }
+
+                    string msg = $"Switched game mode to {mode} and started Prep.";
+                    if (fsm.CanSendNetwork)
+                    {
+                        BroadcastSystemToastSafe(fsm, msg);
+                    }
+
+                    return (true, msg);
+                }
+
+                case AdminCommandType.SetMutator:
+                {
+                    if (!TryParseMutatorFlags(safeArg1, out RoundMutator mutator))
+                    {
+                        return (false, "Usage: ttt_mutator <None|GoldenCrossbowsOnly|LowGravityValkyrieLeap|NiflheimDenseMist|DoubleTraitorsParanoia|SpeedHaste>");
+                    }
+
+                    fsm.SetMutator(mutator, applyToCurrentRound: true);
+                    string msg = mutator == RoundMutator.None
+                        ? "Cleared round mutators."
+                        : $"Set round mutator to {mutator}.";
+                    if (fsm.CanSendNetwork)
+                    {
+                        BroadcastSystemToastSafe(fsm, msg);
+                    }
+
+                    return (true, msg);
+                }
+
+                case AdminCommandType.EnableWorldTtt:
+                {
+                    bool active;
+                    if (fsm.CanSendNetwork)
+                    {
+                        active = EnableWorldTttLiveSafe();
+                    }
+                    else
+                    {
+                        active = TttSessionGate.ActivateServerSession(
+                            configEnabled: true,
+                            mode: WorldActivationMode.TttWorldsOnly,
+                            isDedicated: false,
+                            worldName: string.IsNullOrEmpty(TttSessionGate.ActiveWorldName) ? "CurrentWorld" : TttSessionGate.ActiveWorldName,
+                            cliOrEnvForce: false,
+                            runtimeForce: true);
+                    }
+
+                    fsm.Settings.Enabled = true;
+                    fsm.MarkConfigDirty();
+                    fsm.BroadcastConfigSync();
+                    return (active, active
+                        ? "ValheimTTT enabled for the current world session."
+                        : "Failed to enable ValheimTTT for the current world session.");
+                }
+
+                default:
+                    return (false, $"Unsupported admin command: {cmd}");
+            }
+        }
+
+        private static (bool Success, string Message) ExecuteConfigSubcommand(
+            RoundStateMachine fsm,
+            string subcommand,
+            string rest)
+        {
+            string sub = (subcommand ?? string.Empty).Trim();
+            string args = (rest ?? string.Empty).Trim();
+
+            if (string.IsNullOrEmpty(sub) || string.Equals(sub, "list", StringComparison.OrdinalIgnoreCase))
+            {
+                if (fsm.CanSendNetwork && TryListLiveConfigKeysSafe(out string keysList))
+                {
+                    return (true, keysList);
+                }
+
+                PropertyInfo[] props = typeof(RoundStateMachine.ServerSettings).GetProperties(BindingFlags.Public | BindingFlags.Instance);
+                var names = new List<string>(props.Length);
+                for (int i = 0; i < props.Length; i++)
+                {
+                    names.Add(props[i].Name);
+                }
+                names.Sort(StringComparer.OrdinalIgnoreCase);
+                return (true, "Config keys: " + string.Join(", ", names));
+            }
+
+            if (string.Equals(sub, "reload", StringComparison.OrdinalIgnoreCase))
+            {
+                if (fsm.CanSendNetwork)
+                {
+                    ReloadLiveConfigSafe();
+                }
+
+                fsm.SyncSettingsFromConfigNow();
+                fsm.MarkConfigDirty();
+                fsm.BroadcastConfigSync();
+                return (true, $"Reloaded config from disk (rev {fsm.ConfigRevision}).");
+            }
+
+            if (string.Equals(sub, "reset", StringComparison.OrdinalIgnoreCase))
+            {
+                if (fsm.CanSendNetwork)
+                {
+                    ResetLiveConfigSafe();
+                }
+
+                fsm.ApplyPresetToSettings(TttPresetId.Classic);
+                fsm.SyncSettingsFromConfigNow();
+                fsm.MarkConfigDirty();
+                fsm.BroadcastConfigSync();
+                return (true, "Reset ValheimTTT config to defaults.");
+            }
+
+            if (string.Equals(sub, "get", StringComparison.OrdinalIgnoreCase))
+            {
+                if (string.IsNullOrWhiteSpace(args))
+                {
+                    return (false, "Usage: ttt_config get <key>");
+                }
+
+                if (fsm.CanSendNetwork && TryGetLiveConfigKeySafe(args, out string liveVal))
+                {
+                    return (true, $"{args} = {liveVal}");
+                }
+
+                if (TryGetServerSettingFallback(fsm.Settings, args, out string fallbackVal))
+                {
+                    return (true, $"{args} = {fallbackVal}");
+                }
+
+                return (false, $"Unknown config key '{args}'.");
+            }
+
+            if (string.Equals(sub, "set", StringComparison.OrdinalIgnoreCase))
+            {
+                int spaceIdx = args.IndexOf(' ');
+                if (spaceIdx <= 0 || spaceIdx >= args.Length - 1)
+                {
+                    return (false, "Usage: ttt_config set <key> <value>");
+                }
+
+                string key = args.Substring(0, spaceIdx).Trim();
+                string rawValue = args.Substring(spaceIdx + 1).Trim();
+
+                if (fsm.CanSendNetwork)
+                {
+                    if (!TrySetLiveConfigKeySafe(key, rawValue, out string liveMsg))
+                    {
+                        return (false, liveMsg);
+                    }
+
+                    fsm.SyncSettingsFromConfigNow();
+                    fsm.MarkConfigDirty();
+                    fsm.BroadcastConfigSync();
+                    return (true, liveMsg);
+                }
+
+                if (!TrySetServerSettingFallback(fsm.Settings, key, rawValue, out string fallbackMsg))
+                {
+                    return (false, fallbackMsg);
+                }
+
+                fsm.MarkConfigDirty();
+                fsm.BroadcastConfigSync();
+                return (true, fallbackMsg);
+            }
+
+            return (false, "Usage: ttt_config <list|get <key>|set <key> <value>|reload|reset>");
+        }
+
+        private static bool TryGetServerSettingFallback(RoundStateMachine.ServerSettings settings, string key, out string value)
+        {
+            string normalizedKey = key.IndexOf('.') >= 0 ? key.Substring(key.LastIndexOf('.') + 1) : key;
+            PropertyInfo? prop = typeof(RoundStateMachine.ServerSettings).GetProperty(
+                normalizedKey,
+                BindingFlags.Public | BindingFlags.Instance | BindingFlags.IgnoreCase);
+            if (prop == null)
+            {
+                value = string.Empty;
+                return false;
+            }
+
+            object? boxed = prop.GetValue(settings);
+            value = boxed switch
+            {
+                float f => f.ToString(CultureInfo.InvariantCulture),
+                int n => n.ToString(CultureInfo.InvariantCulture),
+                ushort u => u.ToString(CultureInfo.InvariantCulture),
+                bool b => b ? "true" : "false",
+                null => string.Empty,
+                _ => boxed.ToString() ?? string.Empty
+            };
+            return true;
+        }
+
+        private static bool TrySetServerSettingFallback(
+            RoundStateMachine.ServerSettings settings,
+            string key,
+            string rawValue,
+            out string message)
+        {
+            string normalizedKey = key.IndexOf('.') >= 0 ? key.Substring(key.LastIndexOf('.') + 1) : key;
+            PropertyInfo? prop = typeof(RoundStateMachine.ServerSettings).GetProperty(
+                normalizedKey,
+                BindingFlags.Public | BindingFlags.Instance | BindingFlags.IgnoreCase);
+            if (prop == null || !prop.CanWrite)
+            {
+                message = $"Unknown config key '{key}'.";
+                return false;
+            }
+
+            Type t = prop.PropertyType;
+            if (t == typeof(bool))
+            {
+                if (!bool.TryParse(rawValue, out bool b))
+                {
+                    message = $"Invalid boolean value '{rawValue}' for {prop.Name}.";
+                    return false;
+                }
+
+                prop.SetValue(settings, b);
+                message = $"{prop.Name} = {b}";
+                return true;
+            }
+
+            if (t == typeof(int))
+            {
+                if (!int.TryParse(rawValue, NumberStyles.Integer, CultureInfo.InvariantCulture, out int n))
+                {
+                    message = $"Invalid integer value '{rawValue}' for {prop.Name}.";
+                    return false;
+                }
+
+                prop.SetValue(settings, n);
+                message = $"{prop.Name} = {n}";
+                return true;
+            }
+
+            if (t == typeof(float))
+            {
+                if (!float.TryParse(rawValue, NumberStyles.Float, CultureInfo.InvariantCulture, out float f) ||
+                    float.IsNaN(f) || float.IsInfinity(f))
+                {
+                    message = $"Invalid float value '{rawValue}' for {prop.Name}.";
+                    return false;
+                }
+
+                prop.SetValue(settings, f);
+                message = $"{prop.Name} = {f.ToString(CultureInfo.InvariantCulture)}";
+                return true;
+            }
+
+            if (t.IsEnum)
+            {
+                try
+                {
+                    object parsed = Enum.Parse(t, rawValue, ignoreCase: true);
+                    if (!Enum.IsDefined(t, parsed))
+                    {
+                        message = $"Invalid value '{rawValue}' for {prop.Name}.";
+                        return false;
+                    }
+
+                    prop.SetValue(settings, parsed);
+                    message = $"{prop.Name} = {parsed}";
+                    return true;
+                }
+                catch
+                {
+                    message = $"Invalid value '{rawValue}' for {prop.Name}.";
+                    return false;
+                }
+            }
+
+            if (t == typeof(string))
+            {
+                prop.SetValue(settings, rawValue);
+                message = $"{prop.Name} = {rawValue}";
+                return true;
+            }
+
+            message = $"Unsupported config type '{t.Name}' for {prop.Name}.";
+            return false;
+        }
+
+        private static bool TryParseWinningTeam(string raw, out WinningTeam winner)
+        {
+            if (Enum.TryParse(raw, ignoreCase: true, out winner) &&
+                winner != WinningTeam.None &&
+                Enum.IsDefined(typeof(WinningTeam), winner))
+            {
+                return true;
+            }
+
+            winner = WinningTeam.Draw;
+            return false;
+        }
+
+        private static bool TryParseGameMode(string raw, out TttGameMode mode)
+        {
+            if (string.IsNullOrWhiteSpace(raw))
+            {
+                mode = TttGameMode.ClassicTtt;
+                return false;
+            }
+
+            string trimmed = raw.Trim();
+            if (string.Equals(trimmed, "classic", StringComparison.OrdinalIgnoreCase) ||
+                string.Equals(trimmed, "ttt", StringComparison.OrdinalIgnoreCase))
+            {
+                mode = TttGameMode.ClassicTtt;
+                return true;
+            }
+
+            return Enum.TryParse(trimmed, ignoreCase: true, out mode) && Enum.IsDefined(typeof(TttGameMode), mode);
+        }
+
+        private static bool TryParseMutatorFlags(string raw, out RoundMutator mutator)
+        {
+            mutator = RoundMutator.None;
+            if (string.IsNullOrWhiteSpace(raw))
+            {
+                return false;
+            }
+
+            string trimmed = raw.Trim();
+            if (string.Equals(trimmed, "none", StringComparison.OrdinalIgnoreCase) ||
+                string.Equals(trimmed, "clear", StringComparison.OrdinalIgnoreCase) ||
+                string.Equals(trimmed, "off", StringComparison.OrdinalIgnoreCase))
+            {
+                mutator = RoundMutator.None;
+                return true;
+            }
+
+            string[] tokens = trimmed.Split(new[] { ',', '|', '+' }, StringSplitOptions.RemoveEmptyEntries);
+            if (tokens.Length == 0)
+            {
+                return false;
+            }
+
+            RoundMutator combined = RoundMutator.None;
+            for (int i = 0; i < tokens.Length; i++)
+            {
+                if (!Enum.TryParse(tokens[i].Trim(), ignoreCase: true, out RoundMutator part) ||
+                    !Enum.IsDefined(typeof(RoundMutator), part))
+                {
+                    return false;
+                }
+
+                combined |= part;
+            }
+
+            mutator = combined;
+            return true;
+        }
+
+        [MethodImpl(MethodImplOptions.NoInlining)]
+        private static void ApplyPresetToLiveConfigSafe(TttPresetId presetId)
+        {
+            if (TttConfig.Instance != null)
+            {
+                TttConfig.Instance.ApplyPreset(presetId);
+                try { TttConfig.Instance.ConfigFile.Save(); } catch { }
+            }
+        }
+
+        [MethodImpl(MethodImplOptions.NoInlining)]
+        private static void ReloadLiveConfigSafe()
+        {
+            TttConfig.Instance?.ReloadFromDisk();
+        }
+
+        [MethodImpl(MethodImplOptions.NoInlining)]
+        private static void ResetLiveConfigSafe()
+        {
+            TttConfig.Instance?.ResetToDefaults();
+        }
+
+        [MethodImpl(MethodImplOptions.NoInlining)]
+        private static bool TryListLiveConfigKeysSafe(out string formatted)
+        {
+            if (TttConfig.Instance == null)
+            {
+                formatted = string.Empty;
+                return false;
+            }
+
+            formatted = "Config keys: " + string.Join(", ", TttConfig.Instance.ListConfigKeys());
+            return true;
+        }
+
+        [MethodImpl(MethodImplOptions.NoInlining)]
+        private static bool TryGetLiveConfigKeySafe(string key, out string value)
+        {
+            if (TttConfig.Instance == null)
+            {
+                value = string.Empty;
+                return false;
+            }
+
+            return TttConfig.Instance.TryGetConfigByKey(key, out value);
+        }
+
+        [MethodImpl(MethodImplOptions.NoInlining)]
+        private static bool TrySetLiveConfigKeySafe(string key, string rawValue, out string message)
+        {
+            if (TttConfig.Instance == null)
+            {
+                message = "TttConfig not initialized.";
+                return false;
+            }
+
+            bool ok = TttConfig.Instance.TrySetConfigByKey(key, rawValue, out message);
+            if (ok)
+            {
+                try { TttConfig.Instance.ConfigFile.Save(); } catch { }
+            }
+
+            return ok;
+        }
+
+        [MethodImpl(MethodImplOptions.NoInlining)]
+        private static bool EnableWorldTttLiveSafe()
+        {
+            if (TttConfig.Instance != null)
+            {
+                TttConfig.Instance.Enabled.Value = true;
+                try { TttConfig.Instance.ConfigFile.Save(); } catch { }
+            }
+
+            string worldName = ZNet.instance != null ? ZNet.instance.GetWorldName() : string.Empty;
+            bool isDedicated = ZNet.instance != null && ZNet.instance.IsDedicated();
+            return TttSessionGate.ActivateServerSession(worldName, isDedicated, runtimeForce: true);
+        }
+
+        [MethodImpl(MethodImplOptions.NoInlining)]
+        private static void BroadcastSystemToastSafe(RoundStateMachine fsm, string message)
+        {
+            if (ZRoutedRpc.instance == null)
+            {
+                return;
+            }
+
+            foreach (PlayerSessionState s in fsm.Sessions.Values)
+            {
+                if (!s.IsBot && s.PeerId != 0L)
+                {
+                    UnicastRpcBus.SendReceiveChat(s.PeerId, ChatChannel.System, "Admin", 0, message ?? string.Empty);
+                }
+            }
+        }
+
+        internal static bool TryResolveTargetSession(
+            RoundStateMachine fsm,
+            ulong defaultSteamId,
+            string targetQuery,
+            out PlayerSessionState? session)
+        {
+            session = null;
+            if (fsm == null)
+            {
+                return false;
+            }
+
+            if (string.IsNullOrWhiteSpace(targetQuery))
+            {
+                return defaultSteamId != 0UL && fsm.TryGetSession(defaultSteamId, out session);
+            }
+
+            string q = targetQuery.Trim();
+
+            // 1. Exact numeric SteamID64 match
+            if (ulong.TryParse(q, NumberStyles.Integer, CultureInfo.InvariantCulture, out ulong parsedId) &&
+                fsm.TryGetSession(parsedId, out session))
+            {
+                return true;
+            }
+
+            // 2. Exact PlayerName match (case-insensitive)
+            foreach (PlayerSessionState s in fsm.Sessions.Values)
+            {
+                if (string.Equals(s.PlayerName, q, StringComparison.OrdinalIgnoreCase))
+                {
+                    session = s;
+                    return true;
+                }
+            }
+
+            // 3. Prefix match on PlayerName (case-insensitive)
+            foreach (PlayerSessionState s in fsm.Sessions.Values)
+            {
+                if (!string.IsNullOrEmpty(s.PlayerName) &&
+                    s.PlayerName.StartsWith(q, StringComparison.OrdinalIgnoreCase))
+                {
+                    session = s;
+                    return true;
+                }
+            }
+
+            return false;
+        }
+
+        [MethodImpl(MethodImplOptions.NoInlining)]
+        private static void SendAdminReplySafe(long peerId, string message)
+        {
+            if (peerId != 0L && ZRoutedRpc.instance != null)
+            {
+                UnicastRpcBus.SendReceiveChat(peerId, ChatChannel.System, "Admin", 0, message ?? string.Empty);
+            }
+        }
+    }
+}
