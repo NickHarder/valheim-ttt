@@ -21,6 +21,7 @@ namespace ValheimTTT.Voice
         private static readonly long ProxyCleanupIntervalTicks = TimeSpan.FromSeconds(5).Ticks;
         private static readonly long HelloAckReachableWindowTicks = TimeSpan.FromSeconds(15).Ticks;
         private static readonly long HelloAttemptGraceTicks = TimeSpan.FromSeconds(3).Ticks;
+        private static readonly long HandshakeTimeoutTicks = TimeSpan.FromSeconds(5).Ticks;
         private static readonly Action<Task<int>> ObserveFaultedSend = t => _ = t.Exception;
 
         private readonly struct IncomingVoiceFrame
@@ -71,6 +72,7 @@ namespace ValheimTTT.Voice
 
         private ulong _sessionToken;
         private uint _speakerId;
+        private ushort _configuredPort;
         private uint _txSequence;
         private uint _helloSequence;
         private long _lastHelloAckUtcTicks;
@@ -79,6 +81,17 @@ namespace ValheimTTT.Voice
         public Func<uint, (bool found, Vector3 position)>? SpeakerPositionResolver { get; set; }
 
         public long LastHelloAckUtcTicks => Interlocked.Read(ref _lastHelloAckUtcTicks);
+
+        public ushort ConfiguredPort
+        {
+            get
+            {
+                lock (_lifecycleLock)
+                {
+                    return _configuredPort;
+                }
+            }
+        }
 
         public bool IsConfigured
         {
@@ -110,6 +123,42 @@ namespace ValheimTTT.Voice
             }
         }
 
+        public bool HasCompletedHandshake => IsServerReachable;
+
+        public float ElapsedSinceConfiguredSeconds
+        {
+            get
+            {
+                long configuredTicks = Interlocked.Read(ref _configuredUtcTicks);
+                if (configuredTicks <= 0L)
+                {
+                    return 0f;
+                }
+
+                long deltaTicks = DateTime.UtcNow.Ticks - configuredTicks;
+                return deltaTicks > 0L ? (float)TimeSpan.FromTicks(deltaTicks).TotalSeconds : 0f;
+            }
+        }
+
+        public bool HandshakeTimedOut
+        {
+            get
+            {
+                if (!IsConfigured || HasCompletedHandshake)
+                {
+                    return false;
+                }
+
+                long configuredTicks = Interlocked.Read(ref _configuredUtcTicks);
+                if (configuredTicks <= 0L)
+                {
+                    return false;
+                }
+
+                return (DateTime.UtcNow.Ticks - configuredTicks) >= HandshakeTimeoutTicks;
+            }
+        }
+
         public bool HasAttemptedHello
         {
             get
@@ -122,6 +171,32 @@ namespace ValheimTTT.Voice
 
                 return (DateTime.UtcNow.Ticks - configuredTicks) > HelloAttemptGraceTicks;
             }
+        }
+
+        public string GetConnectionStatusLabel(bool hasMicrophone = true)
+        {
+            if (!hasMicrophone)
+            {
+                return "NO MIC";
+            }
+
+            ushort port = ConfiguredPort != 0 ? ConfiguredPort : (ushort)2458;
+            if (!IsConfigured)
+            {
+                return $"UDP {port} BLOCKED";
+            }
+
+            if (HasCompletedHandshake)
+            {
+                return "CONNECTED (UDP)";
+            }
+
+            if (HandshakeTimedOut)
+            {
+                return $"UDP {port} BLOCKED";
+            }
+
+            return "HANDSHAKING...";
         }
 
         public void ConfigureAuth(string serverHost, ushort port, ulong sessionToken, uint speakerId)
@@ -145,6 +220,7 @@ namespace ValheimTTT.Voice
             {
                 _sessionToken = sessionToken;
                 _speakerId = speakerId;
+                _configuredPort = port;
                 _txSequence = 0;
                 _helloSequence = 0;
                 Interlocked.Exchange(ref _lastHelloAckUtcTicks, 0L);
@@ -367,6 +443,7 @@ namespace ValheimTTT.Voice
                 _keepaliveTask = null;
                 _sessionToken = 0UL;
                 _speakerId = 0U;
+                _configuredPort = 0;
                 Interlocked.Exchange(ref _lastHelloAckUtcTicks, 0L);
                 Interlocked.Exchange(ref _configuredUtcTicks, 0L);
             }

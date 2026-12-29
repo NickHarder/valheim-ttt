@@ -1,6 +1,6 @@
-# ValheimTTT — Trouble in Terrorist Town for Valheim 1.0
+# ValheimTTT (`v3.1.0`) — Trouble in Terrorist Town for Valheim 1.0
 
-Native **Trouble in Terrorist Town (TTT)** total-conversion multiplayer mod for **Valheim 1.0** featuring zero-leak two-plane networking, silent deaths with persistent inspectable corpses, Odin's Rune DNA tracking, zero-blackout 6-DOF spectator drones, embedded 3D spatialized `Concentus` Opus proximity/radio voice chat (`2458/UDP`), normalized first-person Viking combat, `Y = 5600m` sky arenas with an in-game Arena Builder, **5 playable game modes**, **5 Chaos round mutators**, **4 turnkey server presets** with live hot-reload & server-to-client config sync, optional custom roles, and solo/group testing bots.
+Native **Trouble in Terrorist Town (TTT)** total-conversion multiplayer mod for **Valheim 1.0** featuring **zero-console `[F6]` host setup & `[Z]` social-deduction quick-callouts**, zero-leak two-plane networking, silent deaths with persistent inspectable corpses, in-hand Odin's Rune DNA scanning, zero-blackout 6-DOF spectator drones, embedded 3D spatialized `Concentus` Opus proximity/radio voice chat (`2458/UDP`), normalized first-person Viking combat, `Y = 5600m` sky arenas with a **`Wait` warmup lobby** and in-game Arena Builder, **5 playable game modes**, **5 Chaos round mutators**, **4 turnkey server presets** with live hot-reload & config sync, optional custom roles, and **network-replicated multiplayer bots**.
 
 ## Documentation
 
@@ -10,18 +10,47 @@ Native **Trouble in Terrorist Town (TTT)** total-conversion multiplayer mod for 
 
 ---
 
-## Survival World & `.fch` Character Save Safety
+## What's New in `v3.1.0` — Zero-Console UX & Social Deduction
 
-ValheimTTT is **dormant by default** in your normal singleplayer and co-op survival worlds so you never have to uninstall the mod between survival and TTT nights:
+- **`[F6]` Host & Match Setup Wizard + `[F1]` Role & Controls Guide**: Configure presets, game modes, mutators, arenas, bots, and round controls right inside Valheim — **no `-console` launch flag or `F5` console required!**
+- **In-Game `/ttt` Chat Commands**: Run `/ttt enable`, `/ttt disable`, `/ttt bots 5`, `/ttt preset casual`, `/ttt mode infection`, `/ttt map FjordKeep`, `/ttt round restart`, and more straight from normal Valheim chat.
+- **`[Z]` Tactical Quick-Callout Radial Wheel**: Hold/press **`Z`** to fire 8 instant social-deduction callouts that **automatically fill your crosshair target's player name** (e.g. suspect callouts, kos/clear pings, body found, tester calls).
+- **Role Reveal Objective Splash**: Dramatic round-start role splash clearly explaining your team, win condition, and key role abilities for new and veteran players alike.
+- **In-Hand `TTT_DnaScanner` LMB Corpse Scan**: Equip your free Detective `TTT_DnaScanner` and press **`LMB`** directly on corpses to pull DNA samples and begin live killer tracking.
+- **Sky-Arena `Wait` Warmup Lobby**: Players now gather directly inside the active sky arena during `RoundPhase.Wait` (with optional warmup duels) instead of idling in the overworld.
+- **Post-Round Chronological Timeline & Dual Map + Mode Voting**: Review who killed whom and when in a clean chronological timeline while voting on both the next arena and game mode.
+- **Network-Replicated Multiplayer Bots**: Practice/fill bots use arena waypoint navigation and replicate properly across the network — **visible and shootable on both listen and dedicated servers**!
+- **De-Conflicted Hotkeys & Dual-Mod Coexistence**: Remapped default Buy Menu (`M`), Traitor Radio (`Y`), and sky origin (`(-4096, 5600, -4096)`) so `ValheimTTT v3.1.0` and `ValheimPropHunt v1.2.0` coexist in the same profile and dedicated server cleanly.
 
-- **`WorldActivationMode = TttWorldsOnly`** *(default under `[General]` in `com.valheimttt.mod.cfg`; options: `TttWorldsOnly`, `DedicatedOnly`, `Always`)*:
-  - **Normal survival worlds** (singleplayer or listen-host worlds not named `TTT*`): ValheimTTT stays completely inactive — zero sky-arena teleports, zero combat/HUD overrides, and zero inventory interference.
-  - **Automatic activation**: Activates automatically on **dedicated servers**, on any world whose name starts with **`TTT`** (e.g. `TTT_Arena`), when launched with **`--ttt`** (or `VALHEIMTTT_ENABLE=1` / `VALHEIM_TTT=1`), or on demand in-game via **`/ttt_enable`**.
+---
+
+## Survival Safety & Dual-Mod Coexistence
+
+ValheimTTT is **dormant by default** on non-`TTT*` worlds so you never have to uninstall or swap DLLs between survival worlds, Prop Hunt nights, and TTT sessions:
+
+- **`WorldActivationMode = TttWorldNamesOnly`** *(default under `[General]` in `com.valheimttt.mod.cfg`; options: `TttWorldNamesOnly`, `TttWorldsOnly`, `DedicatedOnly`, `Always`)*:
+  - **Normal survival & dual-mod worlds** (any world not named `TTT*`, even on a shared dedicated server): ValheimTTT stays completely dormant — zero sky-arena teleports, zero combat/HUD overrides, and **dormant-safe microphone** (zero mic capture or `2458/UDP` audio traffic while inactive).
+  - **Automatic & On-Demand Activation**: Activates automatically on worlds whose name starts with **`TTT`** (e.g. `TTT_Arena`), when launched with **`--ttt`** (or `VALHEIMTTT_ENABLE=1` / `VALHEIM_TTT=1`), or live in-game via **`[F6]`** / **`/ttt enable`** (and cleanly deactivates with **`/ttt disable`**).
+- **Zero Collisions with `ValheimPropHunt v1.2.0`**:
+  - Sky arena origin **`(-4096, 5600, -4096)`** (Prop Hunt uses `(4096, 5600, 4096)`).
+  - Completely disjoint default hotkeys (`F6`, `F1`, `M`, `Y`, `Z`, `V`, `B`, `H`, `J`, `I` vs Prop Hunt's `F4`, `F3`, `G`, `C`, `Q`, `E`, `F`, `T`, `X`, `R`).
 - **`.fch` Character & World Save Protection**: While a TTT session is active (`BlockWorldSavesInTtt = true` by default), ValheimTTT blocks destructive `.fch` character profile and survival world overwrites so TTT arena loadouts never clobber your Viking's survival gear or skills.
 
 ---
 
 ## Installation & Dedicated Server Guides
+
+### Windows 1-Click Installer (`scripts/install-windows.ps1`)
+
+From the parent `valheim-mods` workspace root (PowerShell 5.1+ or 7), auto-discover your r2modman / Gale profile or Steam Valheim install:
+
+```powershell
+# Install/update ValheimTTT v3.1.0 alone:
+.\scripts\install-windows.ps1 -Mods TTT
+
+# Or install BOTH ValheimTTT v3.1.0 + ValheimPropHunt v1.2.0 together:
+.\scripts\install-windows.ps1 -Mods All
+```
 
 ### Client Installation (r2modman / Gale — Friend Groups)
 
@@ -29,17 +58,19 @@ ValheimTTT is **dormant by default** in your normal singleplayer and co-op survi
 2. Install the two required Thunderstore dependencies:
    - `denikson-BepInExPack_Valheim` (`5.4.2360+`)
    - `ValheimModding-Jotunn` (`2.30.3+`)
-3. **Important — Local `.zip` Imports & Profile Codes**: Until ValheimTTT is published directly on Thunderstore, **local `.zip` imports are NOT exported in r2modman/Gale profile codes**. You can share a profile code for `BepInExPack_Valheim` + `Jotunn`, and then **each player must import `ValheimTTT-3.0.0.zip` locally** via **Settings → Import local mod**.
-4. Launch Valheim through the mod manager, join the server via IP/Steam, and check the **Voice HUD status indicator** (`HELLO_ACK`) to verify `2458/UDP` audio connectivity.
+3. Import `dist/ValheimTTT-3.1.0.zip` via **Settings -> Import local mod** (or run `.\scripts\install-windows.ps1 -Mods TTT`).
+4. **1-Click Friend Sharing (`.r2z` Profile File)**:
+   > **Important:** r2modman/Gale **Profile Codes** do **not** include locally imported `.zip` mods! Instead, export your finished profile via **Settings -> Export profile as a file** (`.r2z`) and send that `.r2z` file to your friends so they import everything in 1 click — OR have everyone run `.\scripts\install-windows.ps1 -Mods All`.
+5. Launch Valheim through the mod manager, join the server via IP/Steam, and check the **Voice HUD status indicator** (`HELLO_ACK`) to verify `2458/UDP` audio connectivity.
 
 ### Manual BepInEx Installation (Client or Server)
 
 1. Install `BepInExPack_Valheim` (`5.4.2360+`) and `Jotunn` (`2.30.3+`) into your Valheim or Valheim Dedicated Server directory.
-2. Extract **only `plugins/ValheimTTT.dll`** from `dist/ValheimTTT-3.0.0.zip` and place it at:
+2. Extract **only `plugins/ValheimTTT.dll`** from `dist/ValheimTTT-3.1.0.zip` and place it at:
    ```text
    <ValheimRoot>/BepInEx/plugins/ValheimTTT/ValheimTTT.dll
    ```
-   > **Warning:** Do **NOT** extract `ValheimTTT-3.0.0.zip` directly into the Valheim game root! Thunderstore archives package DLLs under `plugins/ValheimTTT.dll` (which mod managers map into `BepInEx/plugins/`), not `BepInEx/plugins/...`.
+   > **Warning:** Do **NOT** extract `ValheimTTT-3.1.0.zip` directly into the Valheim game root! Thunderstore archives package DLLs under `plugins/ValheimTTT.dll` (which mod managers map into `BepInEx/plugins/`), not `BepInEx/plugins/...`.
 
 ### Linux Dedicated Server
 
@@ -77,7 +108,7 @@ sudo ufw allow 2456:2458/udp
 
 ### Docker Dedicated Server (Turnkey `lloesche/valheim-server`)
 
-A ready-to-run Compose stack is included at [packaging/docker-compose.yml](packaging/docker-compose.yml) with `BEPINEX: "true"`, `-crossplay` omitted, `-world TTT_Arena`, and `2456–2458/UDP` mapped:
+A ready-to-run Compose stack is included at [packaging/docker-compose.yml](packaging/docker-compose.yml) (or use the workspace root `docker-compose.yml` for a dual-mod Prop Hunt + TTT server) with `BEPINEX: "true"`, `-crossplay` omitted, `-world TTT_Arena`, and `2456–2458/UDP` mapped:
 
 ```bash
 docker compose -f packaging/docker-compose.yml up -d
@@ -101,44 +132,48 @@ docker compose -f packaging/docker-compose.yml up -d
 
 ---
 
-## Player Quick-Reference Controls
+## Player Quick-Reference Controls (De-Conflicted Defaults)
 
 All configurable hotkeys are bound under `[Controls]` and `[Voice]` in `BepInEx/config/com.valheimttt.mod.cfg`:
 
 | Keybind | Action | Config Key (Default) |
 | --- | --- | --- |
-| **`V`** | Proximity Push-to-Talk (3D spatialized, `<= 30m`) | `ProximityPushToTalkKey` (`V`) |
-| **`G`** | Traitor / Infected Radio Push-to-Talk | `TraitorRadioPushToTalkKey` (`G`) |
-| **`C`** | Open / Close Traitor or Detective Buy Menu | `BuyMenuKey` (`C`) |
+| **`F6`** | Open / Close **Host & Match Setup Wizard** (no `-console` needed) | `HostMenuKey` (`F6`) |
+| **`F1`** | Open / Close **Role & Controls Guide** | `RoleGuideKey` (`F1`) |
+| **`Z`** | Open **Tactical Quick-Callout Radial Wheel** (8 target-aware callouts) | `CalloutWheelKey` (`Z`) |
+| **`M`** | Open / Close Traitor or Detective **Buy Menu** | `BuyMenuKey` (`M`) |
+| **`Y`** | Traitor / Infected **Radio Push-to-Talk** | `TraitorRadioPushToTalkKey` (`Y`) |
+| **`V`** | **Proximity Push-to-Talk** (3D spatialized, `<= 30m`) | `ProximityPushToTalkKey` (`V`) |
+| **`B`** | Toggle **Rune Disguiser** / **Hunter Cloak** | `DisguiserKey` (`B`) |
+| **`H`** *(hold)* | **Drag / Reposition** a nearby corpse (`<= 2.8m`) | `CorpseDragKey` (`H`) |
+| **`J`** | **Hel's Shroud Body Bag** — conceal/carry or dump a corpse (`<= 4.5m`) | `CorpseBagKey` (`J`) |
+| **`I`** | Open TTT **Inventory / Equipment** | `InventoryKey` (`I`) |
+| **`Tab`** *(hold)* | Show **Live Scoreboard** (confirmed deaths, MIA, Karma) | Built-in (`Tab`) |
 | **`E`** | Publicly Confirm Corpse / Activate Dvergr Tester / Interact | Valheim Use (`E`) |
 | **`LeftAlt + E`** | Covert Corpse Search (inspect privately without confirming) | Built-in modifier + Use |
-| **`H`** *(hold)* | Drag / Reposition a nearby corpse (`<= 2.8m`) | `CorpseDragKey` (`H`) |
-| **`J`** | Hel's Shroud Body Bag — conceal/carry or dump a corpse (`<= 4.5m`) | `CorpseBagKey` (`J`) |
-| **`B`** | Toggle Rune Disguiser (hides nameplate & health bracket) | `DisguiserKey` (`B`) |
-| **`I`** | Open TTT Inventory / Equipment | `InventoryKey` (`I`) |
-| **`Tab`** *(hold)* | Show Live Scoreboard (confirmed deaths, MIA, Karma) | Built-in (`Tab`) |
-| **`1`–`4`** | Cast Post-Round Map / Mode Vote during `RoundPhase.Post` | Built-in (`Alpha1`–`Alpha4`) |
+| **`LMB`** *(with DNA Scanner)* | Scan a corpse directly in-hand with `TTT_DnaScanner` | Built-in attack |
+| **`1`–`4`** | Cast Post-Round **Map / Mode Vote** during `RoundPhase.Post` | Built-in (`Alpha1`–`Alpha4`) |
 | **`/t <msg>`** | Private Adversary Team Text Chat (living Traitors & Infected `[HIVE]`) | Chat prefix `/t ` |
 
 ---
 
 ## 5 Game Modes & 5 Chaos Round Mutators
 
-### Game Modes (`DefaultGameMode` / `/ttt_mode`)
+### Game Modes (`DefaultGameMode` / `[F6]` / `/ttt mode`)
 
 Configure `DefaultGameMode`, `AllowedGameModes`, `EnableModeVote`, `EnableWaitWarmupDuels`, and `PostRoundPvpEnabled` under `[Rounds]`:
 
 | Mode | Summary & Win Condition |
 | --- | --- |
 | **`ClassicTtt`** | Classic Trouble in Terrorist Town: Innocents, Traitors, Detectives, optional custom roles (`Jester`/`Glitch`/`Phantom`), buy menus, corpses, DNA tracking, Dvergr Testers, and Traitor traps. |
-| **`Infection`** *(Draugr Outbreak)* | Patient-zero Infected (`TTT_DraugrClaws`) hunts Survivors. Slain Survivors respawn mid-round (`TTT_MidRoundRespawn`) as Infected sharing adversary radio (`G`). Infected win by converting everyone; Survivors win by outlasting the clock. |
+| **`Infection`** *(Draugr Outbreak)* | Patient-zero Infected (`TTT_DraugrClaws`) hunts Survivors. Slain Survivors respawn mid-round (`TTT_MidRoundRespawn`) as Infected sharing adversary radio (`Y`). Infected win by converting everyone; Survivors win by outlasting the clock. |
 | **`Murder`** *(One-Knife-One-Crossbow)* | One Murderer (`TTT_MurderKnife`) vs. one armed Bystander (`TTT_MurderCrossbow`) and unarmed Bystanders who collect **5 Rune Shards** (`TTT_RuneShard`) around the arena to earn a crossbow. Shooting an innocent bystander triggers a temporary weapon penalty. |
-| **`Hunter`** *(Niflheim Stalker 1vAll)* | A single empowered Hunter stalks the sky arena against cooperating Survivors (`1vAll`). Survivors must coordinate to bring the Hunter down before everyone is eliminated. |
-| **`Duel`** *(Sudden Death + Warmup)* | High-tempo Sudden Death arena showdown (also supports optional `EnableWaitWarmupDuels = true` for casual skirmishes during `RoundPhase.Wait` while waiting for `MinPlayers`). |
+| **`Hunter`** *(Niflheim Stalker 1vAll)* | A single empowered Hunter (with `[B]` cloak toggle) stalks the sky arena against cooperating Survivors (`1vAll`). Survivors must coordinate to bring the Hunter down before everyone is eliminated. |
+| **`Duel`** *(Sudden Death + Warmup)* | High-tempo Sudden Death arena showdown (also supports optional `EnableWaitWarmupDuels = true` for casual skirmishes in the sky-arena `Wait` warmup lobby while waiting for `MinPlayers`). |
 
-### Chaos Round Mutators (`ChaosRoundInterval` / `/ttt_mutator`)
+### Chaos Round Mutators (`ChaosRoundInterval` / `[F6]` / `/ttt mutator`)
 
-Set `ChaosRoundInterval` (`0–10`, default `0` off) and `AllowedMutators` under `[Rounds]`, or toggle live with `/ttt_mutator`:
+Set `ChaosRoundInterval` (`0–10`, default `0` off) and `AllowedMutators` under `[Rounds]`, or toggle live via **`[F6]`** / `/ttt mutator`:
 
 | Mutator | Effect |
 | --- | --- |
@@ -154,7 +189,7 @@ Set `ChaosRoundInterval` (`0–10`, default `0` off) and `AllowedMutators` under
 
 All server-authoritative settings automatically replicate to connected clients via **`TTT_ConfigSync`** (`TttConfigSnapshotPacket`) — players never have to hand-edit client `.cfg` files to match server weapon scaling, timers, shop overrides, or HUD/voice rules.
 
-### Turnkey Presets (`/ttt_preset <Preset>`)
+### Turnkey Presets (`[F6]` / `/ttt preset <Preset>`)
 
 | Preset | Profile |
 | --- | --- |
@@ -185,9 +220,9 @@ All players spawn normalized at **`100 HP` / `100 Stamina` / `0 Eitr`** with **`
 | `TTT_SmokeBomb` | Smoke Bomb | LOS screen (`14s`) | Dense smoke cloud to mask escapes or revives. |
 | `TTT_FireBomb` | Fire Bomb | `15 HP/s` (`7s`) | Area-denial incendiary pool. |
 
-### 18-Item Traitor & Detective Buy Menu (`C`)
+### 18-Item Traitor & Detective Buy Menu (`M`)
 
-Detectives automatically receive a **free starter `TTT_DnaScanner`** at the start of every Active round — freeing their shop slot for the new **`TTT_FrostCrossbow` (Cryo-Taser)**. Individual item costs, caps, or bans can be tuned live via `ShopOverridesCsv` under `[Combat]`.
+Detectives automatically receive a **free starter `TTT_DnaScanner`** at the start of every Active round — equip it and press **`LMB`** on any corpse to pull DNA, freeing their shop slot for **`TTT_FrostCrossbow` (Cryo-Taser)**. Individual item costs, caps, or bans can be tuned live via `ShopOverridesCsv` under `[Combat]`.
 
 #### Traitor-Only Equipment (10 Items)
 
@@ -216,7 +251,7 @@ Detectives automatically receive a **free starter `TTT_DnaScanner`** at the star
 
 | Item ID | Display Name | Cost | Effect |
 | --- | --- | --- | --- |
-| `TTT_DnaScanner` | Odin's Rune DNA Scanner | **Free Starter** | Granted automatically to every Detective on Active start; samples killer DNA from corpses for periodic `5s` killer location pings. |
+| `TTT_DnaScanner` | Odin's Rune DNA Scanner | **Free Starter** | Granted automatically to every Detective on Active start; **`LMB`** scan corpses in-hand for periodic `5s` killer location pings. |
 | `TTT_FrostCrossbow` | Cryo-Taser Frost Crossbow | 1 | Detective shop crowd-control crossbow that freezes/slows suspects for non-lethal interrogation and containment. |
 | `TTT_HealingStation` | Runic Healing Station | 1 | Deployable shared `200 HP` healing pool (`HealingStationPoolHp`, `+10 HP/s` on interact). |
 | `TTT_Binoculars` | Watcher Binoculars | 1 | Long-range zoom (`RMB`) and remote corpse identification (`26m` LOS `E`). |
@@ -227,19 +262,19 @@ Detectives automatically receive a **free starter `TTT_DnaScanner`** at the star
 
 ## Optional Custom Roles Pack (`Jester`, `Glitch`, `Phantom`)
 
-Classic 3-role TTT (**Innocent**, **Traitor**, **Detective**) is active by default. Enable wild-card roles under `[Roles]` (`EnableExtraRoles = true`, `MinPlayersForExtraRole = 7`, `ExtraRoleChance = 1.0`) or via `/ttt_preset CasualParty` / `/ttt_preset Chaos`:
+Classic 3-role TTT (**Innocent**, **Traitor**, **Detective**) is active by default. Enable wild-card roles under `[Roles]` (`EnableExtraRoles = true`, `MinPlayersForExtraRole = 7`, `ExtraRoleChance = 1.0`), inside **`[F6]`**, or via `/ttt preset casual` / `/ttt preset chaos`:
 
 | Role | Team / Win Condition | Mechanics |
 | --- | --- | --- |
 | **`Jester`** | Neutral / Solo | Deals **`0` PvP damage** (enforced server-side). If killed during `Active` by an Innocent-team player, the round ends immediately in a **`WinningTeam.Jester` Solo Victory**! If killed by a Traitor or environment, the Jester dies silently with `0` Karma RDM penalty. |
-| **`Glitch`** | Innocent Team | Appears inside every Traitor's `[T]` fellow-Traitor roster (shuffled to avoid position leaks) and triggers a **`[GLITCH MOLE WARNING]`** banner for Traitors. Strictly blocked from Traitor Shop, Traitor Buttons, Traitor Radio (`G`), and Traitor Chat (`/t`). |
+| **`Glitch`** | Innocent Team | Appears inside every Traitor's `[T]` fellow-Traitor roster (shuffled to avoid position leaks) and triggers a **`[GLITCH MOLE WARNING]`** banner for Traitors. Strictly blocked from Traitor Shop, Traitor Buttons, Traitor Radio (`Y`), and Traitor Chat (`/t`). |
 | **`Phantom`** | Innocent Team | When killed during `Active`, haunts the killer with wispy black **`TTT_PhantomSmoke`** particles. If the haunted killer dies while the round is still active, the Phantom **revives at `50 HP`** back in the arena! |
 
 ---
 
 ## Sky Arenas, Map Rotation & In-Game Arena Builder
 
-ValheimTTT plays on isolated **`Y = 5600m`** sky arenas (`ArenaElevationY = 5600`) while dead player avatars are frozen in a horizontally offset holding room (`arenaX + 9600m, Y = 5200m, arenaZ + 9600m`) so living clients never receive dead-player ZDO updates.
+ValheimTTT plays on isolated **`(-4096, 5600, -4096)`** sky arenas (`ArenaElevationY = 5600`) while dead player avatars are frozen in a horizontally offset holding room (`arenaX + 9600m, Y = 5200m, arenaZ + 9600m`) so living clients never receive dead-player ZDO updates.
 
 ### 4 Embedded Sky Arenas
 
@@ -250,37 +285,38 @@ ValheimTTT plays on isolated **`Y = 5600m`** sky arenas (`ArenaElevationY = 5600
 | **`DvergrExcavation`** | `68×68×20m` 3-Tier Black-Marble Spire | Vertical quarry rings around a bottomless central void shaft with Marble Library, Eitr Refinery, Deep Vault, and Resonance Tester. |
 | **`DrakkarSkyFleet`** | `84×56m` 3-Ship Sky-Fleet | Flagship, Cargo Hulk, and Dvergr Ironclad lashed together with Crow's-Nest, below-deck cabins, retracting gangplanks, and Brig Containment Tester. |
 
-- **Rotation & Voting (`[Arena]`)**: `ActiveArenaName`, `ArenaRotation`, `RoundsPerArena` (default `4`), and `EnableMapVote` (default `true`).
+- **Rotation & Dual Voting (`[Arena]` / `[Rounds]`)**: `ActiveArenaName`, `ArenaRotation`, `RoundsPerArena` (default `4`), `EnableMapVote` (default `true`), and `EnableModeVote` for dual Map + Mode voting during `RoundPhase.Post`.
 - **Custom Arenas**: Drop paired `<MapName>.blueprint` (PlanBuild semicolon format) + `<MapName>.entities.json` files into `BepInEx/config/ValheimTTT/Arenas/`.
 
 ---
 
-## Admin Console Commands (`/ttt_*`)
+## In-Game Chat Commands (`/ttt ...`) & Console Commands (`ttt_*`)
 
-Press **`F5`** to open the Valheim console (enable `-console` in Steam launch options on clients). Every admin command is strictly authenticated **server-side** — only the listen-host peer or SteamIDs listed in `adminlist.txt` (`ZNet.m_adminList`) are authorized.
+Use **`[F6]`** for the visual Host Setup Wizard, or type **`/ttt <subcommand>` directly in Valheim chat** — no `-console` / `F5` required! (Classic `F5` `ttt_*` console commands also remain supported.) Every admin action is strictly authenticated **server-side** — only the listen-host peer or SteamIDs listed in `adminlist.txt` (`ZNet.m_adminList`) are authorized.
 
 ### Match, Config, Mode & Preset Controls
 
-| Console Command | Arguments | Description |
+| Chat Command | Console Equivalent | Description |
 | --- | --- | --- |
-| `ttt_preset` | `Classic \| CasualParty \| CompetitiveHardcore \| Chaos` | Apply a turnkey server preset and immediately broadcast `TTT_ConfigSync` to all clients. |
-| `ttt_config` | `list \| get <key> \| set <key> <val> \| reload \| reset` | Inspect, live hot-reload, or update server config keys on the fly and sync changes to clients. |
-| `ttt_round` | `restart \| end \| pause \| resume` | Control the active round FSM immediately without restarting the server. |
-| `ttt_mode` | `ClassicTtt \| Infection \| Murder \| Hunter \| Duel` | Switch the active game mode for the next (or restarted) round. |
-| `ttt_mutator` | `<MutatorName \| none>` | Enable or clear Chaos round mutators (`GoldenCrossbowsOnly`, `LowGravityValkyrieLeap`, `NiflheimDenseMist`, `DoubleTraitorsParanoia`, `SpeedHaste`). |
-| `ttt_enable` | *(none)* | Activate ValheimTTT on demand in the current world (useful when `WorldActivationMode = TttWorldsOnly`). |
-| `ttt_map` | `<ArenaName>` | Switch the active arena and start a fresh `Prep` phase on `<ArenaName>`. |
+| `/ttt enable` | `ttt_enable` | Activate ValheimTTT on demand in the current world. |
+| `/ttt disable` | `ttt_disable` | Deactivate ValheimTTT cleanly (restores survival mode / frees server for Prop Hunt). |
+| `/ttt preset <classic\|casual\|hardcore\|chaos>` | `ttt_preset <Preset>` | Apply a turnkey server preset (`Classic`, `CasualParty`, `CompetitiveHardcore`, `Chaos`) and sync all clients. |
+| `/ttt mode <ClassicTtt\|Infection\|Murder\|Hunter\|Duel>` | `ttt_mode <Mode>` | Switch the active game mode for the next (or restarted) round. |
+| `/ttt mutator <MutatorName\|none>` | `ttt_mutator <Name\|none>` | Enable or clear Chaos round mutators (`GoldenCrossbowsOnly`, `LowGravityValkyrieLeap`, `NiflheimDenseMist`, `DoubleTraitorsParanoia`, `SpeedHaste`). |
+| `/ttt round <restart\|end\|pause\|resume>` | `ttt_round <Action>` | Control the active round FSM immediately without restarting the server. |
+| `/ttt map <ArenaName>` | `ttt_map <ArenaName>` | Switch the active arena and start a fresh `Prep` phase on `<ArenaName>`. |
+| `/ttt config <list\|get\|set\|reload\|reset>` | `ttt_config ...` | Inspect, live hot-reload, or update server config keys on the fly and sync changes to clients. |
 
-### Testing Bots, Roles & In-Game Arena Builder
+### Network-Replicated Bots, Roles & In-Game Arena Builder
 
-| Console Command | Arguments | Description |
+| Chat Command | Console Equivalent | Description |
 | --- | --- | --- |
-| `ttt_bots` | `<0–15>` | Spawn synthetic Viking testing bots (walkable stand-ins, arena waypoint wandering, Dvergr Tester visits, real `TTT_Corpse` + DNA drops on death). Use `ttt_bots 0` to clear. |
-| `ttt_clearbots` | *(none)* | Immediately despawn all active bots and remove their sessions. |
-| `ttt_forcerole` | `<role> [target]` | Force your own role (or `[target]`'s role) to `Innocent`, `Traitor`, `Detective`, `Jester`, `Glitch`, `Phantom`, `Infected`, or `Hunter`. |
-| `ttt_addcredits` | `<amount> [target]` | Grant shop credits to yourself or `[target]` and sync the Buy Menu balance. |
-| `ttt_edit` | `<MapName \| off>` | Enter or exit admin Arena Builder mode at `Y = 5600m` (Hammer + `NoCost`, `16×16m` starter platform for new maps, live gizmos). |
-| `ttt_mark` / `ttt_unmark` / `ttt_tag` / `ttt_validate` / `ttt_save` | *(editor subcommands)* | Place/remove entity markers (`spawn\|weapon\|ammo\|tester\|button`), tag trap `Piece` ZDOs, validate, and export `.blueprint` + `.entities.json` to `BepInEx/config/ValheimTTT/Arenas/`. |
+| `/ttt bots <0–15>` | `ttt_bots <0–15>` | Spawn network-replicated Viking bots (visible & shootable on listen and dedicated servers, arena waypoint navigation, Dvergr Tester visits, real `TTT_Corpse` + DNA drops). Use `/ttt bots 0` to clear. |
+| `/ttt clearbots` | `ttt_clearbots` | Immediately despawn all active bots and remove their sessions. |
+| `/ttt forcerole <role> [target]` | `ttt_forcerole <role> [target]` | Force your own role (or `[target]`'s role) to `Innocent`, `Traitor`, `Detective`, `Jester`, `Glitch`, `Phantom`, `Infected`, or `Hunter`. |
+| `/ttt addcredits <amount> [target]` | `ttt_addcredits <amount> [target]` | Grant shop credits to yourself or `[target]` and sync the Buy Menu balance. |
+| `/ttt edit <MapName\|off>` | `ttt_edit <MapName\|off>` | Enter or exit admin Arena Builder mode at `Y = 5600m` (Hammer + `NoCost`, `16×16m` starter platform for new maps, live gizmos). |
+| — | `ttt_mark` / `ttt_unmark` / `ttt_tag` / `ttt_validate` / `ttt_save` | Place/remove entity markers (`spawn\|weapon\|ammo\|tester\|button`), tag trap `Piece` ZDOs, validate, and export `.blueprint` + `.entities.json`. |
 
 ---
 
@@ -316,7 +352,7 @@ The Release build automatically merges `Concentus.dll` into `ValheimTTT.dll` via
 ./scripts/package.sh
 ```
 
-`scripts/package.sh` reads `version_number` from [packaging/manifest.json](packaging/manifest.json), stages `manifest.json`, `icon.png`, `README.md`, and `plugins/ValheimTTT.dll`, writes `dist/ValheimTTT-3.0.0.zip` with strict POSIX forward slashes, and verifies all 4 entries, zero backslashes, and matching `SHA-256` against `src/ValheimTTT/bin/Release/net48/ValheimTTT.dll`.
+`scripts/package.sh` reads `version_number` from [packaging/manifest.json](packaging/manifest.json), stages `manifest.json`, `icon.png`, `README.md`, and `plugins/ValheimTTT.dll`, writes `dist/ValheimTTT-3.1.0.zip` with strict POSIX forward slashes, and verifies all 4 entries, zero backslashes, and matching `SHA-256` against `src/ValheimTTT/bin/Release/net48/ValheimTTT.dll`.
 
 ### 4. Zero-Leak Static Audit
 

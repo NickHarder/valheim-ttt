@@ -52,6 +52,13 @@ namespace ValheimTTT.Core
         public const string MidRoundRespawn = "TTT_MidRoundRespawn";
         public const string ModeAuraSync = "TTT_ModeAuraSync";
         public const string ShardProgress = "TTT_ShardProgress";
+        public const string BotSync = "TTT_BotSync";
+        public const string BotHit = "TTT_BotHit";
+        public const string QuickCallout = "TTT_QuickCallout";
+        public const string ReceiveQuickCallout = "TTT_ReceiveQuickCallout";
+        public const string ModeVote = "TTT_ModeVote";
+        public const string WeaponPickup = "TTT_WeaponPickup";
+        public const string StripWeapon = "TTT_StripWeapon";
     }
 
     public static class TttZdoKeys
@@ -114,7 +121,9 @@ namespace ValheimTTT.Core
     {
         public const string PluginGuid = "com.valheimttt.mod";
         public const string PluginName = "ValheimTTT";
-        public const string PluginVersion = "3.0.0";
+        public const string PluginVersion = "3.1.0";
+        public const float DefaultArenaCenterX = -4096f;
+        public const float DefaultArenaCenterZ = -4096f;
         public const float ArenaElevationY = 5600f;
         public const float HoldingRoomOffsetX = 9600f;
         public const float HoldingRoomOffsetZ = 9600f;
@@ -198,6 +207,26 @@ namespace ValheimTTT.Core
         public int FrostCrossbowShotsRemaining { get; set; }
         public float LastCrowbarShoveWorldTime { get; set; }
         public string LastEquippedWeaponName { get; set; } = string.Empty;
+        public bool HasRangedWeapon { get; set; }
+        public bool HasHeavyMeleeWeapon { get; set; }
+        public int FireBombCharges { get; set; }
+        public int DiscombobulatorCharges { get; set; }
+        public float LastFireBombDeployTime { get; set; } = -999f;
+        public float HunterDaggerReadyAt { get; set; }
+        public float HunterSmokeNextAt { get; set; }
+        public float CryoSlowUntil { get; set; }
+
+        public void ResetRoundCapabilities()
+        {
+            HasRangedWeapon = false;
+            HasHeavyMeleeWeapon = false;
+            FireBombCharges = 0;
+            DiscombobulatorCharges = 0;
+            LastFireBombDeployTime = -999f;
+            HunterDaggerReadyAt = 0f;
+            HunterSmokeNextAt = 0f;
+            CryoSlowUntil = 0f;
+        }
     }
 
     public sealed class RoleAssignmentPacket
@@ -331,6 +360,8 @@ namespace ValheimTTT.Core
         public TttGameMode ActiveMode { get; set; } = TttGameMode.ClassicTtt;
         public RoundMutator ActiveMutators { get; set; } = RoundMutator.None;
         public string PresetLabel { get; set; } = "Classic";
+        public List<string> ModeVoteCandidates { get; set; } = new List<string>();
+        public int[] ModeVoteTallies { get; set; } = Array.Empty<int>();
     }
 
     public sealed class ArenaSyncPacket
@@ -344,6 +375,8 @@ namespace ValheimTTT.Core
         public TttGameMode ActiveMode { get; set; } = TttGameMode.ClassicTtt;
         public RoundMutator ActiveMutators { get; set; } = RoundMutator.None;
         public string PresetLabel { get; set; } = "Classic";
+        public List<string> ModeVoteCandidates { get; set; } = new List<string>();
+        public int[] ModeVoteTallies { get; set; } = Array.Empty<int>();
     }
 
     public sealed class RadarBlipInfo
@@ -416,6 +449,12 @@ namespace ValheimTTT.Core
         public float BodyArmorValue { get; set; } = TttConstants.BodyArmorValue;
         public TttGameMode DefaultGameMode { get; set; } = TttGameMode.ClassicTtt;
         public List<ShopItemOverrideEntry> ShopOverrides { get; set; } = new List<ShopItemOverrideEntry>();
+        public string AllowedGameModesCsv { get; set; } = "ClassicTtt,Murder,Infection,Hunter,Duel";
+        public bool EnableModeVote { get; set; }
+        public TttGameMode ActiveGameMode { get; set; } = TttGameMode.ClassicTtt;
+        public RoundMutator ActiveMutator { get; set; } = RoundMutator.None;
+        public string ActiveArenaName { get; set; } = "FjordKeep";
+        public int BotCount { get; set; }
     }
 
     public sealed class MidRoundRespawnPacket
@@ -441,5 +480,50 @@ namespace ValheimTTT.Core
         public int Collected { get; set; }
         public int Required { get; set; } = 5;
         public float BlindRemainingSeconds { get; set; }
+    }
+
+    public sealed class BotSyncEntry
+    {
+        public ulong SteamId { get; set; }
+        public int BotIndex { get; set; }
+        public string Name { get; set; } = string.Empty;
+        public float PosX { get; set; }
+        public float PosY { get; set; }
+        public float PosZ { get; set; }
+        public float Yaw { get; set; }
+        public bool IsMoving { get; set; }
+        public bool IsAlive { get; set; }
+        public string WeaponPrefab { get; set; } = string.Empty;
+        public bool IsCryoSlowed { get; set; }
+    }
+
+    public sealed class BotHitRequestPacket
+    {
+        public ulong BotSteamId { get; set; }
+        public float RawDamage { get; set; }
+        public bool IsRanged { get; set; }
+        public float OriginX { get; set; }
+        public float OriginY { get; set; }
+        public float OriginZ { get; set; }
+        public float DirX { get; set; }
+        public float DirY { get; set; }
+        public float DirZ { get; set; }
+        public float HitX { get; set; }
+        public float HitY { get; set; }
+        public float HitZ { get; set; }
+        public string WeaponName { get; set; } = string.Empty;
+    }
+
+    public sealed class QuickCalloutPacket
+    {
+        public ulong SenderSteamId { get; set; }
+        public string SenderName { get; set; } = string.Empty;
+        public int CalloutId { get; set; }
+        public string TargetName { get; set; } = string.Empty;
+        public string FormattedMessage { get; set; } = string.Empty;
+        public float PosX { get; set; }
+        public float PosY { get; set; }
+        public float PosZ { get; set; }
+        public bool IsTeamRadio { get; set; }
     }
 }

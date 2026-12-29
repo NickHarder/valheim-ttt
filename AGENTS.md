@@ -49,6 +49,7 @@ Project-specific guardrails and non-negotiable Valheim 1.0 engine invariants for
 4. **Silent Death, `TTT_Corpse` & Horizontally-Offset Holding Room**
    - When cloning Valheim's `Player_ragdoll` for `TTT_Corpse`, ALWAYS strip the vanilla `Ragdoll` component using `UnityEngine.Object.DestroyImmediate(ragdoll)` so its hardcoded `m_ttl = 8f` despawn timer cannot destroy the corpse mid-round.
    - `TttCorpseComponent` MUST implement all 3 Valheim 1.0 `Hoverable` interface methods: `GetHoverText()`, `GetHoverName()`, and `GetHoverOffset()`.
+   - Default sky-arena origin is **`(-4096, 5600, -4096)`** (relocated away from `(0, 5600, 0)` for clean dual-mod coexistence alongside `ValheimPropHunt`).
    - Teleport dead player avatars with `distantTeleport: false` to `(arenaX + 9600f, 5200f, arenaZ + 9600f)` — more than 6 zones horizontally away from the active arena because `ZoneSystem.GetZone(Vector3)` hashes 2D `(X, Z)` coordinates only (purely vertical separation still replicates the dead player's ZDO into living clients' active zones!).
    - Freeze the dead avatar in the holding room with `m_body.isKinematic = true; m_body.useGravity = false;` so it neither falls nor triggers physics/audio events.
 
@@ -68,4 +69,4 @@ Project-specific guardrails and non-negotiable Valheim 1.0 engine invariants for
    - Every completed milestone or PR MUST pass all three gates:
      1. `dotnet build -c Release` (clean build with `ILRepack` merging `Concentus.dll` into `ValheimTTT.dll`).
      2. `dotnet test` — including the `Mono.Cecil 0.11.6` Harmony hook & full CIL `assembly_*` member audit against Valheim 1.0 Managed DLLs plus all xUnit logic suites (role/karma, combat math, voice routing matrix).
-     3. Forward-slash POSIX Thunderstore `.zip` package verification in `dist/` (`unzip -l` contains no backslashes and includes `manifest.json`, `icon.png`, `README.md`, and `plugins/ValheimTTT.dll`).
+     3. Forward-slash POSIX Thunderstore `.zip` package verification in `dist/` (`unzip -l` contains no backslashes and includes `manifest.json`, `icon.png`, `README.md`, `CHANGELOG.md`, and `plugins/ValheimTTT.dll`).

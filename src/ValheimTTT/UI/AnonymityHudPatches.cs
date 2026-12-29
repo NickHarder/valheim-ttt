@@ -22,13 +22,15 @@ namespace ValheimTTT.UI
         {
             if (BuyMenuModal.IsOpen ||
                 CorpseInspectModal.IsOpen ||
-                ShopTransactionService.TttArsenalRuntime.IsDefuseModalOpen)
+                ShopTransactionService.TttArsenalRuntime.IsDefuseModalOpen ||
+                TttHostMenuModal.IsOpen ||
+                TttQuickCalloutWheel.IsOpen)
             {
                 return true;
             }
 
             int latestEscFrame = Math.Max(
-                LastEscapeConsumedFrame,
+                Math.Max(LastEscapeConsumedFrame, TttHostMenuModal.LastEscapeConsumedFrame),
                 Math.Max(BuyMenuModal.LastEscapeConsumedFrame, CorpseInspectModal.LastEscapeConsumedFrame));
             return Time.frameCount - latestEscFrame <= 1;
         }
@@ -137,7 +139,9 @@ namespace ValheimTTT.UI
                     BuyMenuModal.IsOpen ||
                     CorpseInspectModal.IsOpen ||
                     ShopTransactionService.TttArsenalRuntime.IsDefuseModalOpen ||
-                    ScoreboardModal.IsPostSummaryInteractive)
+                    ScoreboardModal.IsPostSummaryInteractive ||
+                    TttHostMenuModal.IsOpen ||
+                    TttQuickCalloutWheel.IsOpen)
                 {
                     return;
                 }
@@ -162,6 +166,12 @@ namespace ValheimTTT.UI
         {
             private static bool Prefix()
             {
+                int hostEscFrame = Math.Max(LastEscapeConsumedFrame, TttHostMenuModal.LastEscapeConsumedFrame);
+                if (TttHostMenuModal.IsOpen || Time.frameCount - hostEscFrame <= 1)
+                {
+                    return false;
+                }
+
                 if (!IsEnabled)
                 {
                     return true;
@@ -176,6 +186,19 @@ namespace ValheimTTT.UI
         {
             private static bool Prefix()
             {
+                if (TttHostMenuModal.IsOpen && Input.GetKeyDown(KeyCode.Escape))
+                {
+                    TttHostMenuModal.Close();
+                    MarkEscapeConsumed();
+                    return false;
+                }
+
+                int hostEscFrame = Math.Max(LastEscapeConsumedFrame, TttHostMenuModal.LastEscapeConsumedFrame);
+                if (!Menu.IsVisible() && (TttHostMenuModal.IsOpen || Time.frameCount - hostEscFrame <= 1))
+                {
+                    return false;
+                }
+
                 if (!IsEnabled)
                 {
                     return true;

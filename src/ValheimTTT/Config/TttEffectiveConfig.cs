@@ -150,7 +150,13 @@ namespace ValheimTTT.Config
                 HeadshotMultiplier = src.HeadshotMultiplier,
                 BodyArmorValue = src.BodyArmorValue,
                 DefaultGameMode = src.DefaultGameMode,
-                ShopOverrides = overrides
+                ShopOverrides = overrides,
+                AllowedGameModesCsv = src.AllowedGameModesCsv ?? string.Empty,
+                EnableModeVote = src.EnableModeVote,
+                ActiveGameMode = src.ActiveGameMode,
+                ActiveMutator = src.ActiveMutator,
+                ActiveArenaName = string.IsNullOrWhiteSpace(src.ActiveArenaName) ? "FjordKeep" : src.ActiveArenaName.Trim(),
+                BotCount = src.BotCount < 0 ? 0 : src.BotCount
             };
         }
 

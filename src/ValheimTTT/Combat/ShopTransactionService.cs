@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Runtime.CompilerServices;
 using System.Security.Cryptography;
 using HarmonyLib;
 using Jotunn.Managers;
@@ -26,9 +27,14 @@ namespace ValheimTTT.Combat
         private const float CrowbarShoveCooldownSeconds = 8f;
         private const float FlareGunRangeMeters = 15.0f;
         private const float BinocularsRangeMeters = 26.0f;
+        private const float DnaScannerRangeMeters = 5.5f;
         private const float CorpseMineRangeMeters = 4.5f;
         private const float DiscombobulatorMaxThrowRangeMeters = 60.0f;
         private const float FrostCrossbowMaxRangeMeters = 115.0f;
+        private const float FrostCrossbowHitProximityMeters = 3.5f;
+        private const float FrostCrossbowSlowDurationSeconds = 4.0f;
+        private const int GoldenCrossbowsOnlyStarterBolts = 24;
+        private const int GoldenCrossbowsOnlyKillAmmo = 4;
 
         private const string DecoyDestroyItemId = "TTT_DecoyDestroy";
         internal const string DiscombobulatorBlastItemId = "TTT_DiscombobulatorBlast";
@@ -107,14 +113,23 @@ namespace ValheimTTT.Combat
         private static readonly Dictionary<ulong, float> HealStationNextAllowedBySteamId =
             new Dictionary<ulong, float>();
 
-        private static readonly Dictionary<int, TttRunicC4Behaviour> ActiveC4ByUid =
-            new Dictionary<int, TttRunicC4Behaviour>();
+        // Isolated nested holder so net8.0 xUnit tests touching ShopTransactionService's pure-C# helpers
+        // never trigger CLR loading of Hoverable-implementing Unity MonoBehaviours (assembly_valheim).
+        private static class ClientDeployedRegistry
+        {
+            public static readonly Dictionary<int, TttRunicC4Behaviour> C4 =
+                new Dictionary<int, TttRunicC4Behaviour>();
 
-        private static readonly Dictionary<int, TttHealingStationBehaviour> ActiveStationsByUid =
-            new Dictionary<int, TttHealingStationBehaviour>();
+            public static readonly Dictionary<int, TttHealingStationBehaviour> Stations =
+                new Dictionary<int, TttHealingStationBehaviour>();
 
-        private static readonly Dictionary<int, TttDecoyTotemBehaviour> ActiveDecoysByUid =
-            new Dictionary<int, TttDecoyTotemBehaviour>();
+            public static readonly Dictionary<int, TttDecoyTotemBehaviour> Decoys =
+                new Dictionary<int, TttDecoyTotemBehaviour>();
+        }
+
+        private static Dictionary<int, TttRunicC4Behaviour> ActiveC4ByUid => ClientDeployedRegistry.C4;
+        private static Dictionary<int, TttHealingStationBehaviour> ActiveStationsByUid => ClientDeployedRegistry.Stations;
+        private static Dictionary<int, TttDecoyTotemBehaviour> ActiveDecoysByUid => ClientDeployedRegistry.Decoys;
 
         private static readonly HashSet<int> KnownRiggedWeaponHints = new HashSet<int>();
 
@@ -127,12 +142,23 @@ namespace ValheimTTT.Combat
         private static bool _clientEventsWired;
         private static float _nextCrowbarShoveTime;
         private static int _localFrostCrossbowShotsRemaining;
+        private static bool _localHasDnaPing;
+        private static Vector3 _localDnaPingPos;
+        private static float _localDnaPingRemainingSec;
+        private static float _localDnaPingReceivedTime;
 
         public static bool LocalOwnsDisguiser { get; private set; }
         public static bool LocalDisguiserActive { get; private set; }
         public static bool LocalOwnsDefuser { get; private set; }
         public static bool LocalOwnsRadar { get; private set; }
         public static bool LocalOwnsCorpseBag { get; private set; }
+
+        public static bool LocalHasFreeInventorySlot()
+        {
+            Player? local = Player.m_localPlayer;
+            Inventory? inv = local?.GetInventory();
+            return inv != null && inv.HaveEmptySlot();
+        }
 
         private static bool IsEnabled => TttSessionGate.IsActiveOrHeadlessTest;
 
@@ -239,11 +265,13 @@ namespace ValheimTTT.Combat
                 UnicastRpcBus.OnSyncDeployedObjectReceived -= HandleClientSyncDeployedObject;
                 UnicastRpcBus.OnRoundStateReceived -= HandleClientRoundState;
                 UnicastRpcBus.OnTraitorHazardHintsReceived -= HandleClientTraitorHazardHints;
+                UnicastRpcBus.OnDnaPingReceived -= HandleClientDnaPing;
 
                 UnicastRpcBus.OnGrantShopItemReceived += GrantItemToLocalPlayer;
                 UnicastRpcBus.OnSyncDeployedObjectReceived += HandleClientSyncDeployedObject;
                 UnicastRpcBus.OnRoundStateReceived += HandleClientRoundState;
                 UnicastRpcBus.OnTraitorHazardHintsReceived += HandleClientTraitorHazardHints;
+                UnicastRpcBus.OnDnaPingReceived += HandleClientDnaPing;
             }
 
             if (!GUIManager.IsHeadless())
@@ -294,6 +322,97 @@ namespace ValheimTTT.Combat
             return true;
         }
 
+        public static void GrantDiscombobulatorCharge(PlayerSessionState? session, int amount = 1)
+        {
+            if (session == null || amount <= 0)
+            {
+                return;
+            }
+
+            session.DiscombobulatorCharges = Math.Min(
+                DiscombobulatorMaxBlastsPerRound,
+                session.DiscombobulatorCharges + amount);
+        }
+
+        public static void GrantDiscombobulatorCharge(ulong steamId, int amount = 1)
+        {
+            if (steamId != 0UL && RoundStateMachine.Instance.TryGetSession(steamId, out PlayerSessionState session))
+            {
+                GrantDiscombobulatorCharge(session, amount);
+            }
+        }
+
+        public static void GrantGoldenCrossbowKillAmmo(ulong killerSteamId)
+        {
+            if (killerSteamId == 0UL)
+            {
+                return;
+            }
+
+            RoundStateMachine fsm = RoundStateMachine.Instance;
+            if ((fsm.ActiveMutators & RoundMutator.GoldenCrossbowsOnly) == 0)
+            {
+                return;
+            }
+
+            if (!fsm.TryGetSession(killerSteamId, out PlayerSessionState killer) || !killer.IsAlive || killer.IsBot)
+            {
+                return;
+            }
+
+            string grantPayload = $"BoltBone:{GoldenCrossbowsOnlyKillAmmo}";
+            if (ZNet.instance != null && ZRoutedRpc.instance != null && killer.PeerId != 0L)
+            {
+                UnicastRpcBus.SendGrantShopItem(killer.PeerId, grantPayload);
+            }
+            else if (ZNet.instance != null && !ZNet.instance.IsDedicated() && !GUIManager.IsHeadless())
+            {
+                GrantItemToLocalPlayer(grantPayload);
+            }
+        }
+
+        public static void SyncActiveDeployedObjectsToPeer(long peerId)
+        {
+            if (peerId <= 0L || ZNet.instance == null || !ZNet.instance.IsServer() || ZRoutedRpc.instance == null)
+            {
+                return;
+            }
+
+            RoundStateMachine fsm = RoundStateMachine.Instance;
+            if (fsm.CurrentPhase != RoundPhase.Active)
+            {
+                return;
+            }
+
+            float now = (float)ZNet.instance.GetTimeSeconds();
+
+            foreach (ServerC4Entry c4 in ServerC4Entries.Values)
+            {
+                int remainingFuse = Mathf.Max(3, Mathf.CeilToInt(c4.ExpireWorldTime - now));
+                UnicastRpcBus.SendSyncDeployedObject(peerId, c4.Uid, TttShopItemIds.RunicC4, c4.X, c4.Y, c4.Z, stateFlag: remainingFuse);
+            }
+
+            foreach (ServerStationEntry station in ServerStationEntries.Values)
+            {
+                int remainingPool = Mathf.CeilToInt(station.RemainingPool);
+                if (remainingPool > 0)
+                {
+                    UnicastRpcBus.SendSyncDeployedObject(peerId, station.Uid, TttShopItemIds.HealingStation, station.X, station.Y, station.Z, stateFlag: remainingPool);
+                }
+            }
+
+            // Never sync Decoy coordinates to non-Traitors; only living Traitor peers receive Decoy visuals.
+            if (fsm.TryGetSessionByPeer(peerId, out PlayerSessionState session) &&
+                session.IsAlive &&
+                session.Role == TttRole.Traitor)
+            {
+                foreach (ServerDecoyEntry decoy in ServerDecoyEntries.Values)
+                {
+                    UnicastRpcBus.SendSyncDeployedObject(peerId, decoy.Uid, TttShopItemIds.Decoy, decoy.X, decoy.Y, decoy.Z, stateFlag: 1);
+                }
+            }
+        }
+
         public static void ResetRoundState()
         {
             PurchaseCounts.Clear();
@@ -315,6 +434,8 @@ namespace ValheimTTT.Combat
             KnownRiggedWeaponHints.Clear();
             _nextCrowbarShoveTime = 0f;
             _localFrostCrossbowShotsRemaining = 0;
+            _localHasDnaPing = false;
+            _localDnaPingRemainingSec = 0f;
             VitalsNormalizationPatches.ResetAllBodyArmor();
         }
 
@@ -329,9 +450,26 @@ namespace ValheimTTT.Combat
             KnownRiggedWeaponHints.Clear();
             _nextCrowbarShoveTime = 0f;
             _localFrostCrossbowShotsRemaining = 0;
+            _localHasDnaPing = false;
+            _localDnaPingRemainingSec = 0f;
             VitalsNormalizationPatches.LocalHasBodyArmor = false;
             VitalsNormalizationPatches.ResetLocalEffects();
             GameCamera.instance?.ResetTempFOV();
+        }
+
+        private static void HandleClientDnaPing(float x, float y, float z, float remainingSec, bool expired)
+        {
+            if (expired || remainingSec <= 0f)
+            {
+                _localHasDnaPing = false;
+                _localDnaPingRemainingSec = 0f;
+                return;
+            }
+
+            _localHasDnaPing = true;
+            _localDnaPingPos = new Vector3(x, y, z);
+            _localDnaPingRemainingSec = remainingSec;
+            _localDnaPingReceivedTime = Time.unscaledTime;
         }
 
         private static void HandleClientRoundState(RoundStatePacket pkt)
@@ -574,6 +712,10 @@ namespace ValheimTTT.Combat
                 case TttShopItemIds.Teleporter:
                     buyer.TeleporterCharges = 3;
                     break;
+
+                case TttWeaponIds.Discombobulator:
+                    GrantDiscombobulatorCharge(buyer, 1);
+                    break;
             }
         }
 
@@ -650,7 +792,23 @@ namespace ValheimTTT.Combat
                 return;
             }
 
-            GameObject? prefab = db.GetItemPrefab(prefabName);
+            string resolvedPrefabName = prefabName;
+            int grantCount = 1;
+            bool hasExplicitCount = false;
+            int colonIdx = prefabName.IndexOf(':');
+            if (colonIdx > 0 && colonIdx + 1 < prefabName.Length)
+            {
+                string rawCount = prefabName.Substring(colonIdx + 1);
+                if (int.TryParse(rawCount, System.Globalization.NumberStyles.Integer, System.Globalization.CultureInfo.InvariantCulture, out int parsedCount) &&
+                    parsedCount > 0)
+                {
+                    resolvedPrefabName = prefabName.Substring(0, colonIdx);
+                    grantCount = Mathf.Clamp(parsedCount, 1, 100);
+                    hasExplicitCount = true;
+                }
+            }
+
+            GameObject? prefab = db.GetItemPrefab(resolvedPrefabName);
             if (prefab == null)
             {
                 return;
@@ -662,7 +820,19 @@ namespace ValheimTTT.Combat
                 return;
             }
 
-            if (string.Equals(prefabName, TttWeaponIds.DraugrClaws, StringComparison.Ordinal))
+            bool isGoldenMutator = (TttHudOverlay.CurrentRoundState.ActiveMutators & RoundMutator.GoldenCrossbowsOnly) != 0;
+
+            // Avoid duplicating an extra single bolt when RoundStateMachine sends bare "BoltBone"
+            // alongside InstagibCrossbow in GoldenCrossbowsOnly (which already grants 24 starter bolts).
+            if (string.Equals(resolvedPrefabName, "BoltBone", StringComparison.Ordinal) &&
+                !hasExplicitCount &&
+                isGoldenMutator &&
+                CountInventoryItemsByPrefab(inv, "BoltBone") >= GoldenCrossbowsOnlyStarterBolts)
+            {
+                return;
+            }
+
+            if (string.Equals(resolvedPrefabName, TttWeaponIds.DraugrClaws, StringComparison.Ordinal))
             {
                 List<ItemDrop.ItemData> existingItems = inv.GetAllItems();
                 for (int i = existingItems.Count - 1; i >= 0; i--)
@@ -685,9 +855,9 @@ namespace ValheimTTT.Combat
                 }
             }
 
-            inv.AddItem(prefab, 1);
+            bool droppedPrimaryAtFeet = !TryAddOrDropAtFeet(local, inv, prefab, grantCount);
 
-            if (string.Equals(prefabName, TttWeaponIds.DraugrClaws, StringComparison.Ordinal))
+            if (!droppedPrimaryAtFeet && string.Equals(resolvedPrefabName, TttWeaponIds.DraugrClaws, StringComparison.Ordinal))
             {
                 List<ItemDrop.ItemData> afterAdd = inv.GetAllItems();
                 for (int i = 0; i < afterAdd.Count; i++)
@@ -702,60 +872,133 @@ namespace ValheimTTT.Combat
                 }
             }
 
-            // Grant matched ammunition so purchased ranged items are immediately usable.
-            if (string.Equals(prefabName, TttShopItemIds.SilencedBow, StringComparison.Ordinal))
+            // Grant matched ammunition so purchased/mode ranged items are immediately usable.
+            bool droppedAmmoAtFeet = false;
+            if (string.Equals(resolvedPrefabName, TttShopItemIds.SilencedBow, StringComparison.Ordinal))
             {
                 GameObject? arrowPrefab = db.GetItemPrefab("ArrowWood");
                 if (arrowPrefab != null)
                 {
-                    inv.AddItem(arrowPrefab, 24);
+                    droppedAmmoAtFeet = !TryAddOrDropAtFeet(local, inv, arrowPrefab, 24);
                 }
             }
-            else if (string.Equals(prefabName, TttShopItemIds.GoldenCrossbow, StringComparison.Ordinal))
+            else if (string.Equals(resolvedPrefabName, TttShopItemIds.GoldenCrossbow, StringComparison.Ordinal))
             {
                 GameObject? boltPrefab = db.GetItemPrefab("BoltBone");
                 if (boltPrefab != null)
                 {
-                    inv.AddItem(boltPrefab, 1);
+                    int bolts = isGoldenMutator ? GoldenCrossbowsOnlyStarterBolts : 1;
+                    droppedAmmoAtFeet = !TryAddOrDropAtFeet(local, inv, boltPrefab, bolts);
                 }
             }
-            else if (string.Equals(prefabName, TttShopItemIds.FrostCrossbow, StringComparison.Ordinal))
+            else if (string.Equals(resolvedPrefabName, TttShopItemIds.FrostCrossbow, StringComparison.Ordinal))
             {
                 _localFrostCrossbowShotsRemaining = 2;
                 GameObject? boltPrefab = db.GetItemPrefab("BoltBone");
                 if (boltPrefab != null)
                 {
-                    inv.AddItem(boltPrefab, 2);
+                    droppedAmmoAtFeet = !TryAddOrDropAtFeet(local, inv, boltPrefab, 2);
                 }
             }
-            else if (string.Equals(prefabName, "TTT_Arbalest", StringComparison.Ordinal))
+            else if (string.Equals(resolvedPrefabName, "TTT_Arbalest", StringComparison.Ordinal))
             {
                 GameObject? boltPrefab = db.GetItemPrefab("BoltBone");
                 if (boltPrefab != null)
                 {
-                    inv.AddItem(boltPrefab, 8);
+                    int bolts = isGoldenMutator ? GoldenCrossbowsOnlyStarterBolts : 8;
+                    droppedAmmoAtFeet = !TryAddOrDropAtFeet(local, inv, boltPrefab, bolts);
                 }
             }
-            else if (string.Equals(prefabName, TttWeaponIds.MurderCrossbow, StringComparison.Ordinal))
+            else if (string.Equals(resolvedPrefabName, TttWeaponIds.MurderCrossbow, StringComparison.Ordinal))
             {
                 GameObject? boltPrefab = db.GetItemPrefab("BoltBone");
                 if (boltPrefab != null)
                 {
-                    inv.AddItem(boltPrefab, 12);
+                    int bolts = isGoldenMutator ? GoldenCrossbowsOnlyStarterBolts : 12;
+                    droppedAmmoAtFeet = !TryAddOrDropAtFeet(local, inv, boltPrefab, bolts);
                 }
             }
-            else if (string.Equals(prefabName, TttWeaponIds.InstagibCrossbow, StringComparison.Ordinal))
+            else if (string.Equals(resolvedPrefabName, TttWeaponIds.InstagibCrossbow, StringComparison.Ordinal))
             {
                 GameObject? boltPrefab = db.GetItemPrefab("BoltBone");
                 if (boltPrefab != null)
                 {
-                    inv.AddItem(boltPrefab, 20);
+                    int bolts = isGoldenMutator ? GoldenCrossbowsOnlyStarterBolts : 24;
+                    droppedAmmoAtFeet = !TryAddOrDropAtFeet(local, inv, boltPrefab, bolts);
                 }
             }
 
-            ShopItemDef? def = VikingArsenalFactory.FindShopItem(prefabName);
-            string displayName = def != null ? def.DisplayName : prefabName;
-            local.Message(MessageHud.MessageType.Center, $"Received {displayName}");
+            if (droppedPrimaryAtFeet || droppedAmmoAtFeet)
+            {
+                const string fullWarning = "Inventory full — item dropped at your feet!";
+                local.Message(MessageHud.MessageType.Center, fullWarning);
+                TttHudOverlay.NotifyToast(fullWarning, 4.0f);
+                return;
+            }
+
+            ShopItemDef? def = VikingArsenalFactory.FindShopItem(resolvedPrefabName);
+            string displayName = def != null
+                ? def.DisplayName
+                : (string.Equals(resolvedPrefabName, "BoltBone", StringComparison.Ordinal) ? "Bone Bolts" : resolvedPrefabName);
+            string receivedMsg = grantCount > 1 ? $"+{grantCount} {displayName}" : $"Received {displayName}";
+            local.Message(MessageHud.MessageType.Center, receivedMsg);
+        }
+
+        private static bool TryAddOrDropAtFeet(Player local, Inventory inv, GameObject prefab, int amount)
+        {
+            int count = Mathf.Max(1, amount);
+            if ((inv.HaveEmptySlot() || inv.CanAddItem(prefab, count)) && inv.AddItem(prefab, count))
+            {
+                return true;
+            }
+
+            DropPrefabAtPlayerFeet(local, prefab, count);
+            return false;
+        }
+
+        private static void DropPrefabAtPlayerFeet(Player local, GameObject prefab, int amount)
+        {
+            ItemDrop? template = prefab.GetComponent<ItemDrop>();
+            if (template == null || template.m_itemData == null)
+            {
+                return;
+            }
+
+            ItemDrop.ItemData clone = template.m_itemData.Clone();
+            clone.m_dropPrefab = prefab;
+            Vector3 dropPos = local.transform.position + local.transform.forward * 0.65f + Vector3.up * 0.45f;
+            ItemDrop? spawned = ItemDrop.DropItem(clone, Mathf.Max(1, amount), dropPos, local.transform.rotation);
+            if (spawned != null && spawned.m_nview != null && spawned.m_nview.IsValid())
+            {
+                spawned.m_nview.GetZDO()?.Set(TttZdoKeys.RoundDynamicTag, SilentDeathPatches.LocalRoundId);
+            }
+        }
+
+        private static int CountInventoryItemsByPrefab(Inventory inv, string prefabName)
+        {
+            int total = 0;
+            List<ItemDrop.ItemData> items = inv.GetAllItems();
+            for (int i = 0; i < items.Count; i++)
+            {
+                ItemDrop.ItemData item = items[i];
+                if (item?.m_dropPrefab == null)
+                {
+                    continue;
+                }
+
+                string raw = item.m_dropPrefab.name;
+                if (raw.EndsWith("(Clone)", StringComparison.Ordinal))
+                {
+                    raw = raw.Substring(0, raw.Length - 7).Trim();
+                }
+
+                if (string.Equals(raw, prefabName, StringComparison.OrdinalIgnoreCase))
+                {
+                    total += Math.Max(1, item.m_stack);
+                }
+            }
+
+            return total;
         }
 
         public static void ConsumeLocalFrostCrossbowShot(Player shooter, ItemDrop.ItemData weapon)
@@ -836,49 +1079,11 @@ namespace ValheimTTT.Combat
             // Discombobulator knockback impulse broadcast + server shove attribution for void falls.
             if (string.Equals(itemId, DiscombobulatorBlastItemId, StringComparison.Ordinal))
             {
-                float nowBlast = (float)ZNet.instance.GetTimeSeconds();
-                float lastUse = DiscombobulatorLastUseBySteamId.TryGetValue(senderSteamId, out float prevUse) ? prevUse : -100f;
-                int roundUses = DiscombobulatorRoundUsesBySteamId.TryGetValue(senderSteamId, out int prevUses) ? prevUses : 0;
-
-                if (!CanUseDiscombobulatorBlast(
-                        sender.Role,
-                        fsm.ActiveGameMode,
-                        fsm.ActiveMutators,
-                        nowBlast,
-                        lastUse,
-                        roundUses))
-                {
-                    return;
-                }
-
-                if (!ValidateDeployDistance(sender.LastX, sender.LastY, sender.LastZ, x, y, z, DiscombobulatorMaxThrowRangeMeters))
-                {
-                    return;
-                }
-
-                DiscombobulatorLastUseBySteamId[senderSteamId] = nowBlast;
-                DiscombobulatorRoundUsesBySteamId[senderSteamId] = roundUses + 1;
-
-                foreach (PlayerSessionState s in fsm.Sessions.Values)
-                {
-                    if (!s.IsAlive || s.SteamId == senderSteamId)
-                    {
-                        continue;
-                    }
-
-                    if (ValidateDeployDistance(s.LastX, s.LastY, s.LastZ, x, y, z, VikingArsenalFactory.DiscombobulatorRadiusMeters))
-                    {
-                        s.LastDamagedBySteamId = senderSteamId;
-                        s.LastDamagedWorldTime = nowBlast;
-                        s.LastDamagedWeapon = "Discombobulator";
-                    }
-                }
-
-                UnicastRpcBus.SendSyncDeployedObjectAll(0, TttWeaponIds.Discombobulator, x, y, z, stateFlag: 1);
+                HandleServerDiscombobulatorBlast(sender, x, y, z, (float)ZNet.instance.GetTimeSeconds(), broadcastNetwork: true);
                 return;
             }
 
-            // Frost Cryo-Taser hit: server-verified 2-shot charge decrement + 4.0s 60% slow unicast to victim.
+            // Frost Cryo-Taser hit: server-verified 2-shot charge decrement + LOS & proximity validation + 4.0s 60% slow.
             if (itemId.StartsWith(FrostCryoHitPrefix, StringComparison.Ordinal))
             {
                 if (!sender.HasFrostCrossbow || sender.FrostCrossbowShotsRemaining <= 0)
@@ -904,6 +1109,21 @@ namespace ValheimTTT.Combat
                     return;
                 }
 
+                bool hitNearTarget =
+                    ValidateDeployDistance(x, y, z, target.LastX, target.LastY + 1.0f, target.LastZ, FrostCrossbowHitProximityMeters) ||
+                    ValidateDeployDistance(x, y, z, target.LastX, target.LastY, target.LastZ, FrostCrossbowHitProximityMeters);
+                if (!hitNearTarget)
+                {
+                    return;
+                }
+
+                if (!HasServerLineOfSight(
+                    new Vector3(sender.LastX, sender.LastY + 1.5f, sender.LastZ),
+                    new Vector3(target.LastX, target.LastY + 1.1f, target.LastZ)))
+                {
+                    return;
+                }
+
                 sender.FrostCrossbowShotsRemaining--;
                 if (sender.FrostCrossbowShotsRemaining <= 0)
                 {
@@ -911,7 +1131,14 @@ namespace ValheimTTT.Combat
                     sender.HasFrostCrossbow = false;
                 }
 
-                if (target.PeerId != 0)
+                float nowCryo = (float)ZNet.instance.GetTimeSeconds();
+                target.CryoSlowUntil = Math.Max(target.CryoSlowUntil, nowCryo + FrostCrossbowSlowDurationSeconds);
+
+                if (target.IsBot || target.PeerId < 0)
+                {
+                    TttBotManager.Instance.ApplyCryoSlowToBot(target.SteamId, FrostCrossbowSlowDurationSeconds);
+                }
+                else if (target.PeerId != 0)
                 {
                     UnicastRpcBus.SendSyncDeployedObject(target.PeerId, 0, TttShopItemIds.FrostCrossbow, x, y, z, stateFlag: 4);
                 }
@@ -1005,22 +1232,122 @@ namespace ValheimTTT.Combat
             }
             else if (isDecoy)
             {
-                ServerDecoyEntries[uid] = new ServerDecoyEntry
-                {
-                    Uid = uid,
-                    OwnerSteamId = senderSteamId,
-                    X = x,
-                    Y = y,
-                    Z = z
-                };
-
-                RoundStateMachine.Instance.RegisterDecoy(senderSteamId, uid, x, y, z);
-                UnicastRpcBus.SendSyncDeployedObjectAll(uid, TttShopItemIds.Decoy, x, y, z, stateFlag: 1);
+                HandleServerPlaceDecoy(senderSteamId, uid, x, y, z);
             }
             else if (isMisfire)
             {
                 sender.HasMisfireCrossbow = false;
                 SpawnServerRiggedArbalest(senderSteamId, x, y, z);
+            }
+        }
+
+        /// <summary>
+        /// Server-authoritative Discombobulator blast processor requiring server-tracked ownership charges.
+        /// Pure-C# compatible when broadcastNetwork is false.
+        /// </summary>
+        internal static bool HandleServerDiscombobulatorBlast(
+            PlayerSessionState? sender,
+            float x,
+            float y,
+            float z,
+            float nowBlast,
+            bool broadcastNetwork = true)
+        {
+            if (sender == null || !sender.IsAlive || sender.DiscombobulatorCharges <= 0)
+            {
+                return false;
+            }
+
+            RoundStateMachine fsm = RoundStateMachine.Instance;
+            float lastUse = DiscombobulatorLastUseBySteamId.TryGetValue(sender.SteamId, out float prevUse) ? prevUse : -100f;
+            int roundUses = DiscombobulatorRoundUsesBySteamId.TryGetValue(sender.SteamId, out int prevUses) ? prevUses : 0;
+
+            if (!CanUseDiscombobulatorBlast(
+                    sender.Role,
+                    fsm.ActiveGameMode,
+                    fsm.ActiveMutators,
+                    nowBlast,
+                    lastUse,
+                    roundUses))
+            {
+                return false;
+            }
+
+            if (!ValidateDeployDistance(sender.LastX, sender.LastY, sender.LastZ, x, y, z, DiscombobulatorMaxThrowRangeMeters))
+            {
+                return false;
+            }
+
+            sender.DiscombobulatorCharges--;
+            DiscombobulatorLastUseBySteamId[sender.SteamId] = nowBlast;
+            DiscombobulatorRoundUsesBySteamId[sender.SteamId] = roundUses + 1;
+
+            foreach (PlayerSessionState s in fsm.Sessions.Values)
+            {
+                if (!s.IsAlive || s.SteamId == sender.SteamId)
+                {
+                    continue;
+                }
+
+                if (ValidateDeployDistance(s.LastX, s.LastY, s.LastZ, x, y, z, VikingArsenalFactory.DiscombobulatorRadiusMeters))
+                {
+                    s.LastDamagedBySteamId = sender.SteamId;
+                    s.LastDamagedWorldTime = nowBlast;
+                    s.LastDamagedWeapon = "Discombobulator";
+                }
+            }
+
+            if (broadcastNetwork)
+            {
+                BroadcastDiscombobulatorBlastSafe(x, y, z);
+            }
+
+            return true;
+        }
+
+        [MethodImpl(MethodImplOptions.NoInlining)]
+        private static void BroadcastDiscombobulatorBlastSafe(float x, float y, float z)
+        {
+            UnicastRpcBus.SendSyncDeployedObjectAll(0, TttWeaponIds.Discombobulator, x, y, z, stateFlag: 1);
+        }
+
+        private static void HandleServerPlaceDecoy(ulong senderSteamId, int uid, float x, float y, float z)
+        {
+            ServerDecoyEntries[uid] = new ServerDecoyEntry
+            {
+                Uid = uid,
+                OwnerSteamId = senderSteamId,
+                X = x,
+                Y = y,
+                Z = z
+            };
+
+            RoundStateMachine.Instance.RegisterDecoy(senderSteamId, uid, x, y, z);
+
+            // Zero-Leak: ONLY send Decoy coordinates to living Traitor peers (never broadcast to Innocents/Detectives).
+            SendDecoySyncToTraitors(uid, x, y, z, stateFlag: 1, livingOnly: true);
+        }
+
+        private static void SendDecoySyncToTraitors(int uid, float x, float y, float z, int stateFlag, bool livingOnly)
+        {
+            if (ZNet.instance == null || !ZNet.instance.IsServer() || ZRoutedRpc.instance == null)
+            {
+                return;
+            }
+
+            foreach (PlayerSessionState s in RoundStateMachine.Instance.Sessions.Values)
+            {
+                if (s.Role != TttRole.Traitor || s.IsBot || s.PeerId <= 0L)
+                {
+                    continue;
+                }
+
+                if (livingOnly && !s.IsAlive)
+                {
+                    continue;
+                }
+
+                UnicastRpcBus.SendSyncDeployedObject(s.PeerId, uid, TttShopItemIds.Decoy, x, y, z, stateFlag);
             }
         }
 
@@ -1227,24 +1554,35 @@ namespace ValheimTTT.Combat
             {
                 picker.HoldingRiggedArbalestFromTraitor = entry.PlanterSteamId;
             }
-            else if (notifyNetwork && picker.PeerId != 0 && ZNet.instance != null && ZRoutedRpc.instance != null)
+            else if (notifyNetwork && picker.PeerId != 0)
             {
-                // Warn Traitor via unicast system toast without arming self-kill.
-                UnicastRpcBus.SendSyncDeployedObject(
-                    picker.PeerId,
-                    0,
-                    TttShopItemIds.MisfireCrossbow,
-                    entry.X,
-                    entry.Y,
-                    entry.Z,
-                    stateFlag: 3);
-                UnicastRpcBus.SendReceiveChat(
-                    picker.PeerId,
-                    ChatChannel.System,
-                    "Trap",
-                    0,
-                    "Warning: You picked up a rigged Misfire Arbalest (safe for Traitors).");
+                NotifyTraitorPickedRiggedArbalestSafe(picker, entry);
             }
+        }
+
+        [MethodImpl(MethodImplOptions.NoInlining)]
+        private static void NotifyTraitorPickedRiggedArbalestSafe(PlayerSessionState picker, ServerRiggedArbalestEntry entry)
+        {
+            if (ZNet.instance == null || ZRoutedRpc.instance == null)
+            {
+                return;
+            }
+
+            // Warn Traitor via unicast system toast without arming self-kill.
+            UnicastRpcBus.SendSyncDeployedObject(
+                picker.PeerId,
+                0,
+                TttShopItemIds.MisfireCrossbow,
+                entry.X,
+                entry.Y,
+                entry.Z,
+                stateFlag: 3);
+            UnicastRpcBus.SendReceiveChat(
+                picker.PeerId,
+                ChatChannel.System,
+                "Trap",
+                0,
+                "Warning: You picked up a rigged Misfire Arbalest (safe for Traitors).");
         }
 
         private static void HandleServerMisfirePickupClaim(ulong senderSteamId, uint zdoUserId, uint zdoId)
@@ -1340,7 +1678,7 @@ namespace ValheimTTT.Combat
 
             ServerDecoyEntries.Remove(decoyUid);
             RoundStateMachine.Instance.RemoveDecoy(entry.OwnerSteamId, decoyUid);
-            UnicastRpcBus.SendSyncDeployedObjectAll(decoyUid, TttShopItemIds.Decoy, entry.X, entry.Y, entry.Z, stateFlag: 0);
+            SendDecoySyncToTraitors(decoyUid, entry.X, entry.Y, entry.Z, stateFlag: 0, livingOnly: false);
         }
 
         private static void HandleServerSpecialGadget(
@@ -1599,7 +1937,7 @@ namespace ValheimTTT.Combat
                 return;
             }
 
-            if (!ZNet.instance.IsDedicated() && session.PeerId == ZRoutedRpc.instance.GetServerPeerID())
+            if (!ZNet.instance.IsDedicated() && !GUIManager.IsHeadless() && session.PeerId == ZRoutedRpc.instance.GetServerPeerID())
             {
                 Player? local = Player.m_localPlayer;
                 if (local != null)
@@ -1824,11 +2162,11 @@ namespace ValheimTTT.Combat
 
             if (string.Equals(itemId, TttShopItemIds.RunicC4, StringComparison.Ordinal))
             {
-                if (stateFlag == 0 || stateFlag >= 10)
+                if (stateFlag == 0 || stateFlag >= 3)
                 {
                     if (!ActiveC4ByUid.ContainsKey(uid))
                     {
-                        float fuseSeconds = stateFlag >= 10 ? stateFlag : C4FuseSeconds;
+                        float fuseSeconds = stateFlag >= 3 ? stateFlag : C4FuseSeconds;
                         SpawnClientRunicC4(uid, new Vector3(x, y, z), fuseSeconds);
                     }
                 }
@@ -2664,6 +3002,48 @@ namespace ValheimTTT.Combat
                     {
                         player.Message(MessageHud.MessageType.TopLeft, "Aim at an unconfirmed corpse within 4.5m");
                     }
+                    return false;
+                }
+
+                if (VikingArsenalFactory.IsItemMatch(weapon, TttShopItemIds.DnaScanner, "Odin's Rune DNA Scanner"))
+                {
+                    if (!isActivePhase)
+                    {
+                        player.Message(MessageHud.MessageType.TopLeft, "DNA Scanner can only be used during an active round");
+                        return false;
+                    }
+
+                    if (TryRaycastCorpse(DnaScannerRangeMeters, unconfirmedOnly: false, out int corpseUid, out _, out _))
+                    {
+                        if (ZNet.instance != null && ZRoutedRpc.instance != null)
+                        {
+                            UnicastRpcBus.SendSearchCorpse(corpseUid, covert: false);
+                            UnicastRpcBus.SendSampleDna(corpseUid);
+                        }
+
+                        TttHudOverlay.NotifyToast("Odin's Rune DNA Scanner: Scanning corpse & sampling killer DNA...", 3.0f);
+                        player.Message(MessageHud.MessageType.TopLeft, "Runic DNA Scan initiated");
+                    }
+                    else if (_localHasDnaPing)
+                    {
+                        float elapsed = Mathf.Max(0f, Time.unscaledTime - _localDnaPingReceivedTime);
+                        float remaining = Mathf.Max(0f, _localDnaPingRemainingSec - elapsed);
+                        if (remaining > 0f)
+                        {
+                            float dist = Vector3.Distance(player.transform.position, _localDnaPingPos);
+                            TttHudOverlay.NotifyToast($"DNA Scanner Active: Killer trace ~{dist:0}m away ({remaining:0}s remaining)", 3.0f);
+                        }
+                        else
+                        {
+                            _localHasDnaPing = false;
+                            TttHudOverlay.NotifyToast("DNA Scanner: No active DNA trace — aim at a corpse within 5.5m to scan", 3.0f);
+                        }
+                    }
+                    else
+                    {
+                        TttHudOverlay.NotifyToast("DNA Scanner: No active DNA trace — aim at a corpse within 5.5m to scan", 3.0f);
+                    }
+
                     return false;
                 }
 

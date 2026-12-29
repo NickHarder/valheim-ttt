@@ -1,4 +1,5 @@
 using System;
+using System.Runtime.CompilerServices;
 using System.Text;
 using Splatform;
 
@@ -97,9 +98,9 @@ namespace ValheimTTT.Network
                 return false;
             }
 
-            // Listen-host local peer fallback ONLY on listen hosts (never dedicated servers)
+            // Listen-host local peer fallback ONLY on listen hosts (never dedicated/headless servers)
             // when senderPeerId == server peer ID.
-            if (!znet.IsDedicated() && senderPeerId == routedRpc.GetServerPeerID())
+            if (IsListenHost(znet) && senderPeerId == routedRpc.GetServerPeerID())
             {
                 if (TryResolveLocalListenHostSteamId(znet, out steamId64))
                 {
@@ -157,6 +158,12 @@ namespace ValheimTTT.Network
             }
 
             return false;
+        }
+
+        [MethodImpl(MethodImplOptions.NoInlining)]
+        private static bool IsListenHost(ZNet znet)
+        {
+            return znet != null && !znet.IsDedicated() && !Jotunn.Managers.GUIManager.IsHeadless();
         }
 
         private static bool TryResolveLocalListenHostSteamId(ZNet znet, out ulong steamId64)

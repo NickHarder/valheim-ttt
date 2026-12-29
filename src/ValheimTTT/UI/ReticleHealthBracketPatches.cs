@@ -7,7 +7,9 @@ using UnityEngine.Rendering;
 using ValheimTTT.Combat;
 using ValheimTTT.Config;
 using ValheimTTT.Core;
+using ValheimTTT.Death;
 using ValheimTTT.Network;
+using ValheimTTT.Server;
 
 namespace ValheimTTT.UI
 {
@@ -51,6 +53,7 @@ namespace ValheimTTT.UI
         private static readonly HashSet<Player> ActiveCloakedScratch = new HashSet<Player>();
         private static readonly List<Player> CloaksToRestoreScratch = new List<Player>(8);
         private static readonly List<Renderer> HunterRendererScratch = new List<Renderer>(32);
+        private static readonly List<TttBotAvatar> CachedBotAvatars = new List<TttBotAvatar>(16);
 
         private static bool _eventsWired;
         private static TttRole _localRole = TttRole.None;
@@ -62,16 +65,21 @@ namespace ValheimTTT.UI
         private static float _nextPhantomSmokeCheckTime;
         private static float _nextInfectedMiasmaCheckTime;
         private static float _nextHunterCloakCheckTime;
+        private static float _nextBotAvatarScanTime;
 
         private static bool IsEnabled => TttSessionGate.IsActiveOrHeadlessTest;
+
+        public static string CurrentReticleTargetName { get; private set; } = string.Empty;
 
         public static void Reset()
         {
             _localRole = TttRole.None;
+            CurrentReticleTargetName = string.Empty;
             _nextDetectiveHaloCheckTime = 0f;
             _nextPhantomSmokeCheckTime = 0f;
             _nextInfectedMiasmaCheckTime = 0f;
             _nextHunterCloakCheckTime = 0f;
+            _nextBotAvatarScanTime = 0f;
             FellowTraitorIds.Clear();
             DetectiveIds.Clear();
             DisguisedSteamIds.Clear();
@@ -79,6 +87,7 @@ namespace ValheimTTT.UI
             InfectedSteamIds.Clear();
             CloakedHunterSteamIds.Clear();
             PlayerInfoCache.Clear();
+            CachedBotAvatars.Clear();
             ActiveDetectivesScratch.Clear();
             HalosToRemoveScratch.Clear();
             ActiveHauntedScratch.Clear();
@@ -1002,6 +1011,180 @@ namespace ValheimTTT.UI
             CloakedHunterRenderers.Clear();
         }
 
+        private static void RefreshBotAvatarCacheIfNeeded()
+        {
+            float now = Time.unscaledTime;
+            if (now < _nextBotAvatarScanTime)
+            {
+                return;
+            }
+
+            _nextBotAvatarScanTime = now + 0.5f;
+            CachedBotAvatars.Clear();
+            TttBotAvatar[]? found = UnityEngine.Object.FindObjectsByType<TttBotAvatar>(FindObjectsSortMode.None);
+            if (found != null)
+            {
+                for (int i = 0; i < found.Length; i++)
+                {
+                    if (found[i] != null)
+                    {
+                        CachedBotAvatars.Add(found[i]);
+                    }
+                }
+            }
+        }
+
+        internal static void CopyFellowTraitorBotMarkers(List<(Vector3 WorldPos, string Label)> dest)
+        {
+            if (dest == null || !IsEnabled || _localRole != TttRole.Traitor || FellowTraitorIds.Count == 0)
+            {
+                return;
+            }
+
+            RefreshBotAvatarCacheIfNeeded();
+            for (int i = 0; i < CachedBotAvatars.Count; i++)
+            {
+                TttBotAvatar bot = CachedBotAvatars[i];
+                if (bot == null || !bot.gameObject.activeInHierarchy)
+                {
+                    continue;
+                }
+
+                if (FellowTraitorIds.Contains(bot.BotSteamId))
+                {
+                    string safeName = TttTextSanitizer.SanitizeRichText(bot.BotName, 24);
+                    Vector3 worldPos = bot.transform.position + Vector3.up * 2.15f;
+                    dest.Add((worldPos, $"<color=#FF3333>[T]</color> {safeName}"));
+                }
+            }
+        }
+
+        private static void UpdateCurrentReticleTargetName(EnemyHud enemyHud, Player? localPlayer)
+        {
+            if (!IsEnabled || localPlayer == null)
+            {
+                CurrentReticleTargetName = string.Empty;
+                return;
+            }
+
+            // 1. Direct Valheim hover object check for TttBotAvatar or TttCorpseComponent.
+            GameObject? hoverObj = localPlayer.GetHoverObject();
+            if (hoverObj != null)
+            {
+                TttBotAvatar? bot = hoverObj.GetComponentInParent<TttBotAvatar>();
+                if (bot != null && bot.gameObject.activeInHierarchy)
+                {
+                    CurrentReticleTargetName = TttTextSanitizer.SanitizeRichText(bot.BotName, 36);
+                    return;
+                }
+
+                TttCorpseComponent? corpse = hoverObj.GetComponentInParent<TttCorpseComponent>();
+                if (corpse != null)
+                {
+                    CurrentReticleTargetName = TttTextSanitizer.SanitizeRichText(corpse.GetHoverName(), 36);
+                    return;
+                }
+            }
+
+            // 2. Camera reticle aim check against active visible players & TttBotAvatars.
+            Vector3 refPoint;
+            Vector3 aimForward;
+            if (GameCamera.instance != null)
+            {
+                refPoint = GameCamera.instance.transform.position;
+                aimForward = GameCamera.instance.transform.forward;
+            }
+            else if (!localPlayer.IsDead())
+            {
+                refPoint = localPlayer.GetHeadPoint();
+                aimForward = localPlayer.GetLookDir();
+            }
+            else
+            {
+                CurrentReticleTargetName = string.Empty;
+                return;
+            }
+
+            Vector3 aimNorm = aimForward.normalized;
+            TttConfigSnapshotPacket cfg = TttEffectiveConfig.Current;
+            float maxDist = cfg.NameplateMaxDistance > 0.1f ? cfg.NameplateMaxDistance : TttConstants.NameplateMaxDistance;
+            if ((TttHudOverlay.CurrentRoundState.ActiveMutators & RoundMutator.NiflheimDenseMist) != 0)
+            {
+                maxDist = Mathf.Min(maxDist, DenseMistNameplateMaxDistanceMeters);
+            }
+
+            float minDot = cfg.NameplateMinAimDot > 0f ? Mathf.Min(cfg.NameplateMinAimDot, 0.96f) : 0.96f;
+            float bestDot = minDot;
+            string bestName = string.Empty;
+
+            if (enemyHud != null && enemyHud.m_huds != null)
+            {
+                foreach (EnemyHud.HudData hud in enemyHud.m_huds.Values)
+                {
+                    if (hud == null || !(hud.m_character is Player target) || target == localPlayer || target.IsDead())
+                    {
+                        continue;
+                    }
+
+                    bool resolved = TryGetCachedPlayerInfo(target, out ulong sid, out string safeName);
+                    if (resolved)
+                    {
+                        bool isFellowTraitor = _localRole == TttRole.Traitor && FellowTraitorIds.Contains(sid);
+                        if (DisguisedSteamIds.Contains(sid) && !isFellowTraitor)
+                        {
+                            continue;
+                        }
+                    }
+
+                    Vector3 toTarget = target.GetHeadPoint() - refPoint;
+                    float dist = toTarget.magnitude;
+                    if (dist <= 0.05f || dist > maxDist)
+                    {
+                        continue;
+                    }
+
+                    if (resolved && CloakedHunterSteamIds.Contains(sid) && dist > HunterCloakRevealDistanceMeters)
+                    {
+                        continue;
+                    }
+
+                    float dot = Vector3.Dot(aimNorm, toTarget / dist);
+                    if (dot > bestDot && HasLineOfSight(refPoint, target.GetHeadPoint(), localPlayer, target))
+                    {
+                        bestDot = dot;
+                        bestName = safeName;
+                    }
+                }
+            }
+
+            RefreshBotAvatarCacheIfNeeded();
+            for (int i = 0; i < CachedBotAvatars.Count; i++)
+            {
+                TttBotAvatar bot = CachedBotAvatars[i];
+                if (bot == null || !bot.gameObject.activeInHierarchy)
+                {
+                    continue;
+                }
+
+                Vector3 botHead = bot.transform.position + Vector3.up * 1.45f;
+                Vector3 toBot = botHead - refPoint;
+                float dist = toBot.magnitude;
+                if (dist <= 0.05f || dist > maxDist)
+                {
+                    continue;
+                }
+
+                float dot = Vector3.Dot(aimNorm, toBot / dist);
+                if (dot > bestDot)
+                {
+                    bestDot = dot;
+                    bestName = TttTextSanitizer.SanitizeRichText(bot.BotName, 36);
+                }
+            }
+
+            CurrentReticleTargetName = bestName;
+        }
+
         [HarmonyPatch(typeof(EnemyHud), nameof(EnemyHud.TestShow), new[] { typeof(Character), typeof(bool) })]
         public static class EnemyHudTestShowPatch
         {
@@ -1105,6 +1288,7 @@ namespace ValheimTTT.UI
             {
                 if (!IsEnabled || __instance == null || __instance.m_huds == null)
                 {
+                    CurrentReticleTargetName = string.Empty;
                     if (DetectiveHalos.Count > 0) ClearAllDetectiveHalos();
                     if (PhantomSmokeEffects.Count > 0) ClearAllPhantomSmokeEffects();
                     if (InfectedMiasmaEffects.Count > 0) ClearAllInfectedMiasmaEffects();
@@ -1116,6 +1300,7 @@ namespace ValheimTTT.UI
                 UpdatePhantomSmokeEffects();
                 UpdateInfectedMiasmaEffects();
                 UpdateCloakedHunterVisuals();
+                UpdateCurrentReticleTargetName(__instance, player);
 
                 foreach (EnemyHud.HudData hud in __instance.m_huds.Values)
                 {

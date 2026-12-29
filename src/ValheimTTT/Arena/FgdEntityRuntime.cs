@@ -62,7 +62,7 @@ namespace ValheimTTT.Arena
             "ArrowWood"
         };
 
-        private static readonly HashSet<ZDOID> LockedTesterGateZdos = new HashSet<ZDOID>();
+        private static readonly HashSet<(uint UserId, uint Id)> LockedTesterGateZdos = new HashSet<(uint UserId, uint Id)>();
 
         private readonly List<TraitorButtonClientView> _clientTraitorButtons = new List<TraitorButtonClientView>();
         private readonly Dictionary<string, float> _destroyedTrapTagsToRestore = new Dictionary<string, float>(StringComparer.OrdinalIgnoreCase);
@@ -188,14 +188,18 @@ namespace ValheimTTT.Arena
             }
         }
 
-        public static bool IsTesterGateZdoLocked(ZDOID uid) => LockedTesterGateZdos.Contains(uid);
+        public static bool IsTesterGateZdoLocked(uint userId, uint id) =>
+            LockedTesterGateZdos.Contains((userId, id));
+
+        public static bool IsTesterGateZdoLocked(ZDOID uid) =>
+            LockedTesterGateZdos.Contains((unchecked((uint)uid.UserID), uid.ID));
 
         internal static bool IsTesterGateDoorLocked(Door? door)
         {
             if (door == null || LockedTesterGateZdos.Count == 0) return false;
             ZNetView nview = door.m_nview;
             if (nview == null || !nview.IsValid()) return false;
-            return LockedTesterGateZdos.Contains(nview.GetZDO().m_uid);
+            return IsTesterGateZdoLocked(nview.GetZDO().m_uid);
         }
 
         public void ResetAll()
@@ -236,7 +240,7 @@ namespace ValheimTTT.Arena
             _eventsBound = true;
 
             SkyArenaManager.Instance.EnsureSubscribed();
-            HandleRoutedRpcFirewall.IsDoorZdoLocked = IsTesterGateZdoLocked;
+            HandleRoutedRpcFirewall.IsDoorZdoLocked = (userId, id) => IsTesterGateZdoLocked(userId, id);
 
             RoundStateMachine.Instance.OnPrepStarted += OnServerPrepStarted;
             RoundStateMachine.Instance.OnPostStarted += OnServerPostStarted;
@@ -833,7 +837,7 @@ namespace ValheimTTT.Arena
 
                 zdo.SetOwner(sessionId);
                 zdo.Set("state", 0);
-                LockedTesterGateZdos.Add(zdo.m_uid);
+                LockedTesterGateZdos.Add((unchecked((uint)zdo.m_uid.UserID), zdo.m_uid.ID));
                 gates.Add(zdo);
 
                 if (ZNetScene.instance != null &&
@@ -866,7 +870,7 @@ namespace ValheimTTT.Arena
                         zdo.SetOwner(sessionId);
                     }
 
-                    LockedTesterGateZdos.Remove(zdo.m_uid);
+                    LockedTesterGateZdos.Remove((unchecked((uint)zdo.m_uid.UserID), zdo.m_uid.ID));
                 }
             }
         }

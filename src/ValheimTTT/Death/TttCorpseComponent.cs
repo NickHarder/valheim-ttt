@@ -1,7 +1,9 @@
 using System;
+using System.Collections;
 using System.Collections.Generic;
 using Jotunn.Managers;
 using UnityEngine;
+using ValheimTTT.Arena;
 using ValheimTTT.Combat;
 using ValheimTTT.Config;
 using ValheimTTT.Core;
@@ -23,6 +25,12 @@ namespace ValheimTTT.Death
         private const float CorpseDragForwardOffsetMeters = 1.6f;
         private const float CorpseDragSendIntervalSeconds = 0.125f; // 8 Hz
         private const float CorpseBagMaxRangeMeters = 4.5f;
+        private const float LedgeFloorCheckOriginOffsetY = 0.4f;
+        private const float LedgeFloorCheckDepthMeters = 1.8f;
+        private const float FallingSyncIntervalSeconds = 0.10f;
+        private const float MaxFallingSyncSeconds = 6.0f;
+
+        private static readonly RaycastHit[] LedgeFloorHits = new RaycastHit[8];
 
         /// <summary>
         /// Populated ONLY for Traitors from server-unicast OnTraitorHazardHintsReceived.
@@ -39,10 +47,13 @@ namespace ValheimTTT.Death
         private int _cachedCorpseUid;
         private float _spawnTime;
         private bool _bodiesPutToSleep;
+        private bool _isFallingToVoid;
+        private Coroutine? _fallingSyncCoroutine;
 
         public static bool LocalCarryingBaggedCorpse { get; private set; }
 
         public int CorpseUid => ResolveCorpseUid();
+        public bool IsFallingToVoid => _isFallingToVoid;
 
         public bool IsConfirmed
         {
@@ -64,6 +75,7 @@ namespace ValheimTTT.Death
             UnicastRpcBus.OnTraitorHazardHintsReceived += HandleTraitorHazardHints;
             UnicastRpcBus.OnRoundStateReceived += HandleRoundStateReceived;
             TttCorpsePrefab.WireClientEvents();
+            SilentDeathPatches.WireClientEvents();
         }
 
         public static void ClearTraitorHazardHints()
@@ -189,18 +201,181 @@ namespace ValheimTTT.Death
             }
         }
 
+        public void StartLedgeFallSync(Vector3 startPos)
+        {
+            if (_isFallingToVoid)
+            {
+                return;
+            }
+
+            _isFallingToVoid = true;
+            _bodiesPutToSleep = false;
+            transform.position = startPos;
+
+            if (_cachedRigidbodies != null)
+            {
+                for (int i = 0; i < _cachedRigidbodies.Length; i++)
+                {
+                    Rigidbody rb = _cachedRigidbodies[i];
+                    if (rb != null)
+                    {
+                        rb.isKinematic = false;
+                        rb.useGravity = true;
+                        rb.WakeUp();
+                    }
+                }
+            }
+
+            if (_fallingSyncCoroutine != null)
+            {
+                StopCoroutine(_fallingSyncCoroutine);
+            }
+
+            _fallingSyncCoroutine = StartCoroutine(FallingSyncCoroutine(startPos));
+        }
+
+        private IEnumerator FallingSyncCoroutine(Vector3 startPos)
+        {
+            int corpseUid = ResolveCorpseUid();
+            if (corpseUid <= 0)
+            {
+                _isFallingToVoid = false;
+                _fallingSyncCoroutine = null;
+                yield break;
+            }
+
+            float arenaY = SkyArenaManager.Instance.IsArenaLoaded
+                ? SkyArenaManager.Instance.GetArenaCenter().y
+                : (TttConfig.Instance?.ArenaElevationY.Value ?? TttConstants.ArenaElevationY);
+            float voidKillY = arenaY - TttConstants.VoidKillPlaneOffset;
+
+            Rigidbody? primaryRb = null;
+            if (_cachedRigidbodies != null)
+            {
+                for (int i = 0; i < _cachedRigidbodies.Length; i++)
+                {
+                    if (_cachedRigidbodies[i] != null)
+                    {
+                        primaryRb = _cachedRigidbodies[i];
+                        break;
+                    }
+                }
+            }
+
+            Vector3 lastSentPos = startPos;
+            Vector3 fallbackPos = startPos;
+            float fallbackVelY = 0f;
+            float elapsed = 0f;
+            float settledSeconds = 0f;
+            bool rbMoved = false;
+            var wait = new WaitForSeconds(FallingSyncIntervalSeconds);
+
+            while (elapsed < MaxFallingSyncSeconds && this != null && gameObject != null)
+            {
+                yield return wait;
+                elapsed += FallingSyncIntervalSeconds;
+
+                if (SilentDeathPatches.LocalRoundPhase != RoundPhase.Active ||
+                    ZNet.instance == null ||
+                    ZRoutedRpc.instance == null)
+                {
+                    break;
+                }
+
+                Vector3 currentPos;
+                if (primaryRb != null)
+                {
+                    Vector3 rbPos = primaryRb.position;
+                    if (!rbMoved && (startPos.y - rbPos.y) > 0.08f)
+                    {
+                        rbMoved = true;
+                    }
+
+                    if (rbMoved || elapsed <= 0.25f)
+                    {
+                        currentPos = rbPos;
+                    }
+                    else
+                    {
+                        // Fallback vertical gravity integration if ragdoll bones stayed frozen/blocked on client.
+                        fallbackVelY += Physics.gravity.y * FallingSyncIntervalSeconds;
+                        fallbackPos.y += fallbackVelY * FallingSyncIntervalSeconds;
+                        transform.position = fallbackPos;
+                        currentPos = fallbackPos;
+                    }
+                }
+                else
+                {
+                    fallbackVelY += Physics.gravity.y * FallingSyncIntervalSeconds;
+                    fallbackPos.y += fallbackVelY * FallingSyncIntervalSeconds;
+                    transform.position = fallbackPos;
+                    currentPos = fallbackPos;
+                }
+
+                if (currentPos.y < voidKillY)
+                {
+                    float disposalY = Mathf.Min(currentPos.y, voidKillY - 1.0f);
+                    UnicastRpcBus.SendCorpseTactical(
+                        CorpseTacticalAction.DragMove,
+                        corpseUid,
+                        currentPos.x,
+                        disposalY,
+                        currentPos.z);
+                    break;
+                }
+
+                UnicastRpcBus.SendCorpseTactical(
+                    CorpseTacticalAction.DragMove,
+                    corpseUid,
+                    currentPos.x,
+                    currentPos.y,
+                    currentPos.z);
+
+                if ((currentPos - lastSentPos).sqrMagnitude < 0.0025f && elapsed >= 0.35f)
+                {
+                    settledSeconds += FallingSyncIntervalSeconds;
+                    if (settledSeconds >= 0.45f)
+                    {
+                        break;
+                    }
+                }
+                else
+                {
+                    settledSeconds = 0f;
+                }
+
+                lastSentPos = currentPos;
+            }
+
+            _isFallingToVoid = false;
+            _fallingSyncCoroutine = null;
+            _spawnTime = Time.time;
+        }
+
         private void OnDisable()
         {
+            if (_fallingSyncCoroutine != null)
+            {
+                StopCoroutine(_fallingSyncCoroutine);
+                _fallingSyncCoroutine = null;
+            }
+            _isFallingToVoid = false;
             ActiveCorpses.Remove(this);
         }
 
         private void OnDestroy()
         {
+            _isFallingToVoid = false;
+            _fallingSyncCoroutine = null;
             ActiveCorpses.Remove(this);
         }
 
         private void Update()
         {
+            if (_isFallingToVoid)
+            {
+                return;
+            }
             if (!_bodiesPutToSleep && Time.time - _spawnTime >= RagdollSleepDelaySeconds)
             {
                 _bodiesPutToSleep = true;
@@ -509,18 +684,91 @@ namespace ValheimTTT.Death
 
                 forward.Normalize();
                 Vector3 targetPos = local.transform.position + forward * CorpseDragForwardOffsetMeters + Vector3.up * 0.25f;
+                SendDragMove(local, active, targetPos);
+            }
 
-                if (Physics.Raycast(targetPos + Vector3.up * 0.75f, Vector3.down, out RaycastHit groundHit, 2.2f, Physics.DefaultRaycastLayers, QueryTriggerInteraction.Ignore))
+            private void SendDragMove(Player local, TttCorpseComponent active, Vector3 targetPos)
+            {
+                int corpseUid = active.CorpseUid;
+                if (corpseUid <= 0)
                 {
-                    targetPos.y = groundHit.point.y + 0.15f;
+                    return;
                 }
 
+                bool hasSolidFloor = TryFindSolidArenaFloorBelow(
+                    targetPos + Vector3.up * LedgeFloorCheckOriginOffsetY,
+                    LedgeFloorCheckDepthMeters,
+                    local.transform,
+                    active.transform,
+                    out RaycastHit groundHit);
+
+                if (hasSolidFloor)
+                {
+                    targetPos.y = groundHit.point.y + 0.15f;
+                    UnicastRpcBus.SendCorpseTactical(
+                        CorpseTacticalAction.DragMove,
+                        corpseUid,
+                        targetPos.x,
+                        targetPos.y,
+                        targetPos.z);
+                    return;
+                }
+
+                // No solid arena floor beneath the dragged corpse: push it over the ledge,
+                // release tether, unfreeze ragdoll rigidbodies, and stream falling coords to server.
                 UnicastRpcBus.SendCorpseTactical(
                     CorpseTacticalAction.DragMove,
-                    _draggingCorpseUid,
+                    corpseUid,
                     targetPos.x,
                     targetPos.y,
                     targetPos.z);
+                _draggingCorpseUid = 0;
+                active.StartLedgeFallSync(targetPos);
+            }
+
+            private static bool TryFindSolidArenaFloorBelow(
+                Vector3 origin,
+                float maxDepth,
+                Transform localRoot,
+                Transform corpseRoot,
+                out RaycastHit bestHit)
+            {
+                bestHit = default;
+                int hitCount = Physics.RaycastNonAlloc(
+                    origin,
+                    Vector3.down,
+                    LedgeFloorHits,
+                    maxDepth,
+                    Physics.DefaultRaycastLayers,
+                    QueryTriggerInteraction.Ignore);
+
+                float closestDist = float.MaxValue;
+                bool found = false;
+                for (int i = 0; i < hitCount; i++)
+                {
+                    RaycastHit hit = LedgeFloorHits[i];
+                    Collider? col = hit.collider;
+                    if (col == null)
+                    {
+                        continue;
+                    }
+
+                    Transform tf = col.transform;
+                    if ((localRoot != null && (tf == localRoot || tf.IsChildOf(localRoot))) ||
+                        (corpseRoot != null && (tf == corpseRoot || tf.IsChildOf(corpseRoot))))
+                    {
+                        continue;
+                    }
+
+                    if (hit.distance < closestDist)
+                    {
+                        closestDist = hit.distance;
+                        bestHit = hit;
+                        found = true;
+                    }
+                }
+
+                return found;
             }
 
             private void HandleCorpseBag(Player local, GameCamera cam)

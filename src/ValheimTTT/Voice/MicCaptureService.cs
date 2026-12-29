@@ -16,6 +16,12 @@ namespace ValheimTTT.Voice
         public bool IsTransmitting { get; private set; }
         public string? SelectedDeviceName { get; set; }
 
+        public bool HasMicrophoneDevice => Microphone.devices != null && Microphone.devices.Length > 0;
+
+        public string MicStatus => HasMicrophoneDevice
+            ? (IsTransmitting ? "TRANSMITTING" : "READY")
+            : "NO MIC";
+
         private OpusCodecWrapper? _codec;
         private AudioClip? _micClip;
         private string? _activeDevice;
@@ -38,11 +44,23 @@ namespace ValheimTTT.Voice
 
         private void OnEnable()
         {
-            StartCapture();
+            TttSessionGate.OnSessionActivationChanged -= HandleSessionActivationChanged;
+            TttSessionGate.OnSessionActivationChanged += HandleSessionActivationChanged;
+
+            if (TttSessionGate.IsActiveSession)
+            {
+                StartCapture();
+            }
+            else
+            {
+                StopCapture();
+            }
         }
 
         private void OnDisable()
         {
+            TttSessionGate.OnSessionActivationChanged -= HandleSessionActivationChanged;
+            FinishTransmissionIfNeeded();
             StopCapture();
             IsTransmitting = false;
             _wasTransmitting = false;
@@ -50,14 +68,38 @@ namespace ValheimTTT.Voice
 
         private void OnDestroy()
         {
+            TttSessionGate.OnSessionActivationChanged -= HandleSessionActivationChanged;
             StopCapture();
             _codec?.Dispose();
             _codec = null;
         }
 
+        private void HandleSessionActivationChanged(bool active)
+        {
+            if (!active)
+            {
+                FinishTransmissionIfNeeded();
+                StopCapture();
+                IsTransmitting = false;
+                _wasTransmitting = false;
+                return;
+            }
+
+            if (isActiveAndEnabled)
+            {
+                StartCapture();
+            }
+        }
+
         public void StartCapture()
         {
-            if (Microphone.devices == null || Microphone.devices.Length == 0)
+            if (!TttSessionGate.IsActiveSession)
+            {
+                StopCapture();
+                return;
+            }
+
+            if (!HasMicrophoneDevice)
             {
                 _micClip = null;
                 _activeDevice = null;
@@ -95,10 +137,19 @@ namespace ValheimTTT.Voice
 
         public void StopCapture()
         {
-            if (!string.IsNullOrEmpty(_activeDevice) && Microphone.IsRecording(_activeDevice))
+            if (!string.IsNullOrEmpty(_activeDevice))
             {
-                Microphone.End(_activeDevice);
+                try
+                {
+                    Microphone.End(_activeDevice);
+                }
+                catch
+                {
+                    // Safe if audio backend is already torn down.
+                }
             }
+
+            _activeDevice = null;
 
             if (_micClip != null)
             {
@@ -116,9 +167,13 @@ namespace ValheimTTT.Voice
         private void Update()
         {
             var cfg = TttConfig.Instance;
-            if (!TttSessionGate.IsActiveOrHeadlessTest)
+            if (!TttSessionGate.IsActiveSession)
             {
                 FinishTransmissionIfNeeded();
+                if (_micClip != null || !string.IsNullOrEmpty(_activeDevice))
+                {
+                    StopCapture();
+                }
                 return;
             }
 

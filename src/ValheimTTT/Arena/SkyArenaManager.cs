@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using HarmonyLib;
+using Jotunn.Managers;
 using UnityEngine;
 using ValheimTTT.Config;
 using ValheimTTT.Core;
@@ -136,6 +137,27 @@ namespace ValheimTTT.Arena
             _prefabLightCache.Clear();
         }
 
+        /// <summary>
+        /// Loads the configured/active sky arena immediately on RoundPhase.Wait session boot
+        /// so Wait-phase players spawn in the sky arena instead of survival Meadows.
+        /// </summary>
+        public void EnsureArenaLoadedForWait(string? preferredArenaName = null)
+        {
+            string arenaName = !string.IsNullOrWhiteSpace(preferredArenaName)
+                ? preferredArenaName!.Trim()
+                : (TttConfig.Instance != null ? TttConfig.Instance.ActiveArenaName.Value : "FjordKeep");
+            if (string.IsNullOrWhiteSpace(arenaName))
+            {
+                arenaName = "FjordKeep";
+            }
+
+            float centerX = TttConfig.Instance != null ? TttConfig.Instance.ArenaCenterX.Value : 0f;
+            float elevationY = TttConfig.Instance != null ? TttConfig.Instance.ArenaElevationY.Value : TttConstants.ArenaElevationY;
+            float centerZ = TttConfig.Instance != null ? TttConfig.Instance.ArenaCenterZ.Value : 0f;
+
+            EnsureArenaLoaded(arenaName, centerX, elevationY, centerZ);
+        }
+
         public void EnsureArenaLoaded(string arenaName, float centerX, float elevationY, float centerZ)
         {
             EnsureSubscribed();
@@ -146,7 +168,7 @@ namespace ValheimTTT.Arena
                 return;
             }
 
-            if (ZNet.instance.IsDedicated())
+            if (ZNet.instance.IsDedicated() || GUIManager.IsHeadless())
             {
                 ZNet.instance.SetReferencePosition(new Vector3(centerX, elevationY, centerZ));
             }
@@ -298,7 +320,7 @@ namespace ValheimTTT.Arena
                 return 0;
             }
 
-            if (ZNet.instance.IsDedicated())
+            if (ZNet.instance.IsDedicated() || GUIManager.IsHeadless())
             {
                 ZNet.instance.SetReferencePosition(new Vector3(centerX, elevationY, centerZ));
             }
@@ -857,7 +879,7 @@ namespace ValheimTTT.Arena
 
         internal static bool IsViewerInSkyArena()
         {
-            if (ZNet.instance != null && ZNet.instance.IsDedicated())
+            if ((ZNet.instance != null && ZNet.instance.IsDedicated()) || GUIManager.IsHeadless())
             {
                 return false;
             }

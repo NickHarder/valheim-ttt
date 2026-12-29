@@ -16,11 +16,22 @@ namespace ValheimTTT.Server
             "DrakkarSkyFleet"
         };
 
+        public static readonly TttGameMode[] DefaultAllowedGameModes =
+        {
+            TttGameMode.ClassicTtt,
+            TttGameMode.Murder,
+            TttGameMode.Infection,
+            TttGameMode.Hunter,
+            TttGameMode.Duel
+        };
+
         public const string RandomOptionLabel = "Random";
         private const int MaxExplicitCandidates = 3;
 
         private readonly List<string> _pool = new List<string>(DefaultBuiltInArenas);
         private readonly Dictionary<ulong, int> _votes = new Dictionary<ulong, int>();
+        private readonly Dictionary<ulong, int> _modeVotes = new Dictionary<ulong, int>();
+        private TttGameMode[] _modeVoteCandidates = Array.Empty<TttGameMode>();
 
         public IReadOnlyList<string> Pool => _pool;
         public string CurrentArenaName { get; private set; } = DefaultBuiltInArenas[0];
@@ -31,6 +42,9 @@ namespace ValheimTTT.Server
         public string[] CandidateArenas { get; private set; } = Array.Empty<string>();
         public string LastWinningArena { get; private set; } = string.Empty;
         public IReadOnlyDictionary<ulong, int> PlayerVotes => _votes;
+        public bool IsModeVoteOpen { get; private set; }
+        public TttGameMode LastWinningMode { get; private set; } = TttGameMode.ClassicTtt;
+        public IReadOnlyDictionary<ulong, int> ModeVotes => _modeVotes;
 
         public void Configure(
             string? rotationCsv,
@@ -119,6 +133,179 @@ namespace ValheimTTT.Server
                     LastWinningArena = string.Empty;
                 }
             }
+        }
+
+        public static List<TttGameMode> ParseAllowedGameModes(string? allowedModesCsv)
+        {
+            var result = new List<TttGameMode>(DefaultAllowedGameModes.Length);
+            if (!string.IsNullOrWhiteSpace(allowedModesCsv))
+            {
+                var seen = new HashSet<TttGameMode>();
+                string[] tokens = allowedModesCsv!.Split(new[] { ',', ';' }, StringSplitOptions.RemoveEmptyEntries);
+                for (int i = 0; i < tokens.Length; i++)
+                {
+                    string token = tokens[i].Trim();
+                    if (token.Length == 0)
+                    {
+                        continue;
+                    }
+
+                    TttGameMode parsed;
+                    if (string.Equals(token, "classic", StringComparison.OrdinalIgnoreCase) ||
+                        string.Equals(token, "ttt", StringComparison.OrdinalIgnoreCase))
+                    {
+                        parsed = TttGameMode.ClassicTtt;
+                    }
+                    else if (!Enum.TryParse(token, ignoreCase: true, out parsed) ||
+                             !Enum.IsDefined(typeof(TttGameMode), parsed))
+                    {
+                        continue;
+                    }
+
+                    if (seen.Add(parsed))
+                    {
+                        result.Add(parsed);
+                    }
+                }
+            }
+
+            if (result.Count == 0)
+            {
+                for (int i = 0; i < DefaultAllowedGameModes.Length; i++)
+                {
+                    result.Add(DefaultAllowedGameModes[i]);
+                }
+            }
+
+            return result;
+        }
+
+        public void StartModeVote(string? allowedModesCsv, TttGameMode currentMode)
+        {
+            _modeVotes.Clear();
+            List<TttGameMode> allowed = ParseAllowedGameModes(allowedModesCsv);
+            if (allowed.Count >= 2)
+            {
+                _modeVoteCandidates = allowed.ToArray();
+                IsModeVoteOpen = true;
+            }
+            else
+            {
+                _modeVoteCandidates = Array.Empty<TttGameMode>();
+                IsModeVoteOpen = false;
+                LastWinningMode = allowed.Count == 1 ? allowed[0] : currentMode;
+            }
+        }
+
+        public bool CastModeVote(ulong steamId, int optionIndex)
+        {
+            if (steamId == 0UL ||
+                !IsModeVoteOpen ||
+                optionIndex < 0 ||
+                optionIndex >= _modeVoteCandidates.Length)
+            {
+                return false;
+            }
+
+            _modeVotes[steamId] = optionIndex;
+            return true;
+        }
+
+        public List<string> GetModeVoteCandidates()
+        {
+            var list = new List<string>(_modeVoteCandidates.Length);
+            if (!IsModeVoteOpen || _modeVoteCandidates.Length == 0)
+            {
+                return list;
+            }
+
+            for (int i = 0; i < _modeVoteCandidates.Length; i++)
+            {
+                list.Add(_modeVoteCandidates[i].ToString());
+            }
+
+            return list;
+        }
+
+        public int[] GetModeVoteTallies()
+        {
+            if (!IsModeVoteOpen || _modeVoteCandidates.Length == 0)
+            {
+                return Array.Empty<int>();
+            }
+
+            int[] tallies = new int[_modeVoteCandidates.Length];
+            foreach (int option in _modeVotes.Values)
+            {
+                if (option >= 0 && option < tallies.Length)
+                {
+                    tallies[option]++;
+                }
+            }
+
+            return tallies;
+        }
+
+        public TttGameMode ResolveWinningMode(TttGameMode fallback)
+        {
+            return ResolveWinningMode(fallback, rng: null);
+        }
+
+        public TttGameMode ResolveWinningMode(TttGameMode fallback, Random? rng)
+        {
+            if (!IsModeVoteOpen || _modeVoteCandidates.Length == 0)
+            {
+                return fallback;
+            }
+
+            if (_modeVotes.Count == 0)
+            {
+                CloseModeVote();
+                LastWinningMode = fallback;
+                return fallback;
+            }
+
+            int[] tallies = GetModeVoteTallies();
+            int maxVotes = -1;
+            for (int i = 0; i < tallies.Length; i++)
+            {
+                if (tallies[i] > maxVotes)
+                {
+                    maxVotes = tallies[i];
+                }
+            }
+
+            if (maxVotes <= 0)
+            {
+                CloseModeVote();
+                LastWinningMode = fallback;
+                return fallback;
+            }
+
+            var tiedIndices = new List<int>(tallies.Length);
+            for (int i = 0; i < tallies.Length; i++)
+            {
+                if (tallies[i] == maxVotes)
+                {
+                    tiedIndices.Add(i);
+                }
+            }
+
+            int winningIndex = tiedIndices.Count > 1 && rng != null
+                ? tiedIndices[rng.Next(tiedIndices.Count)]
+                : tiedIndices[0];
+
+            TttGameMode chosen = _modeVoteCandidates[winningIndex];
+            CloseModeVote();
+            LastWinningMode = chosen;
+            return chosen;
+        }
+
+        public void CloseModeVote()
+        {
+            IsModeVoteOpen = false;
+            _modeVotes.Clear();
+            _modeVoteCandidates = Array.Empty<TttGameMode>();
         }
 
         public static List<RoundMutator> ParseAllowedMutators(string? allowedMutatorsCsv)
@@ -378,6 +565,7 @@ namespace ValheimTTT.Server
             IsVoteOpen = false;
             _votes.Clear();
             CandidateArenas = Array.Empty<string>();
+            CloseModeVote();
         }
 
         public void Reset()
@@ -387,6 +575,8 @@ namespace ValheimTTT.Server
             _votes.Clear();
             CandidateArenas = Array.Empty<string>();
             LastWinningArena = string.Empty;
+            CloseModeVote();
+            LastWinningMode = TttGameMode.ClassicTtt;
         }
 
         private string[] BuildCandidateList()

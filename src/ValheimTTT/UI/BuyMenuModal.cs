@@ -367,6 +367,12 @@ namespace ValheimTTT.UI
             }
 
             IReadOnlyList<ShopItemDef> catalog = VikingArsenalFactory.GetShopCatalog();
+            bool hasFreeSlot = ShopTransactionService.LocalHasFreeInventorySlot();
+
+            if (!hasFreeSlot)
+            {
+                AddInventoryFullWarningRow();
+            }
 
             bool c4Available = false;
             if (_role == TttRole.Traitor)
@@ -408,13 +414,14 @@ namespace ValheimTTT.UI
                 LocalPurchaseCounts.TryGetValue(item.ItemId, out int bought);
                 bool atLimit = effectiveMax > 0 && bought >= effectiveMax;
                 bool canAfford = _credits >= effectiveCost;
-                bool canBuy = canAfford && !atLimit;
+                bool blockedByInventory = !item.IsPassiveFlag && !hasFreeSlot;
+                bool canBuy = canAfford && !atLimit && !blockedByInventory;
 
                 GameObject row = new GameObject($"ShopRow_{item.ItemId}", typeof(RectTransform), typeof(Image), typeof(Button), typeof(LayoutElement));
                 row.transform.SetParent(_listContainer, false);
 
                 var le = row.GetComponent<LayoutElement>();
-                le.preferredHeight = 56f;
+                le.preferredHeight = 58f;
 
                 var bg = row.GetComponent<Image>();
                 bg.color = canBuy
@@ -447,11 +454,121 @@ namespace ValheimTTT.UI
                 string stockSuffix = (!atLimit && effectiveMax > 1)
                     ? $" <color=#99AABB>({bought}/{effectiveMax})</color>"
                     : string.Empty;
+                string invFullBadge = blockedByInventory && !atLimit
+                    ? " <color=#FF4444><b>[INVENTORY FULL — Drop an item first]</b></color>"
+                    : string.Empty;
                 string titleColor = canBuy ? "#FFFFFF" : "#888888";
                 string descColor = canBuy ? "#CCCCCC" : "#777777";
-                tmp.text = $"{costBadge} <color={titleColor}><b>{item.DisplayName}</b></color>{stockSuffix}\n<size=12><color={descColor}>{item.Description}</color></size>";
+                string liveDesc = BuildLiveItemDescription(item);
+                tmp.text = $"{costBadge} <color={titleColor}><b>{item.DisplayName}</b></color>{stockSuffix}{invFullBadge}\n<size=12><color={descColor}>{liveDesc}</color></size>";
 
                 _itemRows.Add(row);
+            }
+        }
+
+        private static void AddInventoryFullWarningRow()
+        {
+            if (_listContainer == null)
+            {
+                return;
+            }
+
+            var row = new GameObject("ShopRow_InventoryFullWarning", typeof(RectTransform), typeof(Image), typeof(LayoutElement));
+            row.transform.SetParent(_listContainer, false);
+
+            var le = row.GetComponent<LayoutElement>();
+            le.preferredHeight = 36f;
+
+            row.GetComponent<Image>().color = new Color(0.42f, 0.10f, 0.10f, 0.94f);
+
+            var labelGo = new GameObject("WarningLabel", typeof(RectTransform));
+            labelGo.transform.SetParent(row.transform, false);
+            var labelRt = labelGo.GetComponent<RectTransform>();
+            labelRt.anchorMin = Vector2.zero;
+            labelRt.anchorMax = Vector2.one;
+            labelRt.offsetMin = new Vector2(10f, 2f);
+            labelRt.offsetMax = new Vector2(-10f, -2f);
+
+            var tmp = labelGo.AddComponent<TextMeshProUGUI>();
+            tmp.fontSize = 13f;
+            tmp.fontStyle = FontStyles.Bold;
+            tmp.richText = true;
+            tmp.alignment = TextAlignmentOptions.Center;
+            tmp.text = "<color=#FF5555>[INVENTORY FULL — Drop an item first]</color> <color=#DDDDDD>(Passive upgrades still work)</color>";
+
+            _itemRows.Add(row);
+        }
+
+        private static string BuildLiveItemDescription(ShopItemDef item)
+        {
+            TttConfigSnapshotPacket cfg = TttEffectiveConfig.Current;
+            float dmgMult = cfg.WeaponDamageMultiplier > 0f ? cfg.WeaponDamageMultiplier : 1.0f;
+            float hsMult = cfg.HeadshotMultiplier > 0f ? cfg.HeadshotMultiplier : TttConstants.HeadshotMultiplier;
+            int armorVal = Mathf.RoundToInt(cfg.BodyArmorValue > 0f ? cfg.BodyArmorValue : TttConstants.BodyArmorValue);
+            int healPool = Mathf.RoundToInt(cfg.HealingStationPoolHp > 0f ? cfg.HealingStationPoolHp : 200f);
+            int healTick = Mathf.RoundToInt(cfg.HealingStationTickHp > 0f ? cfg.HealingStationTickHp : 10f);
+            int radarSec = Mathf.RoundToInt(cfg.RadarIntervalSeconds > 0f ? cfg.RadarIntervalSeconds : TttConstants.RadarIntervalSeconds);
+            int c4Min = Mathf.RoundToInt(Mathf.Clamp(cfg.C4FuseMinSeconds, 15f, 90f));
+            int c4Max = Mathf.RoundToInt(Mathf.Clamp(Mathf.Max(c4Min, cfg.C4FuseMaxSeconds), c4Min, 120f));
+            string disgKey = (TttConfig.Instance?.DisguiserKeyCode ?? KeyCode.B).ToString();
+            string bagKey = (TttConfig.Instance?.CorpseBagKeyCode ?? KeyCode.J).ToString();
+
+            switch (item.ItemId)
+            {
+                case TttShopItemIds.BodyArmor:
+                    return $"Passive +{armorVal} armor (reduces non-headshot body damage).";
+
+                case TttShopItemIds.SilencedBow:
+                    if (WeaponStatRegistry.TryGet(TttShopItemIds.SilencedBow, out WeaponStatProfile bow))
+                    {
+                        int body = Mathf.RoundToInt(bow.BaseTotalDamage * dmgMult);
+                        int hs = Mathf.RoundToInt(bow.BaseTotalDamage * dmgMult * hsMult);
+                        return $"Suppressed draw/fire SFX, {body} body / {hs} headshot (+24 arrows).";
+                    }
+                    return item.Description;
+
+                case TttShopItemIds.AssassinDagger:
+                    if (WeaponStatRegistry.TryGet(TttShopItemIds.AssassinDagger, out WeaponStatProfile dagger))
+                    {
+                        int front = Mathf.RoundToInt(dagger.BaseTotalDamage * dmgMult);
+                        return $"Single-use silent backstab ({front} frontal / {Mathf.RoundToInt(TttConstants.BackstabDamage)} lethal backstab).";
+                    }
+                    return item.Description;
+
+                case TttShopItemIds.Harpoon:
+                    if (WeaponStatRegistry.TryGet(TttShopItemIds.Harpoon, out WeaponStatProfile harpoon))
+                    {
+                        int melee = Mathf.RoundToInt(harpoon.BaseTotalDamage * dmgMult);
+                        int throwDmg = Mathf.RoundToInt(250f * dmgMult);
+                        return $"Single-use {throwDmg}-damage throwable harpoon (MMB throw; {melee} melee).";
+                    }
+                    return item.Description;
+
+                case TttShopItemIds.FrostCrossbow:
+                    if (WeaponStatRegistry.TryGet(TttShopItemIds.FrostCrossbow, out WeaponStatProfile frost))
+                    {
+                        int dmg = Mathf.RoundToInt(frost.BaseTotalDamage * dmgMult);
+                        return $"2-shot cryo crossbow slowing hit targets by 60% for 4s ({dmg} pierce).";
+                    }
+                    return item.Description;
+
+                case TttShopItemIds.RunicC4:
+                    return $"Timed explosive ({c4Min}-{c4Max}s fuse, armed on placement); defusable by cutting 1 of 4 wires.";
+
+                case TttShopItemIds.Disguiser:
+                    return $"Toggleable stealth ([{disgKey}] key): hides nameplate and health bracket.";
+
+                case TttShopItemIds.Radar:
+                    return $"Passive pulse every {radarSec}s revealing living player positions on HUD.";
+
+                case TttShopItemIds.HealingStation:
+                    return $"Deployable shared {healPool} HP healing pool (+{healTick} HP/s).";
+
+                case TttShopItemIds.CorpseBag:
+                    return $"Passive sack ([{bagKey}] key): conceal & carry an unconfirmed corpse.";
+
+                default:
+                    return item.Description;
             }
         }
 
@@ -651,22 +768,23 @@ namespace ValheimTTT.UI
                 return;
             }
 
-            KeyCode buyKey = TttConfig.Instance?.BuyMenuKeyCode ?? KeyCode.C;
+            KeyCode buyKey = TttConfig.Instance?.BuyMenuKeyCode ?? KeyCode.M;
             if (Input.GetKeyDown(buyKey))
             {
                 Toggle();
             }
 
             KeyCode disgKey = TttConfig.Instance?.DisguiserKeyCode ?? KeyCode.B;
-            if (Input.GetKeyDown(disgKey) && _isAlive && _role == TttRole.Traitor)
+            if (Input.GetKeyDown(disgKey) &&
+                _isAlive &&
+                (_role == TttRole.Traitor || _role == TttRole.Hunter) &&
+                ShopTransactionService.LocalOwnsDisguiser)
             {
                 bool active = ShopTransactionService.ToggleLocalDisguiser();
-                if (ShopTransactionService.LocalOwnsDisguiser)
-                {
-                    Player.m_localPlayer.Message(
-                        MessageHud.MessageType.TopLeft,
-                        active ? "Disguiser: ACTIVE" : "Disguiser: OFF");
-                }
+                string statusMsg = _role == TttRole.Hunter
+                    ? (active ? "Shadow Cloak: ACTIVE" : "Shadow Cloak: OFF")
+                    : (active ? "Disguiser: ACTIVE" : "Disguiser: OFF");
+                Player.m_localPlayer.Message(MessageHud.MessageType.TopLeft, statusMsg);
             }
         }
 
@@ -683,7 +801,9 @@ namespace ValheimTTT.UI
                    TextInput.IsVisible() ||
                    CorpseInspectModal.IsOpen ||
                    ShopTransactionService.TttArsenalRuntime.IsDefuseModalOpen ||
-                   ScoreboardModal.IsPostSummaryInteractive;
+                   ScoreboardModal.IsPostSummaryInteractive ||
+                   TttHostMenuModal.IsOpen ||
+                   TttQuickCalloutWheel.IsOpen;
         }
     }
 }

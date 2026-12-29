@@ -5,19 +5,25 @@ set -euo pipefail
 # .valheim-server/valheim_server_Data/Managed using SteamRE DepotDownloader,
 # or copy them from a local Valheim Managed directory / Steam install.
 #
+# When executed inside the valheim-mods monorepo (i.e. ../scripts/fetch-valheim-managed.sh
+# exists) and LOCAL_ONLY is not set, this script populates/delegates to the shared parent
+# ../.valheim-server directory so sibling mods do not download duplicate Managed DLL copies.
+# Set LOCAL_ONLY=1 to force populating valheim-ttt/.valheim-server instead.
+#
 # Usage:
 #   ./scripts/fetch-valheim-managed.sh [LOCAL_VALHEIM_OR_MANAGED_DIR] [--force]
 #
 # Environment variables:
 #   MANAGED_DIR                Optional local Managed directory to copy DLLs from.
+#   LOCAL_ONLY                 Set to 1/true to ignore parent monorepo shared cache.
 #   DEPOTDOWNLOADER_VERSION    DepotDownloader release tag version (default: 2.7.4).
 #   DEPOTDOWNLOADER_BIN        Optional path to an existing DepotDownloader binary.
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(cd "${SCRIPT_DIR}/.." && pwd)"
+PARENT_ROOT="$(cd "${REPO_ROOT}/.." && pwd)"
+PARENT_FETCH="${PARENT_ROOT}/scripts/fetch-valheim-managed.sh"
 FILELIST="${SCRIPT_DIR}/managed_filelist.txt"
-SERVER_DIR="${REPO_ROOT}/.valheim-server"
-TARGET_DIR="${SERVER_DIR}/valheim_server_Data/Managed"
 TOOLS_DIR="${REPO_ROOT}/.tools/depotdownloader"
 DEPOTDOWNLOADER_VERSION="${DEPOTDOWNLOADER_VERSION:-2.7.4}"
 
@@ -30,7 +36,7 @@ for arg in "$@"; do
       FORCE=true
       ;;
     --help|-h)
-      sed -n '4,14p' "$0" | sed 's/^# \{0,1\}//'
+      sed -n '4,20p' "$0" | sed 's/^# \{0,1\}//'
       exit 0
       ;;
     *)
@@ -43,6 +49,22 @@ for arg in "$@"; do
       ;;
   esac
 done
+
+USE_SHARED_PARENT=false
+if [[ -f "$PARENT_FETCH" ]]; then
+  case "${LOCAL_ONLY:-}" in
+    ""|0|false|FALSE|no|NO)
+      USE_SHARED_PARENT=true
+      ;;
+  esac
+fi
+
+if [[ "$USE_SHARED_PARENT" == true ]]; then
+  SERVER_DIR="${PARENT_ROOT}/.valheim-server"
+else
+  SERVER_DIR="${REPO_ROOT}/.valheim-server"
+fi
+TARGET_DIR="${SERVER_DIR}/valheim_server_Data/Managed"
 
 resolve_managed_source() {
   local candidate="$1"
@@ -66,15 +88,18 @@ resolve_managed_source() {
 
 if [[ "$FORCE" != true && -f "${TARGET_DIR}/assembly_valheim.dll" ]]; then
   DLL_COUNT="$(find "$TARGET_DIR" -maxdepth 1 -name '*.dll' | wc -l | tr -d ' ')"
-  echo "Valheim Managed DLLs already present at ${TARGET_DIR} (${DLL_COUNT} DLLs). Pass --force to refresh."
+  if [[ "$USE_SHARED_PARENT" == true ]]; then
+    echo "Shared monorepo Valheim Managed DLLs already present at ${TARGET_DIR} (${DLL_COUNT} DLLs). Pass --force to refresh or set LOCAL_ONLY=1 for a local copy."
+  else
+    echo "Valheim Managed DLLs already present at ${TARGET_DIR} (${DLL_COUNT} DLLs). Pass --force to refresh."
+  fi
   exit 0
 fi
-
-mkdir -p "$TARGET_DIR"
 
 # 1. Copy from explicit argument or MANAGED_DIR if provided and distinct from TARGET_DIR
 CANDIDATE_SRC="${SOURCE_ARG:-${MANAGED_DIR:-}}"
 if [[ -n "$CANDIDATE_SRC" ]]; then
+  mkdir -p "$TARGET_DIR"
   if RESOLVED_SRC="$(resolve_managed_source "$CANDIDATE_SRC")"; then
     RESOLVED_SRC_REAL="$(cd "$RESOLVED_SRC" && pwd)"
     TARGET_DIR_REAL="$(cd "$TARGET_DIR" && pwd)"
@@ -86,12 +111,19 @@ if [[ -n "$CANDIDATE_SRC" ]]; then
     echo "Error: Could not find assembly_valheim.dll under '${CANDIDATE_SRC}'." >&2
     exit 1
   fi
+elif [[ "$USE_SHARED_PARENT" == true ]] && (command -v DepotDownloader >/dev/null 2>&1 || command -v depotdownloader >/dev/null 2>&1); then
+  # 2a. Delegate directly to the shared monorepo fetch script when DepotDownloader is on PATH
+  echo "Delegating to shared monorepo script: ${PARENT_FETCH}"
+  bash "$PARENT_FETCH"
 else
-  # 2. Download via SteamRE DepotDownloader (anonymous app 896660 / depot 896662)
+  # 2b. Download via SteamRE DepotDownloader (anonymous app 896660 / depot 896662)
+  # Targets shared parent ../.valheim-server inside the monorepo, or local .valheim-server standalone.
   if [[ ! -f "$FILELIST" ]]; then
     echo "Error: Missing filelist at ${FILELIST}" >&2
     exit 1
   fi
+
+  mkdir -p "$TARGET_DIR"
 
   DD_CMD=()
   if [[ -n "${DEPOTDOWNLOADER_BIN:-}" && -x "${DEPOTDOWNLOADER_BIN}" ]]; then

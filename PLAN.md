@@ -500,3 +500,27 @@ Every routed RPC arriving on the server passes through a Prefix patch on `ZRoute
   - [ ] Killing an Innocent produces zero death notification, zero gravestone, persistent `TTT_Corpse` (>30s verified), zero black screen for victim, and instant 6-DOF spectator drone.
   - [ ] Dead player speaking on `2458/UDP` or typing in chat delivers **zero bytes** to living clients; living speaker beyond `30m` delivers **zero bytes**.
   - [ ] Ranged headshot (`<= 0.28m` from `GetHeadPoint()`) deals `2.0x`; Assassin Dagger backstab (`Dot < -0.35f`) deals `999` pierce; Dvergr Tester lights Green/Red correctly; Traitor buttons invisible to Innocents.
+
+---
+
+## v3.1.0 Architecture & Hardening Summary
+
+### New Unicast & Server-Authoritative RPCs
+- **`TTT_BotSync` (S → C)** & **`TTT_BotHit` (C → S)**: Replicates authoritative multiplayer bot states (position, orientation, vitals/brackets, weapon visuals, and Traitor-only `[T]` markers) and validates client-reported bot attacks server-side with full ray-headshot, Karma, Assassin Dagger backstab, and Frost Cryo parity.
+- **`TTT_QuickCallout` (C → S)** & **`TTT_ReceiveQuickCallout` (S → C)**: Delivers `[Z]` 8-slice Tactical Quick-Callout radial selections with crosshair target auto-fill and 28m earshot world pings.
+- **`TTT_ModeVote` (C → S)**: Extends post-round voting into dual Next Arena & Next Game Mode selection gated by `EnableModeVote` and `AllowedGameModes`.
+- **`TTT_WeaponPickup` (C → S)** & **`TTT_StripWeapon` (S → C)**: Synchronizes Murder dropped-crossbow pickups (offset, ammo, blind-pickup fix) and authoritative weapon stripping with inventory-full protection.
+
+### Zero-Console UI & De-Conflicted Controls
+- **`[F6]` Host & Match Setup Wizard**: Full in-game host configuration (mode, arena, mutators, bots, round control) paired with `/ttt ...` chat commands so `-console`/`F5` is never required.
+- **`[F1]` Role & Controls Guide** & **4.5s Role Reveal Objective Splash**: Immediate onboarding for all roles and controls, plus `[Z]` 8-slice Quick-Callout Radial Wheel and post-round chronological event timeline.
+- **De-Conflicted Hotkeys (`M` / `Y`)**: Remapped overlapping shortcuts to `M`/`Y` to prevent keybind collisions with vanilla Valheim and `ValheimPropHunt`.
+
+### Networked Bots & Navigation
+- **`BotWaypointGraph`**: Per-arena waypoint graph driving server-authoritative bot roaming, combat targeting, cover/ledge awareness, and `Wait`-phase sky-arena warmup presence.
+- Bots participate in full combat math (headshots, Karma adjustments, backstabs, Cryo effects) while preserving zero-leak secret isolation (Traitor bot markers visible only to fellow Traitors).
+
+### Dual-Mod Coexistence (`ValheimPropHunt`) & Security Hardening
+- **Sky-Arena Origin `(-4096, 5600, -4096)`**: Relocated default sky-arena coordinates away from `(0, 5600, 0)` so ValheimTTT and `ValheimPropHunt` never overlap spatially, keeping the dead-player holding room offset `+9600m X, +9600m Z` from the active arena origin.
+- **World Activation & Dormancy**: `WorldActivationMode.TttWorldNamesOnly`, `/ttt disable`, and a dormant-safe OS microphone lifecycle ensure zero interference and zero microphone capture outside TTT sessions.
+- **Anti-Cheat & Headless Guards**: Hardened `TTT_FireBombDeploy`, `TTT_DiscombobulatorBlast`, `HasRangedWeapon` firewall checks, `TTT_FrostCryoHit` LOS/proximity checks, zero-leak Traitor-only `TTT_Decoy` sync, `GUIManager.IsHeadless()` guards across all `ZNet.IsDedicated()` checks, and expanded `Mono.Cecil` convention-named Harmony patch auditing with zero reflection-loaded game assemblies in tests.

@@ -100,6 +100,17 @@ namespace ValheimTTT
         {
             if (!active)
             {
+                ShutdownVoiceServices(destroyMic: false);
+                TttBotManager.Instance.ClearClientBotProxies();
+                CorpseInspectModal.Hide();
+                BuyMenuModal.Close();
+                ScoreboardModal.Reset();
+                TttQuickCalloutWheel.Reset();
+                if (!GUIManager.IsHeadless() && Player.m_localPlayer != null)
+                {
+                    HoldingRoomManager.RestoreAndSaveLocalPlayer(Player.m_localPlayer);
+                }
+
                 return;
             }
 
@@ -112,6 +123,7 @@ namespace ValheimTTT
             {
                 TttEffectiveConfig.RefreshFromLocalConfig();
                 EnsureServerStarted();
+                SkyArenaManager.Instance.EnsureArenaLoadedForWait(RoundStateMachine.Instance.Settings.ActiveArenaName);
                 RoundStateMachine.Instance.BroadcastConfigSync();
             }
         }
@@ -152,7 +164,10 @@ namespace ValheimTTT
             fsm.OnServerMidRoundRespawn += HandleServerMidRoundRespawn;
             fsm.OnServerGrantWeaponRequested += HandleServerGrantWeaponRequested;
             fsm.OnConfigSynced += HandleServerConfigSynced;
+            fsm.OnServerWaitLobbyEnsureArena += HandleServerWaitLobbyEnsureArena;
+            fsm.OnLateJoinerSyncDeployedGadgetsRequested += ShopTransactionService.SyncActiveDeployedObjectsToPeer;
 
+            TttBotManager.Instance.Register();
             TttBotManager.Instance.MurderShardPositionsProvider = GetActiveMurderShardPositions;
             TttBotManager.Instance.OnBotCrossedShardPosition += HandleBotCrossedShardPosition;
 
@@ -186,6 +201,8 @@ namespace ValheimTTT
             fsm.OnServerMidRoundRespawn -= HandleServerMidRoundRespawn;
             fsm.OnServerGrantWeaponRequested -= HandleServerGrantWeaponRequested;
             fsm.OnConfigSynced -= HandleServerConfigSynced;
+            fsm.OnServerWaitLobbyEnsureArena -= HandleServerWaitLobbyEnsureArena;
+            fsm.OnLateJoinerSyncDeployedGadgetsRequested -= ShopTransactionService.SyncActiveDeployedObjectsToPeer;
 
             TttBotManager.Instance.MurderShardPositionsProvider = null;
             TttBotManager.Instance.OnBotCrossedShardPosition -= HandleBotCrossedShardPosition;
@@ -206,25 +223,32 @@ namespace ValheimTTT
             TttHudOverlay.EnsureCreated();
             BuyMenuModal.EnsureCreated();
             ScoreboardModal.EnsureCreated();
+            TttHostMenuModal.EnsureCreated();
+            TttQuickCalloutWheel.EnsureCreated();
             FgdEntityRuntime.EnsureInitialized();
             SkyArenaManager.Instance.EnsureSubscribed();
 
             TttHudOverlay.WireEvents();
             BuyMenuModal.WireEvents();
             ScoreboardModal.WireEvents();
+            TttQuickCalloutWheel.WireEvents();
             ShopTransactionService.WireEvents();
             TttCorpseComponent.WireClientEvents();
             TttCorpsePrefab.WireClientEvents();
             SpectatorDronePatches.WireEvents();
+            TttBotManager.Instance.Register();
 
             _voiceClient = new UdpVoiceClient
             {
                 SpeakerPositionResolver = ResolveSpeakerWorldPosition
             };
 
-            EnsureMicCaptureCreated();
+            // Do NOT start OS microphone capture in Awake/WireClientSubsystems;
+            // EnsureMicCaptureCreated() is strictly gated on TttSessionGate.IsActiveSession.
 
+            TttAdminCommands.OnLocalOpenMenuRequested += HandleLocalOpenMenuRequested;
             UnicastRpcBus.OnRoleAssigned += HandleClientRoleAssigned;
+            UnicastRpcBus.OnStripWeaponReceived += HandleClientStripWeaponReceived;
             UnicastRpcBus.OnRoundStateReceived += HandleClientRoundStateReceived;
             UnicastRpcBus.OnEnterSpectatorReceived += HandleClientEnterSpectator;
             UnicastRpcBus.OnTeleportToSpawnReceived += HandleClientTeleportToSpawn;
@@ -253,7 +277,9 @@ namespace ValheimTTT
 
             _clientEventsWired = false;
 
+            TttAdminCommands.OnLocalOpenMenuRequested -= HandleLocalOpenMenuRequested;
             UnicastRpcBus.OnRoleAssigned -= HandleClientRoleAssigned;
+            UnicastRpcBus.OnStripWeaponReceived -= HandleClientStripWeaponReceived;
             UnicastRpcBus.OnRoundStateReceived -= HandleClientRoundStateReceived;
             UnicastRpcBus.OnEnterSpectatorReceived -= HandleClientEnterSpectator;
             UnicastRpcBus.OnTeleportToSpawnReceived -= HandleClientTeleportToSpawn;
@@ -293,17 +319,26 @@ namespace ValheimTTT
 
         private void UpdateVoiceHudLabel(VoiceChannel channel, bool eot)
         {
+            bool hasMic = _micCapture == null || _micCapture.HasMicrophoneDevice;
+            if (!hasMic)
+            {
+                TttHudOverlay.UpdateVoiceStatus("NO MIC");
+                return;
+            }
+
             if (_voiceClient == null ||
                 !_voiceClient.IsConfigured ||
                 (_voiceClient.HasAttemptedHello && !_voiceClient.IsServerReachable))
             {
-                TttHudOverlay.UpdateVoiceStatus("UDP UNREACHABLE");
+                TttHudOverlay.UpdateVoiceStatus(_voiceClient != null
+                    ? _voiceClient.GetConnectionStatusLabel(hasMic)
+                    : "UDP UNREACHABLE");
                 return;
             }
 
             if (eot)
             {
-                TttHudOverlay.UpdateVoiceStatus("READY (UDP)");
+                TttHudOverlay.UpdateVoiceStatus(_voiceClient.GetConnectionStatusLabel(hasMic));
                 return;
             }
 
@@ -330,14 +365,33 @@ namespace ValheimTTT
             }
 
             _voiceStatusSyncAccum = 0f;
+            bool hasMic = _micCapture == null || _micCapture.HasMicrophoneDevice;
+            TttHudOverlay.UpdateVoiceStatus(_voiceClient.GetConnectionStatusLabel(hasMic));
+        }
 
-            if (!_voiceClient.IsConfigured || (_voiceClient.HasAttemptedHello && !_voiceClient.IsServerReachable))
+        private static void HandleServerWaitLobbyEnsureArena()
+        {
+            if (ZNet.instance == null || !ZNet.instance.IsServer())
             {
-                TttHudOverlay.UpdateVoiceStatus("UDP UNREACHABLE");
+                return;
             }
-            else if (_voiceClient.IsServerReachable)
+
+            SkyArenaManager.Instance.EnsureArenaLoadedForWait(RoundStateMachine.Instance.Settings.ActiveArenaName);
+        }
+
+        private static void HandleLocalOpenMenuRequested()
+        {
+            if (!GUIManager.IsHeadless())
             {
-                TttHudOverlay.UpdateVoiceStatus("READY (UDP)");
+                TttHostMenuModal.Toggle();
+            }
+        }
+
+        private static void HandleClientStripWeaponReceived(string prefabName)
+        {
+            if (Player.m_localPlayer != null && !string.IsNullOrWhiteSpace(prefabName))
+            {
+                StripLocalPlayerWeaponPrefab(Player.m_localPlayer, prefabName);
             }
         }
 
@@ -411,6 +465,7 @@ namespace ValheimTTT
                 stackCount: 1);
 
             if (!ZNet.instance.IsDedicated() &&
+                !GUIManager.IsHeadless() &&
                 ZRoutedRpc.instance != null &&
                 Player.m_localPlayer != null &&
                 RoundStateMachine.Instance.TryGetSession(ownerSteamId, out PlayerSessionState owner) &&
@@ -448,7 +503,7 @@ namespace ValheimTTT
 
         private static void HandleServerMidRoundRespawn(ulong steamId, MidRoundRespawnPacket pkt)
         {
-            if (pkt == null || ZNet.instance == null || !ZNet.instance.IsServer() || ZNet.instance.IsDedicated())
+            if (pkt == null || ZNet.instance == null || !ZNet.instance.IsServer() || ZNet.instance.IsDedicated() || GUIManager.IsHeadless())
             {
                 return;
             }
@@ -485,6 +540,7 @@ namespace ValheimTTT
                 if (ZNet.instance != null &&
                     ZNet.instance.IsServer() &&
                     !ZNet.instance.IsDedicated() &&
+                    !GUIManager.IsHeadless() &&
                     ZRoutedRpc.instance == null &&
                     !session.IsBot)
                 {
@@ -500,7 +556,7 @@ namespace ValheimTTT
                 return;
             }
 
-            if (!ZNet.instance.IsDedicated() && ZRoutedRpc.instance == null)
+            if (!ZNet.instance.IsDedicated() && !GUIManager.IsHeadless() && ZRoutedRpc.instance == null)
             {
                 TttEffectiveConfig.ApplyServerSnapshot(snapshot);
                 VikingArsenalFactory.RefreshArsenalStatsFromEffectiveConfig();
@@ -708,7 +764,7 @@ namespace ValheimTTT
             Vector3 spawnPos = new Vector3(spawn.x, spawn.y, spawn.z);
             Quaternion spawnRot = Quaternion.Euler(0f, spawn.yaw, 0f);
 
-            if (!ZNet.instance.IsDedicated() && session.PeerId == ZRoutedRpc.instance.GetServerPeerID())
+            if (!ZNet.instance.IsDedicated() && !GUIManager.IsHeadless() && session.PeerId == ZRoutedRpc.instance.GetServerPeerID())
             {
                 HoldingRoomManager.ApplyServerSpawnTeleport(spawnPos, spawnRot, resetLoadout);
             }
@@ -1069,14 +1125,8 @@ namespace ValheimTTT
             }
 
             _voiceClient.ConfigureAuth(host, udpPort, sessionToken, speakerId);
-            if (!_voiceClient.IsConfigured)
-            {
-                TttHudOverlay.UpdateVoiceStatus("UDP UNREACHABLE");
-            }
-            else
-            {
-                TttHudOverlay.UpdateVoiceStatus("READY (UDP)");
-            }
+            bool hasMic = _micCapture == null || _micCapture.HasMicrophoneDevice;
+            TttHudOverlay.UpdateVoiceStatus(_voiceClient.GetConnectionStatusLabel(hasMic));
         }
 
         private (bool found, Vector3 position) ResolveSpeakerWorldPosition(uint speakerId)
@@ -1284,13 +1334,14 @@ namespace ValheimTTT
                 ShopTransactionService.ResetRoundState();
             }
 
-            // Restore local pre-TTT character snapshot in RAM before teardown while .fch save block remains latched.
+            // Restore and safely save local pre-TTT character snapshot before teardown.
             if (Player.m_localPlayer != null)
             {
-                HoldingRoomManager.TryRestoreCharacterSnapshot(Player.m_localPlayer);
+                HoldingRoomManager.RestoreAndSaveLocalPlayer(Player.m_localPlayer);
             }
 
             FgdEntityRuntime.Instance?.ResetAll();
+            TttBotManager.Instance.ClearClientBotProxies();
             TttBotManager.Instance.Reset();
             ArenaEditorController.ResetOnShutdown();
             SkyArenaManager.Instance.ResetSessionState();
@@ -1303,6 +1354,8 @@ namespace ValheimTTT
             CorpseInspectModal.LocalPlayerRole = TttRole.None;
             BuyMenuModal.Reset();
             ScoreboardModal.Reset();
+            TttHostMenuModal.Reset();
+            TttQuickCalloutWheel.Reset();
             TttHudOverlay.Reset();
             ReticleHealthBracketPatches.Reset();
             ChatIsolationPatches.Reset();
@@ -1337,7 +1390,7 @@ namespace ValheimTTT
                     bool active = TttSessionGate.ActivateServerSession(
                         configEnabled,
                         mode,
-                        ZNet.instance.IsDedicated(),
+                        ZNet.instance.IsDedicated() || GUIManager.IsHeadless(),
                         worldName,
                         TttSessionGate.HasCliOrEnvForceFlag(),
                         TttSessionGate.RuntimeForceEnabled);
@@ -1346,6 +1399,7 @@ namespace ValheimTTT
                     {
                         TttEffectiveConfig.RefreshFromLocalConfig();
                         Instance?.EnsureServerStarted();
+                        SkyArenaManager.Instance.EnsureArenaLoadedForWait(RoundStateMachine.Instance.Settings.ActiveArenaName);
                     }
                 }
 

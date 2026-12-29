@@ -22,8 +22,16 @@ namespace ValheimTTT.Server
     {
         public const string PermissionDeniedMessage = "Admin permission required.";
 
+        public static event Action? OnLocalOpenMenuRequested;
+
         private static bool _rpcSubscribed;
         private static bool _commandsRegistered;
+
+        [MethodImpl(MethodImplOptions.NoInlining)]
+        private static bool IsDedicatedOrHeadlessSafe(ZNet znet)
+        {
+            return znet.IsDedicated() || Jotunn.Managers.GUIManager.IsHeadless();
+        }
 
         /// <summary>
         /// Pure-C# admin permission evaluator (zero Unity/Valheim runtime dependencies).
@@ -57,7 +65,7 @@ namespace ValheimTTT.Server
                 return false;
             }
 
-            bool isDedicated = znet.IsDedicated();
+            bool isDedicated = IsDedicatedOrHeadlessSafe(znet);
             long serverPeerId = routedRpc.GetServerPeerID();
             if (!isDedicated && senderPeerId == serverPeerId)
             {
@@ -283,6 +291,285 @@ namespace ValheimTTT.Server
                 isCheat: false,
                 isNetwork: false,
                 onlyServer: false);
+
+            _ = new Terminal.ConsoleCommand(
+                "ttt_disable",
+                "Deactivate ValheimTTT on the current world, stop rounds, and restore survival state. Admin only.",
+                args =>
+                {
+                    DispatchCommandFromConsole(args.Context, AdminCommandType.EnableWorldTtt, "disable", string.Empty);
+                },
+                isCheat: false,
+                isNetwork: false,
+                onlyServer: false);
+
+            _ = new Terminal.ConsoleCommand(
+                "ttt_stop",
+                "Alias for ttt_disable: deactivate ValheimTTT and restore survival state. Admin only.",
+                args =>
+                {
+                    DispatchCommandFromConsole(args.Context, AdminCommandType.EnableWorldTtt, "disable", string.Empty);
+                },
+                isCheat: false,
+                isNetwork: false,
+                onlyServer: false);
+
+            _ = new Terminal.ConsoleCommand(
+                "ttt_start",
+                "Enable ValheimTTT on the current world and start a round into Prep immediately. Admin only.",
+                args =>
+                {
+                    DispatchCommandFromConsole(args.Context, AdminCommandType.EnableWorldTtt, "start", string.Empty);
+                },
+                isCheat: false,
+                isNetwork: false,
+                onlyServer: false);
+        }
+
+        /// <summary>
+        /// Parses and executes a Valheim chat slash command (/ttt &lt;subcommand&gt; [args] or /ttt_&lt;cmd&gt;)
+        /// so players can control TTT or open the [F6] Host Menu without enabling -console / F5.
+        /// Returns true if the message was a TTT chat command and should be consumed.
+        /// </summary>
+        public static bool TryExecuteChatCommand(string rawText, Action<string> reply)
+        {
+            if (!TryParseChatCommand(
+                    rawText,
+                    out bool isMenuCommand,
+                    out bool isHelpCommand,
+                    out AdminCommandType cmd,
+                    out string arg1,
+                    out string arg2))
+            {
+                return false;
+            }
+
+            if (isHelpCommand)
+            {
+                reply?.Invoke(
+                    "TTT commands: /ttt menu | enable | disable | stop | start | bots <n> | preset <p> | mode <m> | mutator <m> | map <name> | round <restart|end|pause|resume> | config <list|get|set|reload|reset>");
+                return true;
+            }
+
+            if (isMenuCommand)
+            {
+                OnLocalOpenMenuRequested?.Invoke();
+                reply?.Invoke("Toggled ValheimTTT Host Menu [F6].");
+                return true;
+            }
+
+            if (RoundStateMachine.IsValheimAssemblyAvailable())
+            {
+                DispatchChatCommandLiveSafe(cmd, arg1, arg2, reply);
+                return true;
+            }
+
+            (_, string msg) = ExecuteServerAdminCommandCore(
+                RoundStateMachine.Instance,
+                0UL,
+                cmd,
+                arg1,
+                arg2);
+            reply?.Invoke(msg);
+            return true;
+        }
+
+        internal static bool TryParseChatCommand(
+            string? rawText,
+            out bool isMenuCommand,
+            out bool isHelpCommand,
+            out AdminCommandType cmd,
+            out string arg1,
+            out string arg2)
+        {
+            isMenuCommand = false;
+            isHelpCommand = false;
+            cmd = AdminCommandType.EnableWorldTtt;
+            arg1 = string.Empty;
+            arg2 = string.Empty;
+
+            if (string.IsNullOrWhiteSpace(rawText))
+            {
+                return false;
+            }
+
+            string trimmed = rawText!.Trim();
+            if (!trimmed.StartsWith("/ttt", StringComparison.OrdinalIgnoreCase))
+            {
+                return false;
+            }
+
+            string[] tokens = trimmed.Split(new[] { ' ', '\t' }, StringSplitOptions.RemoveEmptyEntries);
+            if (tokens.Length == 0)
+            {
+                return false;
+            }
+
+            string head = tokens[0].ToLowerInvariant();
+            string sub;
+            int argStartIdx;
+
+            if (head == "/ttt")
+            {
+                if (tokens.Length < 2)
+                {
+                    isHelpCommand = true;
+                    return true;
+                }
+
+                sub = tokens[1].ToLowerInvariant();
+                argStartIdx = 2;
+            }
+            else if (head.StartsWith("/ttt_", StringComparison.Ordinal))
+            {
+                sub = head.Substring("/ttt_".Length);
+                argStartIdx = 1;
+            }
+            else
+            {
+                return false;
+            }
+
+            string firstArg = argStartIdx < tokens.Length ? tokens[argStartIdx] : string.Empty;
+            string secondArg = (argStartIdx + 1) < tokens.Length ? JoinTrailingArgs(tokens, argStartIdx + 1) : string.Empty;
+            string allArgs = argStartIdx < tokens.Length ? JoinTrailingArgs(tokens, argStartIdx) : string.Empty;
+
+            switch (sub)
+            {
+                case "help":
+                case "?":
+                    isHelpCommand = true;
+                    return true;
+
+                case "menu":
+                case "ui":
+                case "hostmenu":
+                    isMenuCommand = true;
+                    return true;
+
+                case "enable":
+                    cmd = AdminCommandType.EnableWorldTtt;
+                    arg1 = string.Empty;
+                    arg2 = string.Empty;
+                    return true;
+
+                case "disable":
+                case "stop":
+                    cmd = AdminCommandType.EnableWorldTtt;
+                    arg1 = "disable";
+                    arg2 = string.Empty;
+                    return true;
+
+                case "start":
+                    cmd = AdminCommandType.EnableWorldTtt;
+                    arg1 = "start";
+                    arg2 = string.Empty;
+                    return true;
+
+                case "bots":
+                    if (string.Equals(firstArg, "clear", StringComparison.OrdinalIgnoreCase))
+                    {
+                        cmd = AdminCommandType.ClearBots;
+                        arg1 = string.Empty;
+                    }
+                    else
+                    {
+                        cmd = AdminCommandType.SpawnBots;
+                        arg1 = firstArg;
+                    }
+                    return true;
+
+                case "clearbots":
+                    cmd = AdminCommandType.ClearBots;
+                    return true;
+
+                case "preset":
+                    cmd = AdminCommandType.ApplyPreset;
+                    arg1 = string.IsNullOrEmpty(firstArg) ? "list" : firstArg;
+                    return true;
+
+                case "mode":
+                    cmd = AdminCommandType.SetGameMode;
+                    arg1 = firstArg;
+                    return true;
+
+                case "mutator":
+                    cmd = AdminCommandType.SetMutator;
+                    arg1 = allArgs;
+                    return true;
+
+                case "map":
+                    cmd = AdminCommandType.SetMap;
+                    arg1 = firstArg;
+                    return true;
+
+                case "round":
+                    cmd = AdminCommandType.ControlRound;
+                    arg1 = firstArg;
+                    arg2 = secondArg;
+                    return true;
+
+                case "config":
+                    string cfgSub = string.IsNullOrEmpty(firstArg) ? "list" : firstArg;
+                    cmd = string.Equals(cfgSub, "reload", StringComparison.OrdinalIgnoreCase)
+                        ? AdminCommandType.ReloadConfig
+                        : AdminCommandType.SetConfig;
+                    arg1 = cfgSub;
+                    arg2 = secondArg;
+                    return true;
+
+                case "forcerole":
+                    cmd = AdminCommandType.ForceRole;
+                    arg1 = firstArg;
+                    arg2 = secondArg;
+                    return true;
+
+                case "addcredits":
+                    cmd = AdminCommandType.AddCredits;
+                    arg1 = firstArg;
+                    arg2 = secondArg;
+                    return true;
+
+                default:
+                    isHelpCommand = true;
+                    return true;
+            }
+        }
+
+        [MethodImpl(MethodImplOptions.NoInlining)]
+        private static void DispatchChatCommandLiveSafe(
+            AdminCommandType cmd,
+            string arg1,
+            string arg2,
+            Action<string>? reply)
+        {
+            ZNet? znet = ZNet.instance;
+            ZRoutedRpc? routedRpc = ZRoutedRpc.instance;
+
+            if (znet == null || routedRpc == null)
+            {
+                reply?.Invoke("Must be in an active world to run TTT commands.");
+                return;
+            }
+
+            Vector3 pos = Player.m_localPlayer != null ? Player.m_localPlayer.transform.position : Vector3.zero;
+            float yaw = Player.m_localPlayer != null ? Player.m_localPlayer.transform.eulerAngles.y : 0f;
+
+            if (znet.IsServer())
+            {
+                long serverPeerId = routedRpc.GetServerPeerID();
+                ulong localSteamId = SteamIdResolver.ResolveFromPeerId(serverPeerId);
+                (_, string msg) = ExecuteServerAdminCommandCore(
+                    RoundStateMachine.Instance,
+                    localSteamId,
+                    cmd,
+                    arg1,
+                    arg2);
+                reply?.Invoke(msg);
+                return;
+            }
+
+            UnicastRpcBus.SendAdminCommand(cmd, arg1, arg2, pos.x, pos.y, pos.z, yaw);
         }
 
         private static string JoinTrailingArgs(string[]? args, int startIndex)
@@ -325,7 +612,7 @@ namespace ValheimTTT.Server
                     arg1,
                     arg2);
                 context?.AddString($"[ValheimTTT] {msg}");
-                if (!znet.IsDedicated())
+                if (!IsDedicatedOrHeadlessSafe(znet))
                 {
                     SendAdminReplySafe(serverPeerId, msg);
                 }
@@ -637,6 +924,16 @@ namespace ValheimTTT.Server
 
                 case AdminCommandType.EnableWorldTtt:
                 {
+                    if (string.Equals(safeArg1, "disable", StringComparison.OrdinalIgnoreCase) ||
+                        string.Equals(safeArg1, "stop", StringComparison.OrdinalIgnoreCase) ||
+                        string.Equals(safeArg1, "off", StringComparison.OrdinalIgnoreCase))
+                    {
+                        fsm.DeactivateSessionAndReset();
+                        return (true, "ValheimTTT disabled for this session. Restoring survival state.");
+                    }
+
+                    bool startImmediately = string.Equals(safeArg1, "start", StringComparison.OrdinalIgnoreCase);
+
                     bool active;
                     if (fsm.CanSendNetwork)
                     {
@@ -656,6 +953,15 @@ namespace ValheimTTT.Server
                     fsm.Settings.Enabled = true;
                     fsm.MarkConfigDirty();
                     fsm.BroadcastConfigSync();
+
+                    if (startImmediately)
+                    {
+                        fsm.AdminRestartRound();
+                        return (active, active
+                            ? "ValheimTTT enabled and round started into Prep."
+                            : "Failed to enable ValheimTTT for the current world session.");
+                    }
+
                     return (active, active
                         ? "ValheimTTT enabled for the current world session."
                         : "Failed to enable ValheimTTT for the current world session.");
@@ -1036,7 +1342,7 @@ namespace ValheimTTT.Server
             }
 
             string worldName = ZNet.instance != null ? ZNet.instance.GetWorldName() : string.Empty;
-            bool isDedicated = ZNet.instance != null && ZNet.instance.IsDedicated();
+            bool isDedicated = ZNet.instance != null && IsDedicatedOrHeadlessSafe(ZNet.instance);
             return TttSessionGate.ActivateServerSession(worldName, isDedicated, runtimeForce: true);
         }
 

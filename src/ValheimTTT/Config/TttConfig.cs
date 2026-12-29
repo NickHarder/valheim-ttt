@@ -119,6 +119,9 @@ namespace ValheimTTT.Config
         public ConfigEntry<string> InventoryKey { get; }
         public ConfigEntry<string> CorpseDragKey { get; }
         public ConfigEntry<string> CorpseBagKey { get; }
+        public ConfigEntry<string> HostMenuKey { get; }
+        public ConfigEntry<string> HelpKey { get; }
+        public ConfigEntry<string> CalloutWheelKey { get; }
 
         // Cached KeyCodes (parsed once and updated on SettingChanged)
         public UnityEngine.KeyCode BuyMenuKeyCode { get; private set; }
@@ -128,6 +131,9 @@ namespace ValheimTTT.Config
         public UnityEngine.KeyCode TraitorRadioPttKeyCode { get; private set; }
         public UnityEngine.KeyCode CorpseDragKeyCode { get; private set; }
         public UnityEngine.KeyCode CorpseBagKeyCode { get; private set; }
+        public UnityEngine.KeyCode HostMenuKeyCode { get; private set; }
+        public UnityEngine.KeyCode HelpKeyCode { get; private set; }
+        public UnityEngine.KeyCode CalloutWheelKeyCode { get; private set; }
 
         // Parsed enum accessors
         public Core.WorldActivationMode ParsedWorldActivationMode =>
@@ -153,7 +159,7 @@ namespace ValheimTTT.Config
             Enabled = Register(config.Bind("General", "Enabled", true, "Master toggle for ValheimTTT mode."));
             DebugLogSecrets = Register(config.Bind("General", "DebugLogSecrets", false, "Must remain false on live play-blind hosts; enables verbose role/trap logs for automated tests."));
             Preset = Register(config.Bind("General", "Preset", "Classic", "Named ruleset preset (Classic, CasualParty, CompetitiveHardcore, Chaos, Custom)."));
-            WorldActivationMode = Register(config.Bind("General", "WorldActivationMode", "TttWorldsOnly", "World activation guard: TttWorldsOnly (default), DedicatedOnly, or Always."));
+            WorldActivationMode = Register(config.Bind("General", "WorldActivationMode", "TttWorldsOnly", "World activation guard: TttWorldsOnly (default), TttWorldNamesOnly, DedicatedOnly, or Always."));
             BlockWorldSavesInTtt = Register(config.Bind("General", "BlockWorldSavesInTtt", true, "Block overwriting world and character .fch saves while an active TTT session is running."));
 
             // [Rounds]
@@ -464,7 +470,7 @@ namespace ValheimTTT.Config
                     "Max 3D proximity distance in meters.",
                     new AcceptableValueRange<float>(5f, 100f))));
             ProximityPushToTalkKey = Register(config.Bind("Voice", "ProximityPushToTalkKey", "V", "Proximity PTT key (UnityEngine.KeyCode name)."));
-            TraitorRadioPushToTalkKey = Register(config.Bind("Voice", "TraitorRadioPushToTalkKey", "G", "Traitor radio PTT key (UnityEngine.KeyCode name)."));
+            TraitorRadioPushToTalkKey = Register(config.Bind("Voice", "TraitorRadioPushToTalkKey", "Y", "Traitor radio PTT key (UnityEngine.KeyCode name)."));
             UseVoiceActivityDetection = Register(config.Bind("Voice", "UseVoiceActivityDetection", false, "Optional VAD fallback when PTT not held."));
             VadThreshold = Register(config.Bind(
                 "Voice",
@@ -489,14 +495,14 @@ namespace ValheimTTT.Config
             ArenaCenterX = Register(config.Bind(
                 "Arena",
                 "ArenaCenterX",
-                0f,
+                -4096f,
                 new ConfigDescription(
                     "Arena center X coordinate.",
                     new AcceptableValueRange<float>(-10000f, 10000f))));
             ArenaCenterZ = Register(config.Bind(
                 "Arena",
                 "ArenaCenterZ",
-                0f,
+                -4096f,
                 new ConfigDescription(
                     "Arena center Z coordinate.",
                     new AcceptableValueRange<float>(-10000f, 10000f))));
@@ -528,20 +534,26 @@ namespace ValheimTTT.Config
                     new AcceptableValueRange<float>(1.5f, 8.0f))));
 
             // [Controls]
-            BuyMenuKey = Register(config.Bind("Controls", "BuyMenuKey", "C", "Buy menu hotkey (UnityEngine.KeyCode name)."));
+            BuyMenuKey = Register(config.Bind("Controls", "BuyMenuKey", "M", "Buy menu hotkey (UnityEngine.KeyCode name)."));
             DisguiserKey = Register(config.Bind("Controls", "DisguiserKey", "B", "Traitor disguiser toggle hotkey (UnityEngine.KeyCode name)."));
             InventoryKey = Register(config.Bind("Controls", "InventoryKey", "I", "TTT inventory / equipment hotkey (UnityEngine.KeyCode name)."));
             CorpseDragKey = Register(config.Bind("Controls", "CorpseDragKey", "H", "Hold to drag/reposition a nearby corpse (2.8m)."));
             CorpseBagKey = Register(config.Bind("Controls", "CorpseBagKey", "J", "Key to bag/hide or dump a corpse with Hel's Shroud Sack."));
+            HostMenuKey = Register(config.Bind("Controls", "HostMenuKey", "F6", "Host control panel hotkey (UnityEngine.KeyCode name)."));
+            HelpKey = Register(config.Bind("Controls", "HelpKey", "F1", "Help & keybind overlay hotkey (UnityEngine.KeyCode name)."));
+            CalloutWheelKey = Register(config.Bind("Controls", "CalloutWheelKey", "Z", "Quick callout radial wheel hotkey (UnityEngine.KeyCode name)."));
 
             RefreshKeyCodes();
-            BuyMenuKey.SettingChanged += (_, _) => BuyMenuKeyCode = ParseKeyCode(BuyMenuKey.Value, UnityEngine.KeyCode.C);
+            BuyMenuKey.SettingChanged += (_, _) => BuyMenuKeyCode = ParseKeyCode(BuyMenuKey.Value, UnityEngine.KeyCode.M);
             DisguiserKey.SettingChanged += (_, _) => DisguiserKeyCode = ParseKeyCode(DisguiserKey.Value, UnityEngine.KeyCode.B);
             InventoryKey.SettingChanged += (_, _) => InventoryKeyCode = ParseKeyCode(InventoryKey.Value, UnityEngine.KeyCode.I);
             ProximityPushToTalkKey.SettingChanged += (_, _) => ProximityPttKeyCode = ParseKeyCode(ProximityPushToTalkKey.Value, UnityEngine.KeyCode.V);
-            TraitorRadioPushToTalkKey.SettingChanged += (_, _) => TraitorRadioPttKeyCode = ParseKeyCode(TraitorRadioPushToTalkKey.Value, UnityEngine.KeyCode.G);
+            TraitorRadioPushToTalkKey.SettingChanged += (_, _) => TraitorRadioPttKeyCode = ParseKeyCode(TraitorRadioPushToTalkKey.Value, UnityEngine.KeyCode.Y);
             CorpseDragKey.SettingChanged += (_, _) => CorpseDragKeyCode = ParseKeyCode(CorpseDragKey.Value, UnityEngine.KeyCode.H);
             CorpseBagKey.SettingChanged += (_, _) => CorpseBagKeyCode = ParseKeyCode(CorpseBagKey.Value, UnityEngine.KeyCode.J);
+            HostMenuKey.SettingChanged += (_, _) => HostMenuKeyCode = ParseKeyCode(HostMenuKey.Value, UnityEngine.KeyCode.F6);
+            HelpKey.SettingChanged += (_, _) => HelpKeyCode = ParseKeyCode(HelpKey.Value, UnityEngine.KeyCode.F1);
+            CalloutWheelKey.SettingChanged += (_, _) => CalloutWheelKeyCode = ParseKeyCode(CalloutWheelKey.Value, UnityEngine.KeyCode.Z);
         }
 
         private ConfigEntry<T> Register<T>(ConfigEntry<T> entry)
@@ -695,7 +707,7 @@ namespace ValheimTTT.Config
             {
                 if (!Enum.TryParse(normalizedValue, ignoreCase: true, out Core.WorldActivationMode parsedMode))
                 {
-                    message = $"Invalid WorldActivationMode '{normalizedValue}'. Valid: TttWorldsOnly, DedicatedOnly, Always.";
+                    message = $"Invalid WorldActivationMode '{normalizedValue}'. Valid: TttWorldsOnly, TttWorldNamesOnly, DedicatedOnly, Always.";
                     return false;
                 }
 
@@ -886,7 +898,13 @@ namespace ValheimTTT.Config
                 HeadshotMultiplier = HeadshotMultiplier.Value,
                 BodyArmorValue = BodyArmorValue.Value,
                 DefaultGameMode = defaultMode,
-                ShopOverrides = ParseShopOverrides(ShopOverridesCsv.Value)
+                ShopOverrides = ParseShopOverrides(ShopOverridesCsv.Value),
+                AllowedGameModesCsv = AllowedGameModes.Value ?? string.Empty,
+                EnableModeVote = EnableModeVote.Value,
+                ActiveGameMode = defaultMode,
+                ActiveMutator = RoundMutator.None,
+                ActiveArenaName = string.IsNullOrWhiteSpace(ActiveArenaName.Value) ? "FjordKeep" : ActiveArenaName.Value.Trim(),
+                BotCount = 0
             };
         }
 
@@ -1053,13 +1071,16 @@ namespace ValheimTTT.Config
 
         private void RefreshKeyCodes()
         {
-            BuyMenuKeyCode = ParseKeyCode(BuyMenuKey.Value, UnityEngine.KeyCode.C);
+            BuyMenuKeyCode = ParseKeyCode(BuyMenuKey.Value, UnityEngine.KeyCode.M);
             DisguiserKeyCode = ParseKeyCode(DisguiserKey.Value, UnityEngine.KeyCode.B);
             InventoryKeyCode = ParseKeyCode(InventoryKey.Value, UnityEngine.KeyCode.I);
             ProximityPttKeyCode = ParseKeyCode(ProximityPushToTalkKey.Value, UnityEngine.KeyCode.V);
-            TraitorRadioPttKeyCode = ParseKeyCode(TraitorRadioPushToTalkKey.Value, UnityEngine.KeyCode.G);
+            TraitorRadioPttKeyCode = ParseKeyCode(TraitorRadioPushToTalkKey.Value, UnityEngine.KeyCode.Y);
             CorpseDragKeyCode = ParseKeyCode(CorpseDragKey.Value, UnityEngine.KeyCode.H);
             CorpseBagKeyCode = ParseKeyCode(CorpseBagKey.Value, UnityEngine.KeyCode.J);
+            HostMenuKeyCode = ParseKeyCode(HostMenuKey.Value, UnityEngine.KeyCode.F6);
+            HelpKeyCode = ParseKeyCode(HelpKey.Value, UnityEngine.KeyCode.F1);
+            CalloutWheelKeyCode = ParseKeyCode(CalloutWheelKey.Value, UnityEngine.KeyCode.Z);
         }
 
         private static UnityEngine.KeyCode ParseKeyCode(string? raw, UnityEngine.KeyCode fallback)

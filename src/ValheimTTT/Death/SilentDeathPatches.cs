@@ -32,14 +32,58 @@ namespace ValheimTTT.Death
             TttWeaponIds.MurderCrossbow
         };
 
+        private static readonly HashSet<string> ServerTrackedWeaponPickups = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
+        {
+            TttWeaponIds.Arbalest,
+            TttWeaponIds.HuntsmanBow,
+            TttWeaponIds.DvergrRepeater,
+            TttWeaponIds.Blunderbuss,
+            TttWeaponIds.Battleaxe,
+            TttWeaponIds.SkirmishSpear,
+            TttWeaponIds.ThrowingKnives,
+            TttWeaponIds.FireBomb,
+            TttWeaponIds.Discombobulator,
+            TttWeaponIds.MurderCrossbow,
+            TttWeaponIds.InstagibCrossbow
+        };
+
         private static RoundPhase _localRoundPhase = RoundPhase.Wait;
         private static int _localDeathReportedRoundId = -1;
         private static float _suppressBlackScreenUntil;
+        private static float _localBlindUntilTime;
+        private static bool _clientEventsWired;
 
         public static bool IsLocalPlayerSpectating { get; set; }
         public static bool IsLocalDeathPending { get; private set; }
         public static bool SuppressBlackScreen { get; set; }
         public static int LocalRoundId { get; set; }
+
+        public static float LocalBlindRemaining =>
+            _localBlindUntilTime > 0f ? Mathf.Max(0f, _localBlindUntilTime - Time.unscaledTime) : 0f;
+
+        public static void WireClientEvents()
+        {
+            if (_clientEventsWired)
+            {
+                return;
+            }
+
+            _clientEventsWired = true;
+            UnicastRpcBus.OnShardProgressReceived -= HandleLocalShardProgress;
+            UnicastRpcBus.OnShardProgressReceived += HandleLocalShardProgress;
+        }
+
+        private static void HandleLocalShardProgress(ShardProgressPacket? pkt)
+        {
+            if (pkt == null)
+            {
+                return;
+            }
+
+            _localBlindUntilTime = pkt.BlindRemainingSeconds > 0f
+                ? Time.unscaledTime + pkt.BlindRemainingSeconds
+                : 0f;
+        }
 
         public static RoundPhase LocalRoundPhase
         {
@@ -68,6 +112,7 @@ namespace ValheimTTT.Death
         {
             IsLocalDeathPending = false;
             _localDeathReportedRoundId = -1;
+            _localBlindUntilTime = 0f;
         }
 
         public static void ClearLocalDeathPending()
@@ -202,11 +247,11 @@ namespace ValheimTTT.Death
             return false;
         }
 
-        private static bool IsRuneShardPickup(GameObject? go)
+        private static string ResolvePickupPrefabName(GameObject? go)
         {
             if (go == null)
             {
-                return false;
+                return string.Empty;
             }
 
             ItemDrop? itemDrop = go.GetComponent<ItemDrop>();
@@ -214,7 +259,37 @@ namespace ValheimTTT.Death
                 ? itemDrop.m_itemData.m_dropPrefab.name
                 : go.name;
 
-            return string.Equals(StripCloneSuffix(prefabName ?? string.Empty), TttWeaponIds.RuneShard, StringComparison.OrdinalIgnoreCase);
+            return StripCloneSuffix(prefabName ?? string.Empty);
+        }
+
+        private static bool IsRuneShardPickup(GameObject? go)
+        {
+            return string.Equals(ResolvePickupPrefabName(go), TttWeaponIds.RuneShard, StringComparison.OrdinalIgnoreCase);
+        }
+
+        private static bool IsMurderCrossbowPickup(GameObject? go)
+        {
+            return string.Equals(ResolvePickupPrefabName(go), TttWeaponIds.MurderCrossbow, StringComparison.OrdinalIgnoreCase);
+        }
+
+        private static bool IsServerTrackedWeaponPickup(string prefabName)
+        {
+            return !string.IsNullOrEmpty(prefabName) && ServerTrackedWeaponPickups.Contains(prefabName);
+        }
+
+        private static bool ShouldAllowProfileSave()
+        {
+            if (TttSessionGate.AllowProfileSaveDuringCleanup)
+            {
+                return true;
+            }
+
+            if (TttConfig.Instance != null && !TttConfig.Instance.BlockWorldSavesInTtt.Value)
+            {
+                return true;
+            }
+
+            return !TttSessionGate.IsProfileSaveBlockedForSession;
         }
 
         [HarmonyPatch(typeof(Player), nameof(Player.CreateTombStone))]
@@ -408,19 +483,50 @@ namespace ValheimTTT.Death
             }
         }
 
-        [HarmonyPatch(typeof(Humanoid), nameof(Humanoid.Pickup), typeof(GameObject), typeof(bool), typeof(bool))]
-        public static class HumanoidPickupModeFilterPatch
+        [HarmonyPatch(typeof(Player), nameof(Player.AutoPickup), new[] { typeof(float) })]
+        public static class PlayerAutoPickupBlindPatch
         {
             [HarmonyPrefix]
-            private static bool Prefix(Humanoid __instance, GameObject go, ref bool __result)
+            private static bool Prefix(Player __instance)
             {
                 if (!IsTttSessionActive || __instance == null || __instance != Player.m_localPlayer)
                 {
                     return true;
                 }
 
+                // Prevent dead/spectating or blinded Murder Lawbringer players from auto-magneting floor drops.
+                if (IsLocalPlayerSpectating || IsLocalDeathPending || LocalBlindRemaining > 0f)
+                {
+                    return false;
+                }
+
+                return true;
+            }
+        }
+
+        [HarmonyPatch(typeof(Humanoid), nameof(Humanoid.Pickup), typeof(GameObject), typeof(bool), typeof(bool))]
+        public static class HumanoidPickupModeFilterPatch
+        {
+            [HarmonyPrefix]
+            private static bool Prefix(Humanoid __instance, GameObject go, ref bool __result, out string __state)
+            {
+                __state = string.Empty;
+                if (!IsTttSessionActive || __instance == null || __instance != Player.m_localPlayer)
+                {
+                    return true;
+                }
+
+                WireClientEvents();
+
                 // Prevent dead/spectating players from picking up items.
                 if (IsLocalPlayerSpectating || IsLocalDeathPending)
+                {
+                    __result = false;
+                    return false;
+                }
+
+                // Block blinded Murder Lawbringer from immediately picking up their dropped Murder Crossbow.
+                if (LocalBlindRemaining > 0f && IsMurderCrossbowPickup(go))
                 {
                     __result = false;
                     return false;
@@ -443,7 +549,30 @@ namespace ValheimTTT.Death
                     return false;
                 }
 
+                string prefabName = ResolvePickupPrefabName(go);
+                if (IsServerTrackedWeaponPickup(prefabName))
+                {
+                    __state = prefabName;
+                }
+
                 return true;
+            }
+
+            [HarmonyPostfix]
+            private static void Postfix(Humanoid __instance, bool __result, string __state)
+            {
+                if (!__result ||
+                    string.IsNullOrEmpty(__state) ||
+                    !IsTttSessionActive ||
+                    __instance == null ||
+                    __instance != Player.m_localPlayer ||
+                    ZNet.instance == null ||
+                    ZRoutedRpc.instance == null)
+                {
+                    return;
+                }
+
+                UnicastRpcBus.SendWeaponPickupToServer(__state);
             }
         }
 
@@ -453,7 +582,7 @@ namespace ValheimTTT.Death
             [HarmonyPrefix]
             private static bool Prefix()
             {
-                return !TttSessionGate.IsProfileSaveBlockedForSession;
+                return ShouldAllowProfileSave();
             }
         }
 
@@ -463,7 +592,7 @@ namespace ValheimTTT.Death
             [HarmonyPrefix]
             private static bool Prefix()
             {
-                return !TttSessionGate.IsProfileSaveBlockedForSession;
+                return ShouldAllowProfileSave();
             }
         }
 
@@ -473,7 +602,7 @@ namespace ValheimTTT.Death
             [HarmonyPrefix]
             private static bool Prefix()
             {
-                return !TttSessionGate.IsProfileSaveBlockedForSession;
+                return ShouldAllowProfileSave();
             }
         }
     }

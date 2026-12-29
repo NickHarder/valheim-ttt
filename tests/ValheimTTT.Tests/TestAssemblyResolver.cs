@@ -8,14 +8,13 @@ namespace ValheimTTT.Tests
 {
     internal static class TestAssemblyResolver
     {
+        // Strictly limit runtime resolution to Unity core value types (e.g. KeyCode/Vector3).
+        // NEVER resolve assembly_valheim or any Valheim game assembly via System.Reflection;
+        // game assemblies are inspected exclusively statically via Mono.Cecil in HookCheckTests.
         private static readonly string[] AllowedPrefixes =
         {
             "UnityEngine",
-            "Unity.",
-            "assembly_",
-            "gui_framework",
-            "Splatform",
-            "com.rlabrecque.steamworks.net"
+            "Unity."
         };
 
         private static string? _managedDir;
@@ -82,8 +81,8 @@ namespace ValheimTTT.Tests
 
             string[] candidates =
             {
-                Path.Combine(repoRoot!, ".valheim-server", "valheim_server_Data", "Managed"),
                 Path.Combine(repoRoot!, "..", ".valheim-server", "valheim_server_Data", "Managed"),
+                Path.Combine(repoRoot!, ".valheim-server", "valheim_server_Data", "Managed"),
                 Path.Combine(repoRoot!, "valheim_server_Data", "Managed")
             };
 

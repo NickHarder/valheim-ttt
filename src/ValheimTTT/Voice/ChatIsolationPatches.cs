@@ -4,6 +4,7 @@ using UnityEngine;
 using ValheimTTT.Config;
 using ValheimTTT.Core;
 using ValheimTTT.Network;
+using ValheimTTT.Server;
 
 namespace ValheimTTT.Voice
 {
@@ -97,17 +98,53 @@ namespace ValheimTTT.Voice
             Chat.instance.AddString(line);
         }
 
+        private static bool IsPropHuntChatCommand(string trimmed)
+        {
+            return trimmed.StartsWith("/ph", StringComparison.OrdinalIgnoreCase) &&
+                   (trimmed.Length == 3 || char.IsWhiteSpace(trimmed[3]) || trimmed[3] == '_');
+        }
+
+        private static bool IsTttChatCommand(string trimmed)
+        {
+            return trimmed.StartsWith("/ttt", StringComparison.OrdinalIgnoreCase) &&
+                   (trimmed.Length == 4 || char.IsWhiteSpace(trimmed[4]) || trimmed[4] == '_');
+        }
+
         [HarmonyPatch(typeof(Chat), nameof(Chat.InputText))]
         [HarmonyPrefix]
         private static bool ChatInputTextPrefix(Chat __instance)
         {
-            if (!IsIsolationActive() || __instance == null || __instance.m_input == null)
+            if (__instance == null || __instance.m_input == null)
             {
                 return true;
             }
 
             string raw = (__instance.m_input.text ?? string.Empty).Trim();
             if (raw.Length == 0)
+            {
+                return true;
+            }
+
+            // Always let Valheim Prop Hunt handle /ph commands cleanly.
+            if (IsPropHuntChatCommand(raw))
+            {
+                return true;
+            }
+
+            // Support /ttt ... commands in normal chat without requiring -console.
+            if (IsTttChatCommand(raw))
+            {
+                bool handled = TttAdminCommands.TryExecuteChatCommand(raw, msg => __instance?.AddString(msg));
+                if (handled || IsIsolationActive())
+                {
+                    __instance.m_input.text = string.Empty;
+                    return false;
+                }
+
+                return true;
+            }
+
+            if (!IsIsolationActive())
             {
                 return true;
             }
@@ -134,6 +171,21 @@ namespace ValheimTTT.Voice
         [HarmonyPrefix]
         private static bool ChatSendTextPrefix(Chat __instance, Talker.Type type, string text)
         {
+            string trimmed = (text ?? string.Empty).Trim();
+
+            // Always let Prop Hunt handle /ph commands cleanly.
+            if (IsPropHuntChatCommand(trimmed))
+            {
+                return true;
+            }
+
+            // Support /ttt ... commands directly in normal chat without -console.
+            if (IsTttChatCommand(trimmed))
+            {
+                TttAdminCommands.TryExecuteChatCommand(trimmed, msg => __instance?.AddString(msg));
+                return false;
+            }
+
             if (!IsIsolationActive())
             {
                 return true;
@@ -144,7 +196,7 @@ namespace ValheimTTT.Voice
                 return false;
             }
 
-            RouteLocalChat(text);
+            RouteLocalChat(text ?? string.Empty);
             return false;
         }
 
@@ -208,7 +260,7 @@ namespace ValheimTTT.Voice
                 return false;
             }
 
-            RouteLocalChat(text);
+            RouteLocalChat(text ?? string.Empty);
             return false;
         }
 

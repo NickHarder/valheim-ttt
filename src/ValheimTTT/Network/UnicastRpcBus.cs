@@ -3,6 +3,7 @@ using System.Collections;
 using System.Collections.Generic;
 using System.IO;
 using System.IO.Compression;
+using System.Runtime.CompilerServices;
 using System.Text;
 using Jotunn.Entities;
 using Jotunn.Managers;
@@ -51,6 +52,9 @@ namespace ValheimTTT.Network
         public static event Action<MidRoundRespawnPacket>? OnMidRoundRespawnReceived;
         public static event Action<ModeAuraSyncPacket>? OnModeAuraSyncReceived;
         public static event Action<ShardProgressPacket>? OnShardProgressReceived;
+        public static event Action<IReadOnlyList<BotSyncEntry>>? OnBotSyncReceived;
+        public static event Action<QuickCalloutPacket>? OnQuickCalloutReceived;
+        public static event Action<string>? OnStripWeaponReceived;
 
         // Server-side events (sender SteamID64 resolved server-side from sender peer ID)
         public static event Action<ulong, int, bool>? OnServerSearchCorpse;
@@ -71,6 +75,16 @@ namespace ValheimTTT.Network
         public static event Action<ulong, float, float, float>? OnServerFireBombDeploy;
         public static event Action<ulong, long, AdminCommandType, string, string, float, float, float, float>? OnServerAdminCommand;
         public static event Action<ulong, uint, uint>? OnServerMisfirePickupClaim;
+        public static event Action<ulong, BotHitRequestPacket>? OnServerBotHit;
+        public static event Action<ulong, int, string, bool>? OnServerQuickCallout;
+        public static event Action<ulong, int>? OnServerModeVote;
+        public static event Action<ulong, string>? OnServerWeaponPickup;
+
+        [MethodImpl(MethodImplOptions.NoInlining)]
+        private static bool IsListenHost()
+        {
+            return ZNet.instance != null && !ZNet.instance.IsDedicated() && !GUIManager.IsHeadless();
+        }
 
         public static bool IsFromServer(long senderPeerId)
         {
@@ -125,6 +139,9 @@ namespace ValheimTTT.Network
             rpc.Register<ZPackage>(TttRpcNames.MidRoundRespawn, HandleMidRoundRespawn);
             rpc.Register<ZPackage>(TttRpcNames.ModeAuraSync, HandleModeAuraSync);
             rpc.Register<ZPackage>(TttRpcNames.ShardProgress, HandleShardProgress);
+            rpc.Register<ZPackage>(TttRpcNames.BotSync, HandleClientBotSync);
+            rpc.Register<ZPackage>(TttRpcNames.ReceiveQuickCallout, HandleClientQuickCallout);
+            rpc.Register<ZPackage>(TttRpcNames.StripWeapon, HandleClientStripWeapon);
 
             if (_roundSummaryRpc == null)
             {
@@ -149,6 +166,10 @@ namespace ValheimTTT.Network
             rpc.Register<ZPackage>(TttRpcNames.FireBombDeploy, HandleServerFireBombDeploy);
             rpc.Register<ZPackage>(TttRpcNames.AdminCommand, HandleServerAdminCommand);
             rpc.Register<ZPackage>(TttRpcNames.MisfirePickupClaim, HandleServerMisfirePickupClaim);
+            rpc.Register<ZPackage>(TttRpcNames.BotHit, HandleServerBotHit);
+            rpc.Register<ZPackage>(TttRpcNames.QuickCallout, HandleServerQuickCallout);
+            rpc.Register<ZPackage>(TttRpcNames.ModeVote, HandleServerModeVote);
+            rpc.Register<ZPackage>(TttRpcNames.WeaponPickup, HandleServerWeaponPickup);
         }
 
         public static void SendToPeer(long peerId, string rpcName, ZPackage pkg)
@@ -401,7 +422,7 @@ namespace ValheimTTT.Network
                 }
             }
 
-            if (!ZNet.instance.IsDedicated())
+            if (IsListenHost())
             {
                 SendTesterResult(ZRoutedRpc.instance.GetServerPeerID(), testerId, isTraitor);
             }
@@ -437,7 +458,7 @@ namespace ValheimTTT.Network
                 }
             }
 
-            if (!ZNet.instance.IsDedicated())
+            if (IsListenHost())
             {
                 SendVoiceDirectory(ZRoutedRpc.instance.GetServerPeerID(), entries);
             }
@@ -467,7 +488,7 @@ namespace ValheimTTT.Network
                 }
             }
 
-            if (!ZNet.instance.IsDedicated())
+            if (IsListenHost())
             {
                 SendDisguiserSync(ZRoutedRpc.instance.GetServerPeerID(), steamId, active);
             }
@@ -493,7 +514,7 @@ namespace ValheimTTT.Network
                 }
             }
 
-            if (!ZNet.instance.IsDedicated())
+            if (IsListenHost())
             {
                 long hostPeerId = ZRoutedRpc.instance.GetServerPeerID();
                 if (shouldSendToPeer(hostPeerId))
@@ -532,7 +553,7 @@ namespace ValheimTTT.Network
                 }
             }
 
-            if (!ZNet.instance.IsDedicated())
+            if (IsListenHost())
             {
                 OnSyncDeployedObjectReceived?.Invoke(uid, normalizedItemId, x, y, z, stateFlag);
             }
@@ -574,7 +595,7 @@ namespace ValheimTTT.Network
                 }
             }
 
-            if (!ZNet.instance.IsDedicated())
+            if (IsListenHost())
             {
                 SendArenaSync(ZRoutedRpc.instance.GetServerPeerID(), pkt);
             }
@@ -660,7 +681,7 @@ namespace ValheimTTT.Network
                 }
             }
 
-            if (!ZNet.instance.IsDedicated())
+            if (IsListenHost())
             {
                 SendMapVoteOptions(ZRoutedRpc.instance.GetServerPeerID(), pkt);
             }
@@ -689,7 +710,7 @@ namespace ValheimTTT.Network
                 }
             }
 
-            if (!ZNet.instance.IsDedicated())
+            if (IsListenHost())
             {
                 SendCorpseBurned(ZRoutedRpc.instance.GetServerPeerID(), corpseUid);
             }
@@ -760,7 +781,7 @@ namespace ValheimTTT.Network
                 }
             }
 
-            if (!ZNet.instance.IsDedicated())
+            if (IsListenHost())
             {
                 SendPhantomHauntSync(ZRoutedRpc.instance.GetServerPeerID(), hauntedSteamIds);
             }
@@ -821,7 +842,7 @@ namespace ValheimTTT.Network
                 }
             }
 
-            if (!ZNet.instance.IsDedicated())
+            if (IsListenHost())
             {
                 SendConfigSync(ZRoutedRpc.instance.GetServerPeerID(), snapshot);
             }
@@ -889,7 +910,7 @@ namespace ValheimTTT.Network
                 }
             }
 
-            if (!ZNet.instance.IsDedicated())
+            if (IsListenHost())
             {
                 SendModeAuraSync(ZRoutedRpc.instance.GetServerPeerID(), pkt);
             }
@@ -940,10 +961,83 @@ namespace ValheimTTT.Network
                 }
             }
 
-            if (!ZNet.instance.IsDedicated())
+            if (IsListenHost())
             {
                 OnRoundSummaryReceived?.Invoke(summary);
             }
+        }
+
+        public static void SendBotSync(long peerId, IReadOnlyList<BotSyncEntry>? bots)
+        {
+            var pkg = new ZPackage();
+            int count = ClampCount(bots?.Count ?? 0);
+            pkg.Write(count);
+            for (int i = 0; i < count; i++)
+            {
+                BotSyncEntry b = bots![i];
+                pkg.Write(b.SteamId);
+                pkg.Write(b.BotIndex);
+                pkg.Write(b.Name ?? string.Empty);
+                pkg.Write(b.PosX);
+                pkg.Write(b.PosY);
+                pkg.Write(b.PosZ);
+                pkg.Write(b.Yaw);
+                pkg.Write(b.IsMoving);
+                pkg.Write(b.IsAlive);
+                pkg.Write(b.WeaponPrefab ?? string.Empty);
+                pkg.Write(b.IsCryoSlowed);
+            }
+
+            SendToPeer(peerId, TttRpcNames.BotSync, pkg);
+        }
+
+        public static void SendBotSyncAll(IReadOnlyList<BotSyncEntry>? bots)
+        {
+            if (ZNet.instance == null || !ZNet.instance.IsServer() || ZRoutedRpc.instance == null)
+            {
+                return;
+            }
+
+            List<ZNetPeer> peers = ZNet.instance.GetPeers();
+            if (peers != null)
+            {
+                for (int i = 0; i < peers.Count; i++)
+                {
+                    SendBotSync(peers[i].m_uid, bots);
+                }
+            }
+
+            if (IsListenHost())
+            {
+                SendBotSync(ZRoutedRpc.instance.GetServerPeerID(), bots);
+            }
+        }
+
+        public static void SendQuickCalloutToPeer(long peerId, QuickCalloutPacket pkt)
+        {
+            if (pkt == null)
+            {
+                return;
+            }
+
+            var pkg = new ZPackage();
+            pkg.Write(pkt.SenderSteamId);
+            pkg.Write(pkt.SenderName ?? string.Empty);
+            pkg.Write(pkt.CalloutId);
+            pkg.Write(pkt.TargetName ?? string.Empty);
+            pkg.Write(pkt.FormattedMessage ?? string.Empty);
+            pkg.Write(pkt.PosX);
+            pkg.Write(pkt.PosY);
+            pkg.Write(pkt.PosZ);
+            pkg.Write(pkt.IsTeamRadio);
+            SendToPeer(peerId, TttRpcNames.ReceiveQuickCallout, pkg);
+        }
+
+        public static void SendStripWeaponToPeer(long peerId, string prefabName)
+        {
+            var pkg = new ZPackage();
+            pkg.Write(prefabName ?? string.Empty);
+            SendToPeer(peerId, TttRpcNames.StripWeapon, pkg);
         }
 
         // ------------------------------------------------------------------
@@ -1100,6 +1194,53 @@ namespace ValheimTTT.Network
             pkg.Write(zdoUserId);
             pkg.Write(zdoId);
             SendToServer(TttRpcNames.MisfirePickupClaim, pkg);
+        }
+
+        public static void SendBotHitToServer(BotHitRequestPacket pkt)
+        {
+            if (pkt == null)
+            {
+                return;
+            }
+
+            var pkg = new ZPackage();
+            pkg.Write(pkt.BotSteamId);
+            pkg.Write(pkt.RawDamage);
+            pkg.Write(pkt.IsRanged);
+            pkg.Write(pkt.OriginX);
+            pkg.Write(pkt.OriginY);
+            pkg.Write(pkt.OriginZ);
+            pkg.Write(pkt.DirX);
+            pkg.Write(pkt.DirY);
+            pkg.Write(pkt.DirZ);
+            pkg.Write(pkt.HitX);
+            pkg.Write(pkt.HitY);
+            pkg.Write(pkt.HitZ);
+            pkg.Write(pkt.WeaponName ?? string.Empty);
+            SendToServer(TttRpcNames.BotHit, pkg);
+        }
+
+        public static void SendQuickCalloutToServer(int calloutId, string targetName, bool isTeamRadio)
+        {
+            var pkg = new ZPackage();
+            pkg.Write(calloutId);
+            pkg.Write(targetName ?? string.Empty);
+            pkg.Write(isTeamRadio);
+            SendToServer(TttRpcNames.QuickCallout, pkg);
+        }
+
+        public static void SendModeVoteToServer(int optionIndex)
+        {
+            var pkg = new ZPackage();
+            pkg.Write(optionIndex);
+            SendToServer(TttRpcNames.ModeVote, pkg);
+        }
+
+        public static void SendWeaponPickupToServer(string prefabName)
+        {
+            var pkg = new ZPackage();
+            pkg.Write(prefabName ?? string.Empty);
+            SendToServer(TttRpcNames.WeaponPickup, pkg);
         }
 
         // ------------------------------------------------------------------
@@ -1853,6 +1994,114 @@ namespace ValheimTTT.Network
             }
         }
 
+        private static void HandleClientBotSync(long sender, ZPackage pkg)
+        {
+            if (sender != ZRoutedRpc.instance.GetServerPeerID()) return;
+            if (pkg == null) return;
+
+            try
+            {
+                int count = ClampCount(pkg.ReadInt());
+                var bots = new List<BotSyncEntry>(count);
+                for (int i = 0; i < count; i++)
+                {
+                    ulong steamId = pkg.ReadULong();
+                    int botIndex = pkg.ReadInt();
+                    string name = ClampString(pkg.ReadString());
+                    float posX = pkg.ReadSingle();
+                    float posY = pkg.ReadSingle();
+                    float posZ = pkg.ReadSingle();
+                    float yaw = pkg.ReadSingle();
+                    bool isMoving = pkg.ReadBool();
+                    bool isAlive = pkg.ReadBool();
+                    string weaponPrefab = ClampString(pkg.ReadString());
+                    bool isCryoSlowed = pkg.ReadBool();
+                    if (!IsValidCoordinate(posX) || !IsValidCoordinate(posY) ||
+                        !IsValidCoordinate(posZ) || !IsValidCoordinate(yaw))
+                    {
+                        continue;
+                    }
+
+                    bots.Add(new BotSyncEntry
+                    {
+                        SteamId = steamId,
+                        BotIndex = botIndex,
+                        Name = name,
+                        PosX = posX,
+                        PosY = posY,
+                        PosZ = posZ,
+                        Yaw = yaw,
+                        IsMoving = isMoving,
+                        IsAlive = isAlive,
+                        WeaponPrefab = weaponPrefab,
+                        IsCryoSlowed = isCryoSlowed
+                    });
+                }
+
+                OnBotSyncReceived?.Invoke(bots);
+            }
+            catch (Exception)
+            {
+                // Malformed packet dropped safely.
+            }
+        }
+
+        private static void HandleClientQuickCallout(long sender, ZPackage pkg)
+        {
+            if (sender != ZRoutedRpc.instance.GetServerPeerID()) return;
+            if (pkg == null) return;
+
+            try
+            {
+                ulong senderSteamId = pkg.ReadULong();
+                string senderName = ClampString(pkg.ReadString());
+                int calloutId = pkg.ReadInt();
+                string targetName = ClampString(pkg.ReadString());
+                string formattedMessage = ClampString(pkg.ReadString());
+                float posX = pkg.ReadSingle();
+                float posY = pkg.ReadSingle();
+                float posZ = pkg.ReadSingle();
+                bool isTeamRadio = pkg.ReadBool();
+                if (!IsValidCoordinate(posX) || !IsValidCoordinate(posY) || !IsValidCoordinate(posZ))
+                {
+                    return;
+                }
+
+                OnQuickCalloutReceived?.Invoke(new QuickCalloutPacket
+                {
+                    SenderSteamId = senderSteamId,
+                    SenderName = senderName,
+                    CalloutId = calloutId,
+                    TargetName = targetName,
+                    FormattedMessage = formattedMessage,
+                    PosX = posX,
+                    PosY = posY,
+                    PosZ = posZ,
+                    IsTeamRadio = isTeamRadio
+                });
+            }
+            catch (Exception)
+            {
+                // Malformed packet dropped safely.
+            }
+        }
+
+        private static void HandleClientStripWeapon(long sender, ZPackage pkg)
+        {
+            if (sender != ZRoutedRpc.instance.GetServerPeerID()) return;
+            if (pkg == null) return;
+
+            try
+            {
+                string prefabName = ClampString(pkg.ReadString());
+                OnStripWeaponReceived?.Invoke(prefabName);
+            }
+            catch (Exception)
+            {
+                // Malformed packet dropped safely.
+            }
+        }
+
         private static void HandleRoundSummaryFallback(long sender, ZPackage pkg)
         {
             if (sender != ZRoutedRpc.instance.GetServerPeerID()) return;
@@ -2237,6 +2486,103 @@ namespace ValheimTTT.Network
             }
         }
 
+        private static void HandleServerBotHit(long sender, ZPackage pkg)
+        {
+            if (!TryAuthenticateServerSender(sender, out ulong steamId) || pkg == null) return;
+
+            try
+            {
+                ulong botSteamId = pkg.ReadULong();
+                float rawDamage = pkg.ReadSingle();
+                bool isRanged = pkg.ReadBool();
+                float originX = pkg.ReadSingle();
+                float originY = pkg.ReadSingle();
+                float originZ = pkg.ReadSingle();
+                float dirX = pkg.ReadSingle();
+                float dirY = pkg.ReadSingle();
+                float dirZ = pkg.ReadSingle();
+                float hitX = pkg.ReadSingle();
+                float hitY = pkg.ReadSingle();
+                float hitZ = pkg.ReadSingle();
+                string weaponName = ClampString(pkg.ReadString());
+                if (!IsValidCoordinate(rawDamage) || rawDamage < 0f ||
+                    !IsValidCoordinate(originX) || !IsValidCoordinate(originY) || !IsValidCoordinate(originZ) ||
+                    !IsValidCoordinate(dirX) || !IsValidCoordinate(dirY) || !IsValidCoordinate(dirZ) ||
+                    !IsValidCoordinate(hitX) || !IsValidCoordinate(hitY) || !IsValidCoordinate(hitZ))
+                {
+                    return;
+                }
+
+                OnServerBotHit?.Invoke(steamId, new BotHitRequestPacket
+                {
+                    BotSteamId = botSteamId,
+                    RawDamage = rawDamage,
+                    IsRanged = isRanged,
+                    OriginX = originX,
+                    OriginY = originY,
+                    OriginZ = originZ,
+                    DirX = dirX,
+                    DirY = dirY,
+                    DirZ = dirZ,
+                    HitX = hitX,
+                    HitY = hitY,
+                    HitZ = hitZ,
+                    WeaponName = weaponName
+                });
+            }
+            catch (Exception)
+            {
+                // Malformed packet dropped safely.
+            }
+        }
+
+        private static void HandleServerQuickCallout(long sender, ZPackage pkg)
+        {
+            if (!TryAuthenticateServerSender(sender, out ulong steamId) || pkg == null) return;
+
+            try
+            {
+                int calloutId = pkg.ReadInt();
+                string targetName = ClampString(pkg.ReadString());
+                bool isTeamRadio = pkg.ReadBool();
+                OnServerQuickCallout?.Invoke(steamId, calloutId, targetName, isTeamRadio);
+            }
+            catch (Exception)
+            {
+                // Malformed packet dropped safely.
+            }
+        }
+
+        private static void HandleServerModeVote(long sender, ZPackage pkg)
+        {
+            if (!TryAuthenticateServerSender(sender, out ulong steamId) || pkg == null) return;
+
+            try
+            {
+                int optionIndex = pkg.ReadInt();
+                OnServerModeVote?.Invoke(steamId, optionIndex);
+            }
+            catch (Exception)
+            {
+                // Malformed packet dropped safely.
+            }
+        }
+
+        private static void HandleServerWeaponPickup(long sender, ZPackage pkg)
+        {
+            if (!TryAuthenticateServerSender(sender, out ulong steamId) || pkg == null) return;
+
+            try
+            {
+                string prefabName = ClampString(pkg.ReadString());
+                OnServerWeaponPickup?.Invoke(steamId, prefabName);
+            }
+            catch (Exception)
+            {
+                // Malformed packet dropped safely.
+            }
+        }
+
         // ------------------------------------------------------------------
         // Gzip RoundSummary Serialization
         // ------------------------------------------------------------------
@@ -2288,6 +2634,21 @@ namespace ValheimTTT.Network
                 writer.Write((byte)summary.ActiveMode);
                 writer.Write((ushort)summary.ActiveMutators);
                 writer.Write(summary.PresetLabel ?? "Classic");
+
+                // Trailing v4 fields: ModeVoteCandidates, ModeVoteTallies
+                int modeCandidateCount = ClampCount(summary.ModeVoteCandidates?.Count ?? 0);
+                writer.Write(modeCandidateCount);
+                for (int i = 0; i < modeCandidateCount; i++)
+                {
+                    writer.Write(summary.ModeVoteCandidates![i] ?? string.Empty);
+                }
+
+                int modeTallyCount = ClampCount(summary.ModeVoteTallies?.Length ?? 0);
+                writer.Write(modeTallyCount);
+                for (int i = 0; i < modeTallyCount; i++)
+                {
+                    writer.Write(summary.ModeVoteTallies![i]);
+                }
             }
 
             byte[] rawBytes = rawStream.ToArray();
@@ -2378,6 +2739,27 @@ namespace ValheimTTT.Network
                 }
             }
 
+            if (rawStream.Position < rawStream.Length)
+            {
+                int modeCandidateCount = ClampCount(reader.ReadInt32());
+                for (int i = 0; i < modeCandidateCount; i++)
+                {
+                    summary.ModeVoteCandidates.Add(ClampString(reader.ReadString()));
+                }
+            }
+
+            if (rawStream.Position < rawStream.Length)
+            {
+                int modeTallyCount = ClampCount(reader.ReadInt32());
+                var tallies = new int[modeTallyCount];
+                for (int i = 0; i < modeTallyCount; i++)
+                {
+                    tallies[i] = reader.ReadInt32();
+                }
+
+                summary.ModeVoteTallies = tallies;
+            }
+
             return summary;
         }
 
@@ -2433,6 +2815,14 @@ namespace ValheimTTT.Network
                     writer.Write(ov?.CreditCost ?? -1);
                     writer.Write(ov?.MaxPerRound ?? -1);
                 }
+
+                // Trailing v3.1 fields: mode/mutator/arena/bot sync
+                writer.Write(snapshot.AllowedGameModesCsv ?? string.Empty);
+                writer.Write(snapshot.EnableModeVote);
+                writer.Write((byte)snapshot.ActiveGameMode);
+                writer.Write((ushort)snapshot.ActiveMutator);
+                writer.Write(snapshot.ActiveArenaName ?? "FjordKeep");
+                writer.Write(snapshot.BotCount);
             }
 
             return stream.ToArray();
@@ -2491,6 +2881,40 @@ namespace ValheimTTT.Network
                         MaxPerRound = reader.ReadInt32()
                     });
                 }
+            }
+
+            if (stream.Position < stream.Length)
+            {
+                snapshot.AllowedGameModesCsv = ClampString(reader.ReadString());
+            }
+
+            if (stream.Position < stream.Length)
+            {
+                snapshot.EnableModeVote = reader.ReadBoolean();
+            }
+
+            if (stream.Position < stream.Length)
+            {
+                snapshot.ActiveGameMode = (TttGameMode)reader.ReadByte();
+            }
+
+            if (stream.Position + 2 <= stream.Length)
+            {
+                snapshot.ActiveMutator = (RoundMutator)reader.ReadUInt16();
+            }
+
+            if (stream.Position < stream.Length)
+            {
+                string arenaName = ClampString(reader.ReadString());
+                if (!string.IsNullOrWhiteSpace(arenaName))
+                {
+                    snapshot.ActiveArenaName = arenaName;
+                }
+            }
+
+            if (stream.Position + 4 <= stream.Length)
+            {
+                snapshot.BotCount = reader.ReadInt32();
             }
 
             return snapshot;

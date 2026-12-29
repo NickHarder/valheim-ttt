@@ -72,7 +72,8 @@ namespace ValheimTTT.Core
     {
         TttWorldsOnly = 0,
         DedicatedOnly = 1,
-        Always = 2
+        Always = 2,
+        TttWorldNamesOnly = 3
     }
 
     public enum CorpseConfirmMode : byte

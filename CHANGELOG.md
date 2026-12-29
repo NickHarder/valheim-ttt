@@ -1,0 +1,57 @@
+# Changelog
+
+All notable changes to **ValheimTTT** are documented in this file.
+
+The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
+and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
+
+## [3.1.0]
+
+### Added
+- **Zero-Console Host & Player UX**:
+  - `[F6]` **Host & Match Setup Wizard** for configuring game mode, arena, mutators, player minimums, bots, and starting/stopping matches directly in-game—zero `-console` / `F5` required.
+  - `[F1]` **Role & Controls Guide** overlay summarizing every role, objective, shop item, and keybind.
+  - `/ttt ...` in-game chat commands for match control, bot management, arena switching, and toggling mod dormancy.
+- **Tactical Quick-Callouts & Onboarding**:
+  - `[Z]` **8-slice Tactical Quick-Callout Radial Wheel** with crosshair target auto-fill and 28m earshot world pings (`TTT_QuickCallout` / `TTT_ReceiveQuickCallout`).
+  - **4.5s Role Reveal Objective Splash** at round start clearly communicating team alignment and win condition.
+  - In-hand `TTT_DnaScanner` **LMB corpse scan** for immediate field DNA sampling.
+- **Network-Replicated Multiplayer Bots**:
+  - Authoritative server-driven multiplayer bots synced via `TTT_BotSync` and `TTT_BotHit` with `BotWaypointGraph` arena navigation.
+  - Full combat & rule parity including ray-headshots, Karma accounting, Assassin Dagger backstabs, Frost Cryo hits, and Traitor-only `[T]` bot markers.
+- **Post-Round Timeline & Dual Voting**:
+  - Chronological **post-round event timeline** detailing kills, identifications, traps, and role outcomes.
+  - Dual **Next Arena & Next Game Mode** voting controlled via `EnableModeVote` and `AllowedGameModes` (`TTT_ModeVote`).
+- **Dual-Mod Coexistence (`ValheimPropHunt`)**:
+  - Relocated default sky-arena origin to `(-4096, 5600, -4096)` so ValheimTTT arenas never collide with Prop Hunt sky spaces.
+  - De-conflicted `M` and `Y` hotkeys, added `WorldActivationMode.TttWorldNamesOnly`, and added `/ttt disable` for clean dormancy in non-TTT worlds.
+  - **Dormant-safe OS microphone** lifecycle so the microphone is never captured while TTT is inactive/dormant.
+
+### Changed
+- **Voice HUD Accuracy**: Updated voice status indicator to accurately reflect `HANDSHAKING...`, `CONNECTED (UDP)`, and `NO MIC` states.
+- **Hunter Kit**: Added Hunter cloak visual identity and recharging dagger/smoke utility kit.
+- **Static Verification & Test Suite**: Expanded `Mono.Cecil` static Harmony patch audit to validate convention-named patch methods and verified zero reflection-loaded game assemblies across all unit tests.
+
+### Fixed
+- **`Wait`-Phase Warmup Lobby**: Players waiting with `< MinPlayers` now spawn inside the sky-arena warmup lobby instead of being stranded in survival Meadows.
+- **Corpse Void Disposal**: Restored ledge gravity on `TTT_Corpse` bodies so corpses knocked off ledges fall cleanly into the void.
+- **Murder Mode Crossbow**: Fixed dropped crossbow spawn offset, ammo replenishment, and blind-pickup reliability (`TTT_WeaponPickup` / `TTT_StripWeapon`).
+- **Inventory & Golden Crossbow Edge Cases**: Added inventory-full protection when granting round/shop weapons and fixed `GoldenCrossbowsOnly` kill-ammo refills.
+
+### Security
+- **Server-Authoritative Anti-Cheat & Zero-Leak Hardening**:
+  - Hardened server validation on `TTT_FireBombDeploy`, `TTT_DiscombobulatorBlast`, `HasRangedWeapon` firewall enforcement, and `TTT_FrostCryoHit` line-of-sight/proximity checks.
+  - Enforced zero-leak Traitor-only synchronization for `TTT_Decoy`.
+  - Added `GUIManager.IsHeadless()` guards alongside every `ZNet.IsDedicated()` check to avoid Valheim 1.0 headless/listen authority traps.
+
+## [3.0.0]
+
+### Added
+- **Initial Valheim 1.0 TTT Release**:
+  - **Zero-Leak Two-Plane Networking**: Server-RAM secrets isolated from `ZDOMan` and transmitted strictly via targeted unicast `ZRoutedRpc` with server-side `HandleRoutedRPC` firewalling and stream-cursor safety.
+  - **5 Game Modes & 5 Chaos Mutators**: Classic TTT plus alternate modes and Chaos mutators for high-replay friend-group sessions.
+  - **Optional Custom Roles**: `Jester`, `Glitch`, and `Phantom` roles alongside Classic Innocent, Detective, and Traitor rosters with anti-repeat weighting and Karma damage scaling.
+  - **18-Item Traitor & Detective Equipment Shop**: Full Viking TTT arsenal and credit economy accessible via the Buy Menu.
+  - **4 Sky Arenas & Arena Builder**: Floating `Y = 5600m` sky arenas with `.fgd` entity support (`info_player_deathmatch`, weapon/ammo spawners, Dvergr Traitor Tester, zero-ZDO Traitor Buttons), fast ownership-claiming ZDO round cleanup, and built-in Arena Builder tooling.
+  - **Persistent Corpses, DNA Tracking & 6-DOF Spectator Drones**: Vanilla `Ragdoll` despawn stripped (`TTT_Corpse`), 3-method Valheim 1.0 `Hoverable` corpse inspection, decaying Detective DNA tracking pings, horizontally offset holding room (`+9600m X, +9600m Z`), zero-blackout transitions, and 6-DOF/orbit spectator drones.
+  - **Embedded 3D Opus Voice (`2458/UDP`)**: Single-DLL `ILRepack`-merged `Concentus` VoIP star relay with low-latency 3D spatial audio (`OnAudioFilterRead`), `30m` server-enforced proximity isolation, Traitor Radio, Spectator Voice, and dual chat (`Talker.Say` + `Chat.SendText`) isolation.

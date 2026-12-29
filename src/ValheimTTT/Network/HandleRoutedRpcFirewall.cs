@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Runtime.CompilerServices;
 using HarmonyLib;
 using UnityEngine;
 using ValheimTTT.Combat;
@@ -71,10 +72,10 @@ namespace ValheimTTT.Network
         public static event Action<ulong, string>? OnVanillaChatBlocked;
 
         /// <summary>
-        /// Optional server-side hook (wired by FgdEntityRuntime) that returns true when a door ZDOID is locked
+        /// Optional server-side hook (wired by FgdEntityRuntime) that returns true when a door ZDOID (UserID, ID) is locked
         /// so remote vanilla UseDoor RPCs cannot bypass containment gates.
         /// </summary>
-        public static Func<ZDOID, bool>? IsDoorZdoLocked;
+        public static Func<uint, uint, bool>? IsDoorZdoLocked;
 
         /// <summary>
         /// Optional server-side hook (wired by ArenaEditorService) that returns true when a peer has active /ttt_edit permission.
@@ -307,6 +308,28 @@ namespace ValheimTTT.Network
                 MaxStandardMeleeDistanceMeters);
         }
 
+        internal static bool IsGlobalRangedAccess(TttGameMode mode, RoundMutator mutators) =>
+            mode == TttGameMode.Duel ||
+            (mutators & RoundMutator.GoldenCrossbowsOnly) != 0;
+
+        internal static bool IsGlobalRangedAccess(RoundStateMachine? fsm) =>
+            fsm != null && IsGlobalRangedAccess(fsm.ActiveGameMode, fsm.ActiveMutators);
+
+        internal static bool HasRangedCapability(PlayerSessionState? session)
+        {
+            if (session == null)
+            {
+                return false;
+            }
+
+            return session.HasRangedWeapon ||
+                   session.HasHarpoon ||
+                   session.HasGoldenCrossbow ||
+                   session.HasFrostCrossbow ||
+                   session.HasFlareGun ||
+                   session.HasMisfireCrossbow;
+        }
+
         /// <summary>
         /// Pure-C# damage security evaluator with dynamic weapon/mode/mutator damage & range envelopes.
         /// </summary>
@@ -327,27 +350,95 @@ namespace ValheimTTT.Network
             bool isRearConeValid,
             float maxMeleeDamage,
             float maxRangedDamage,
-            float maxMeleeDistanceMeters)
+            float maxMeleeDistanceMeters,
+            bool enforceWeaponCapability = false,
+            bool attackerHasRangedWeapon = false,
+            bool hasGlobalRangedAccess = false)
+        {
+            return EvaluateDamageSecurity(
+                phase,
+                senderIsKnownPlayer,
+                senderIsAlive,
+                isSelfTarget,
+                hasAssassinDagger,
+                hasHarpoon,
+                attackerToVictimDistMeters,
+                rawTotalDamage,
+                out validatedDamage,
+                out consumeDagger,
+                out consumeHarpoon,
+                out rejectReasonIsDeadOrPhase,
+                isRanged,
+                isRearConeValid,
+                maxMeleeDamage,
+                maxRangedDamage,
+                maxMeleeDistanceMeters,
+                enforceWeaponCapability,
+                attackerHasRangedWeapon,
+                hasGlobalRangedAccess,
+                out _);
+        }
+
+        /// <summary>
+        /// Pure-C# damage security evaluator with dynamic weapon/mode/mutator envelopes and rejection reason reporting.
+        /// </summary>
+        internal static bool EvaluateDamageSecurity(
+            RoundPhase phase,
+            bool senderIsKnownPlayer,
+            bool senderIsAlive,
+            bool isSelfTarget,
+            bool hasAssassinDagger,
+            bool hasHarpoon,
+            float attackerToVictimDistMeters,
+            float rawTotalDamage,
+            out float validatedDamage,
+            out bool consumeDagger,
+            out bool consumeHarpoon,
+            out bool rejectReasonIsDeadOrPhase,
+            bool isRanged,
+            bool isRearConeValid,
+            float maxMeleeDamage,
+            float maxRangedDamage,
+            float maxMeleeDistanceMeters,
+            bool enforceWeaponCapability,
+            bool attackerHasRangedWeapon,
+            bool hasGlobalRangedAccess,
+            out string rejectReason)
         {
             validatedDamage = 0f;
             consumeDagger = false;
             consumeHarpoon = false;
             rejectReasonIsDeadOrPhase = false;
+            rejectReason = string.Empty;
 
             if (phase != RoundPhase.Active)
             {
                 rejectReasonIsDeadOrPhase = true;
+                rejectReason = "phase_not_active";
                 return false;
             }
 
             if (senderIsKnownPlayer && !senderIsAlive)
             {
                 rejectReasonIsDeadOrPhase = true;
+                rejectReason = "sender_dead";
                 return false;
             }
 
             if (float.IsNaN(rawTotalDamage) || float.IsInfinity(rawTotalDamage) || rawTotalDamage < 0f)
             {
+                rejectReason = "invalid_damage";
+                return false;
+            }
+
+            if (enforceWeaponCapability &&
+                isRanged &&
+                !isSelfTarget &&
+                !attackerHasRangedWeapon &&
+                !hasHarpoon &&
+                !hasGlobalRangedAccess)
+            {
+                rejectReason = "no_ranged_weapon";
                 return false;
             }
 
@@ -408,6 +499,7 @@ namespace ValheimTTT.Network
                     return true;
                 }
 
+                rejectReason = "backstab_unauthorized";
                 return false;
             }
 
@@ -424,6 +516,7 @@ namespace ValheimTTT.Network
             {
                 if (!validDistance || attackerToVictimDistMeters > MaxStandardRangedDistanceMeters)
                 {
+                    rejectReason = "ranged_out_of_range";
                     return false;
                 }
 
@@ -435,6 +528,7 @@ namespace ValheimTTT.Network
 
             if (!validDistance || attackerToVictimDistMeters > maxMeleeDistanceMeters)
             {
+                rejectReason = "melee_out_of_range";
                 return false;
             }
 
@@ -605,8 +699,8 @@ namespace ValheimTTT.Network
             // Block remote UseDoor interactions targeting locked containment gates regardless of sender/owner.
             if (hash == HashUseDoor)
             {
-                Func<ZDOID, bool>? isDoorLocked = IsDoorZdoLocked;
-                if (isDoorLocked != null && isDoorLocked(data.m_targetZDO))
+                Func<uint, uint, bool>? isDoorLocked = IsDoorZdoLocked;
+                if (isDoorLocked != null && isDoorLocked((uint)data.m_targetZDO.UserID, data.m_targetZDO.ID))
                 {
                     return false;
                 }
@@ -1030,7 +1124,11 @@ namespace ValheimTTT.Network
                             isRearConeValid: isRearConeValid,
                             maxMeleeDamage: maxMeleeDamage,
                             maxRangedDamage: maxRangedDamage,
-                            maxMeleeDistanceMeters: maxMeleeDistance))
+                            maxMeleeDistanceMeters: maxMeleeDistance,
+                            enforceWeaponCapability: true,
+                            attackerHasRangedWeapon: HasRangedCapability(senderSession),
+                            hasGlobalRangedAccess: IsGlobalRangedAccess(fsm),
+                            out _))
                     {
                         forwardToVanilla = false;
                         return false;
@@ -1291,6 +1389,12 @@ namespace ValheimTTT.Network
             return false;
         }
 
+        [MethodImpl(MethodImplOptions.NoInlining)]
+        private static bool IsListenHost()
+        {
+            return ZNet.instance != null && !ZNet.instance.IsDedicated() && !Jotunn.Managers.GUIManager.IsHeadless();
+        }
+
         private static Player? FindPlayerForAttacker(PlayerSessionState? session, ZDOID attackerZdo)
         {
             List<Player>? players = Player.GetAllPlayers();
@@ -1301,7 +1405,7 @@ namespace ValheimTTT.Network
 
             long targetPeer = session?.PeerId ?? 0L;
             long serverPeer = ZRoutedRpc.instance != null ? ZRoutedRpc.instance.GetServerPeerID() : 0L;
-            bool isListenHost = ZNet.instance != null && !ZNet.instance.IsDedicated();
+            bool isListenHost = IsListenHost();
 
             for (int i = 0; i < players.Count; i++)
             {
@@ -1364,7 +1468,7 @@ namespace ValheimTTT.Network
 
                     position = p.transform.position;
                     long ownerPeerId = p.GetOwner();
-                    if (ZNet.instance != null && !ZNet.instance.IsDedicated() && p == Player.m_localPlayer && ZRoutedRpc.instance != null)
+                    if (IsListenHost() && p == Player.m_localPlayer && ZRoutedRpc.instance != null)
                     {
                         ownerPeerId = ZRoutedRpc.instance.GetServerPeerID();
                     }
@@ -1380,7 +1484,7 @@ namespace ValheimTTT.Network
             ZNet? znet = ZNet.instance;
             if (znet != null)
             {
-                if (!znet.IsDedicated() && znet.m_characterID == targetZdo && ZRoutedRpc.instance != null)
+                if (IsListenHost() && znet.m_characterID == targetZdo && ZRoutedRpc.instance != null)
                 {
                     if (fsm.TryGetSessionByPeer(ZRoutedRpc.instance.GetServerPeerID(), out PlayerSessionState localSession))
                     {

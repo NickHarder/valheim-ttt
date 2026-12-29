@@ -1,5 +1,6 @@
 using System;
 using HarmonyLib;
+using Jotunn.Managers;
 using UnityEngine;
 using ValheimTTT.Config;
 using ValheimTTT.Core;
@@ -182,6 +183,7 @@ namespace ValheimTTT.Combat
             }
 
             long ownerPeerId = (!ZNet.instance.IsDedicated() &&
+                                !GUIManager.IsHeadless() &&
                                 attackerPlayer == Player.m_localPlayer &&
                                 ZRoutedRpc.instance != null)
                 ? ZRoutedRpc.instance.GetServerPeerID()

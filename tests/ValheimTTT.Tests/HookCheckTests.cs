@@ -15,8 +15,22 @@ namespace ValheimTTT.Tests
             "assembly_valheim",
             "assembly_utils",
             "assembly_guiutils",
+            "assembly_lux",
             "gui_framework",
-            "Splatform"
+            "Splatform",
+            "Unity.TextMeshPro",
+            "com.rlabrecque.steamworks.net"
+        };
+
+        private static readonly HashSet<string> HarmonyConventionHandlerNames = new HashSet<string>(StringComparer.Ordinal)
+        {
+            "Prefix",
+            "Postfix",
+            "Transpiler",
+            "Finalizer",
+            "Prepare",
+            "TargetMethod",
+            "TargetMethods"
         };
 
         // Strict allowlist of public-plane ZDO.Set(string, ...) keys permitted to be written.
@@ -142,6 +156,15 @@ namespace ValheimTTT.Tests
                 }
             }
 
+            foreach (string dllPath in Directory.GetFiles(managedDir, "UnityEngine*.dll", SearchOption.TopDirectoryOnly))
+            {
+                string asmName = Path.GetFileNameWithoutExtension(dllPath);
+                if (!valheimAssemblies.ContainsKey(asmName))
+                {
+                    valheimAssemblies[asmName] = AssemblyDefinition.ReadAssembly(dllPath, readerParams);
+                }
+            }
+
             Assert.True(valheimAssemblies.ContainsKey("assembly_valheim"), "assembly_valheim.dll must be loaded.");
             return (modAssembly, valheimAssemblies);
         }
@@ -158,17 +181,33 @@ namespace ValheimTTT.Tests
                 var classPatches = ExtractHarmonyPatchInfos(type);
                 bool hasTargetMethodProvider = type.Methods.Any(m =>
                     HasCustomAttribute(m, "HarmonyLib.HarmonyTargetMethod") ||
-                    HasCustomAttribute(m, "HarmonyLib.HarmonyTargetMethods"));
+                    HasCustomAttribute(m, "HarmonyLib.HarmonyTargetMethods") ||
+                    (classPatches.Count > 0 &&
+                     (string.Equals(m.Name, "TargetMethod", StringComparison.Ordinal) ||
+                      string.Equals(m.Name, "TargetMethods", StringComparison.Ordinal))));
+
+                int classHandlerCount = 0;
 
                 foreach (var method in type.Methods)
                 {
                     var methodPatches = ExtractHarmonyPatchInfos(method);
-                    bool isPatchHandler =
+                    bool hasExplicitHandlerAttr =
                         HasCustomAttribute(method, "HarmonyLib.HarmonyPrefix") ||
                         HasCustomAttribute(method, "HarmonyLib.HarmonyPostfix") ||
                         HasCustomAttribute(method, "HarmonyLib.HarmonyTranspiler") ||
                         HasCustomAttribute(method, "HarmonyLib.HarmonyFinalizer") ||
                         HasCustomAttribute(method, "HarmonyLib.HarmonyReversePatch") ||
+                        HasCustomAttribute(method, "HarmonyLib.HarmonyPrepare") ||
+                        HasCustomAttribute(method, "HarmonyLib.HarmonyTargetMethod") ||
+                        HasCustomAttribute(method, "HarmonyLib.HarmonyTargetMethods");
+
+                    bool isConventionHandler =
+                        classPatches.Count > 0 &&
+                        HarmonyConventionHandlerNames.Contains(method.Name);
+
+                    bool isPatchHandler =
+                        hasExplicitHandlerAttr ||
+                        isConventionHandler ||
                         methodPatches.Count > 0;
 
                     if (!isPatchHandler)
@@ -176,9 +215,19 @@ namespace ValheimTTT.Tests
                         continue;
                     }
 
+                    classHandlerCount++;
+
                     if (hasTargetMethodProvider && methodPatches.Count == 0 && classPatches.All(p => string.IsNullOrEmpty(p.MethodName) && p.MethodType == null))
                     {
-                        // Target method is dynamically supplied via [HarmonyTargetMethod] / [HarmonyTargetMethods].
+                        // Target method is dynamically supplied via [HarmonyTargetMethod] / [HarmonyTargetMethods] (or convention method).
+                        foreach (var cp in classPatches)
+                        {
+                            if (!string.IsNullOrEmpty(cp.DeclaringTypeFullName) &&
+                                ResolveValheimType(cp.DeclaringTypeFullName!, valheimAssemblies) == null)
+                            {
+                                errors.Add($"{type.FullName}.{method.Name}: Target type '{cp.DeclaringTypeFullName}' not found in Valheim 1.0 assemblies.");
+                            }
+                        }
                         verifiedPatches++;
                         continue;
                     }
@@ -227,11 +276,22 @@ namespace ValheimTTT.Tests
                                 : $"({string.Join(", ", patch.ArgumentTypes)})";
                             errors.Add($"{type.FullName}.{method.Name}: Method '{targetType.FullName}::{expectedMethodName}{sig}' not found in Valheim 1.0.");
                         }
+                        else if (matched.Count > 1 && patch.ArgumentTypes == null)
+                        {
+                            string overloads = string.Join("; ", matched.Select(m =>
+                                $"{m.DeclaringType.FullName}::{m.Name}({string.Join(", ", m.Parameters.Select(p => NormalizeCecilTypeName(p.ParameterType)))})"));
+                            errors.Add($"{type.FullName}.{method.Name}: Ambiguous [HarmonyPatch] on '{targetType.FullName}::{expectedMethodName}' matched {matched.Count} overloads without explicit Type[] ArgumentTypes disambiguation: [{overloads}].");
+                        }
                         else
                         {
                             verifiedPatches++;
                         }
                     }
+                }
+
+                if (classPatches.Count > 0 && classHandlerCount == 0)
+                {
+                    errors.Add($"{type.FullName}: Type carries [HarmonyPatch] but defines zero Harmony patch handlers.");
                 }
             }
 
@@ -453,11 +513,13 @@ namespace ValheimTTT.Tests
             TypeDefinition? rpcBus = modAssembly.MainModule.GetType("ValheimTTT.Network.UnicastRpcBus");
             Assert.NotNull(rpcBus);
 
-            var violations = new List<string>();
-            int checkedHandlers = 0;
-            bool checkedRoundSummaryClient = false;
+            // Ensure IsFromServer helper itself invokes ZRoutedRpc::GetServerPeerID before accepting it as a guard.
+            MethodDefinition? isFromServerMethod = rpcBus!.Methods.FirstOrDefault(m =>
+                string.Equals(m.Name, "IsFromServer", StringComparison.Ordinal));
+            bool isFromServerValid = isFromServerMethod != null && MethodInvokesGetServerPeerId(isFromServerMethod);
 
-            foreach (var method in rpcBus!.Methods)
+            var clientHandlers = new HashSet<MethodDefinition>();
+            foreach (var method in rpcBus.Methods)
             {
                 if (!method.IsPrivate && !method.IsAssembly)
                 {
@@ -472,23 +534,51 @@ namespace ValheimTTT.Tests
                     "OnRoundSummaryClientReceive",
                     StringComparison.Ordinal);
 
-                if (!isClientHandleMethod && !isRoundSummaryClient)
+                if (isClientHandleMethod || isRoundSummaryClient)
                 {
-                    continue;
+                    clientHandlers.Add(method);
                 }
+            }
 
+            // Also include any non-server handler registered via ZRoutedRpc.Register in RegisterAll (e.g. TTT_BotSync, TTT_QuickCallout).
+            MethodDefinition? registerAll = rpcBus.Methods.FirstOrDefault(m =>
+                string.Equals(m.Name, "RegisterAll", StringComparison.Ordinal));
+            if (registerAll != null && registerAll.HasBody)
+            {
+                foreach (var instr in registerAll.Body.Instructions)
+                {
+                    if (instr.OpCode == OpCodes.Ldftn && instr.Operand is MethodReference mr)
+                    {
+                        MethodDefinition? resolved = TryResolveIntraModuleMethod(mr, modAssembly.MainModule);
+                        if (resolved != null &&
+                            resolved.DeclaringType == rpcBus &&
+                            !resolved.Name.StartsWith("HandleServer", StringComparison.Ordinal) &&
+                            !string.Equals(resolved.Name, "OnRoundSummaryServerReceive", StringComparison.Ordinal))
+                        {
+                            clientHandlers.Add(resolved);
+                        }
+                    }
+                }
+            }
+
+            var violations = new List<string>();
+            int checkedHandlers = 0;
+            bool checkedRoundSummaryClient = false;
+
+            foreach (var method in clientHandlers)
+            {
                 checkedHandlers++;
-                if (isRoundSummaryClient)
+                if (string.Equals(method.Name, "OnRoundSummaryClientReceive", StringComparison.Ordinal))
                 {
                     checkedRoundSummaryClient = true;
                 }
 
-                bool callsGuard = MethodInvokesGetServerPeerId(method);
+                bool callsGuard = MethodInvokesServerPeerAuthGuard(method, isFromServerValid);
                 if (!callsGuard)
                 {
                     foreach (var moveNext in FindStateMachineMoveNextMethods(rpcBus, method))
                     {
-                        if (MethodInvokesGetServerPeerId(moveNext))
+                        if (MethodInvokesServerPeerAuthGuard(moveNext, isFromServerValid))
                         {
                             callsGuard = true;
                             break;
@@ -505,6 +595,197 @@ namespace ValheimTTT.Tests
             Assert.True(checkedHandlers >= 20, $"Expected at least 20 client RPC handlers on UnicastRpcBus, found {checkedHandlers}.");
             Assert.True(checkedRoundSummaryClient, "Expected OnRoundSummaryClientReceive to be audited on UnicastRpcBus.");
             Assert.True(violations.Count == 0, "Client RPC handlers missing GetServerPeerID server authentication guard:\n" + string.Join("\n", violations));
+        }
+
+        [Fact]
+        public void AllServerRpcHandlers_EnforceTryAuthenticateServerSender()
+        {
+            var (modAssembly, _) = LoadAssemblies();
+            TypeDefinition? rpcBus = modAssembly.MainModule.GetType("ValheimTTT.Network.UnicastRpcBus");
+            Assert.NotNull(rpcBus);
+
+            MethodDefinition? authHelper = rpcBus!.Methods.FirstOrDefault(m =>
+                string.Equals(m.Name, "TryAuthenticateServerSender", StringComparison.Ordinal));
+            Assert.NotNull(authHelper);
+            Assert.True(
+                MethodInvokesMethod(authHelper!, "ZNet", "IsServer"),
+                "UnicastRpcBus::TryAuthenticateServerSender must check ZNet::IsServer.");
+            Assert.True(
+                MethodInvokesMethod(authHelper!, "SteamIdResolver", "TryResolveFromPeerId"),
+                "UnicastRpcBus::TryAuthenticateServerSender must resolve sender via SteamIdResolver::TryResolveFromPeerId.");
+
+            var violations = new List<string>();
+            int checkedHandlers = 0;
+
+            foreach (var method in rpcBus.Methods)
+            {
+                if (!method.Name.StartsWith("HandleServer", StringComparison.Ordinal))
+                {
+                    continue;
+                }
+
+                checkedHandlers++;
+
+                bool callsAuth = MethodInvokesMethod(method, "UnicastRpcBus", "TryAuthenticateServerSender");
+                if (!callsAuth)
+                {
+                    foreach (var moveNext in FindStateMachineMoveNextMethods(rpcBus, method))
+                    {
+                        if (MethodInvokesMethod(moveNext, "UnicastRpcBus", "TryAuthenticateServerSender"))
+                        {
+                            callsAuth = true;
+                            break;
+                        }
+                    }
+                }
+
+                if (!callsAuth)
+                {
+                    violations.Add($"{rpcBus.FullName}::{method.Name} does not invoke UnicastRpcBus::TryAuthenticateServerSender.");
+                }
+            }
+
+            Assert.True(checkedHandlers >= 15, $"Expected at least 15 HandleServer* RPC handlers on UnicastRpcBus, found {checkedHandlers}.");
+            Assert.True(violations.Count == 0, "Server RPC handlers missing TryAuthenticateServerSender guard:\n" + string.Join("\n", violations));
+        }
+
+        [Fact]
+        public void AllHoverableImplementations_DefineAllThreeValheim10Methods()
+        {
+            var (modAssembly, _) = LoadAssemblies();
+            var violations = new List<string>();
+            int hoverableTypesChecked = 0;
+
+            string[] requiredMethods = { "GetHoverText", "GetHoverName", "GetHoverOffset" };
+
+            foreach (var type in EnumerateAllTypes(modAssembly.MainModule.Types))
+            {
+                if (type.IsInterface || type.IsAbstract)
+                {
+                    continue;
+                }
+
+                if (!ImplementsInterface(type, "Hoverable"))
+                {
+                    continue;
+                }
+
+                hoverableTypesChecked++;
+
+                foreach (string requiredName in requiredMethods)
+                {
+                    if (!HasParameterlessInterfaceMethod(type, requiredName, "Hoverable"))
+                    {
+                        violations.Add($"{type.FullName} implements Hoverable but is missing Valheim 1.0 method {requiredName}().");
+                    }
+                }
+            }
+
+            Assert.True(hoverableTypesChecked > 0, "Expected at least one Hoverable implementation in ValheimTTT.dll.");
+            Assert.True(violations.Count == 0, "Valheim 1.0 Hoverable 3-method violations:\n" + string.Join("\n", violations));
+        }
+
+        [Fact]
+        public void AllZNetIsDedicatedCalls_EnforceGuiManagerIsHeadlessGuard()
+        {
+            var (modAssembly, _) = LoadAssemblies();
+            var allMethods = EnumerateAllTypes(modAssembly.MainModule.Types)
+                .SelectMany(t => t.Methods)
+                .Where(m => m.HasBody)
+                .ToList();
+
+            var directHeadlessMethods = new HashSet<MethodDefinition>(
+                allMethods.Where(m => MethodInvokesMethod(m, "GUIManager", "IsHeadless")));
+
+            // Methods that directly call GUIManager::IsHeadless or call a ValheimTTT helper that does.
+            var guardedMethods = new HashSet<MethodDefinition>(directHeadlessMethods);
+            foreach (var m in allMethods)
+            {
+                if (guardedMethods.Contains(m))
+                {
+                    continue;
+                }
+
+                foreach (var instr in m.Body.Instructions)
+                {
+                    if (instr.Operand is MethodReference mr &&
+                        TryResolveIntraModuleMethod(mr, modAssembly.MainModule) is MethodDefinition target &&
+                        directHeadlessMethods.Contains(target))
+                    {
+                        guardedMethods.Add(m);
+                        break;
+                    }
+                }
+            }
+
+            // Build reverse caller map inside ValheimTTT.dll for isolated [NoInlining] bridge methods.
+            var callersByCallee = new Dictionary<MethodDefinition, List<MethodDefinition>>();
+            foreach (var caller in allMethods)
+            {
+                foreach (var instr in caller.Body.Instructions)
+                {
+                    if (instr.Operand is MethodReference mr &&
+                        TryResolveIntraModuleMethod(mr, modAssembly.MainModule) is MethodDefinition callee)
+                    {
+                        if (!callersByCallee.TryGetValue(callee, out var list))
+                        {
+                            list = new List<MethodDefinition>();
+                            callersByCallee[callee] = list;
+                        }
+                        list.Add(caller);
+                    }
+                }
+            }
+
+            var violations = new List<string>();
+            foreach (var method in allMethods)
+            {
+                if (!MethodInvokesMethod(method, "ZNet", "IsDedicated"))
+                {
+                    continue;
+                }
+
+                if (guardedMethods.Contains(method))
+                {
+                    continue;
+                }
+
+                // Allow a private/internal NoInlining bridge method ONLY when every caller in ValheimTTT.dll
+                // invokes GUIManager::IsHeadless (directly or via a direct headless helper).
+                bool isAuditedBridge =
+                    !method.IsPublic &&
+                    callersByCallee.TryGetValue(method, out var callers) &&
+                    callers.Count > 0 &&
+                    callers.All(c => guardedMethods.Contains(c));
+
+                if (!isAuditedBridge)
+                {
+                    violations.Add($"{method.DeclaringType.FullName}::{method.Name} calls ZNet::IsDedicated() without GUIManager::IsHeadless() guard.");
+                }
+            }
+
+            Assert.True(
+                violations.Count == 0,
+                "Valheim 1.0.12 ZNet.IsDedicated() headless-guard violations detected:\n" + string.Join("\n", violations));
+        }
+
+        [Fact]
+        public void TestAppDomain_LoadsZeroValheimGameAssembliesViaReflection()
+        {
+            string[] loadedGameAssemblies = AppDomain.CurrentDomain
+                .GetAssemblies()
+                .Select(a => a.GetName().Name ?? string.Empty)
+                .Where(name =>
+                    name.StartsWith("assembly_", StringComparison.OrdinalIgnoreCase) ||
+                    string.Equals(name, "gui_framework", StringComparison.OrdinalIgnoreCase) ||
+                    string.Equals(name, "Splatform", StringComparison.OrdinalIgnoreCase))
+                .OrderBy(n => n, StringComparer.OrdinalIgnoreCase)
+                .ToArray();
+
+            Assert.True(
+                loadedGameAssemblies.Length == 0,
+                "Valheim game assemblies must never be loaded via System.Reflection in tests (use Mono.Cecil statically). Loaded: " +
+                string.Join(", ", loadedGameAssemblies));
         }
 
         [Fact]
@@ -531,17 +812,139 @@ namespace ValheimTTT.Tests
             string tomlText = File.ReadAllText(Path.Combine(repoRoot, "packaging", "thunderstore.toml"));
             var tomlMatch = System.Text.RegularExpressions.Regex.Match(
                 tomlText,
-                @"version_number\s*=\s*""([^""]+)""",
+                @"(?:versionNumber|version_number)\s*=\s*""([^""]+)""",
                 System.Text.RegularExpressions.RegexOptions.CultureInvariant);
-            Assert.True(tomlMatch.Success, "Could not find version_number in packaging/thunderstore.toml.");
+            Assert.True(tomlMatch.Success, "Could not find versionNumber/version_number in packaging/thunderstore.toml.");
             string tomlVersion = tomlMatch.Groups[1].Value.Trim();
 
             string constantsVersion = ValheimTTT.Core.TttConstants.PluginVersion;
 
-            Assert.Equal("3.0.0", constantsVersion);
+            Assert.Equal("3.1.0", constantsVersion);
             Assert.Equal(constantsVersion, csprojVersion);
             Assert.Equal(constantsVersion, manifestVersion);
             Assert.Equal(constantsVersion, tomlVersion);
+        }
+
+        private static bool MethodInvokesServerPeerAuthGuard(MethodDefinition method, bool isFromServerValid)
+        {
+            if (MethodInvokesGetServerPeerId(method))
+            {
+                return true;
+            }
+
+            return isFromServerValid && MethodInvokesMethod(method, "UnicastRpcBus", "IsFromServer");
+        }
+
+        private static bool MethodInvokesMethod(MethodDefinition method, string declaringTypeName, string methodName)
+        {
+            if (!method.HasBody)
+            {
+                return false;
+            }
+
+            foreach (var instr in method.Body.Instructions)
+            {
+                if (instr.Operand is MethodReference mr &&
+                    string.Equals(mr.DeclaringType?.Name, declaringTypeName, StringComparison.Ordinal) &&
+                    string.Equals(mr.Name, methodName, StringComparison.Ordinal))
+                {
+                    return true;
+                }
+            }
+
+            return false;
+        }
+
+        private static MethodDefinition? TryResolveIntraModuleMethod(MethodReference mr, ModuleDefinition module)
+        {
+            if (mr is MethodDefinition md)
+            {
+                return md.Module == module ? md : null;
+            }
+
+            MethodReference baseMr = mr is GenericInstanceMethod gim ? gim.ElementMethod : mr;
+            TypeReference? decl = baseMr.DeclaringType is GenericInstanceType git
+                ? git.ElementType
+                : baseMr.DeclaringType;
+            if (decl == null || decl.Scope != module)
+            {
+                return null;
+            }
+
+            try
+            {
+                MethodDefinition? resolved = baseMr.Resolve();
+                return resolved != null && resolved.Module == module ? resolved : null;
+            }
+            catch
+            {
+                return null;
+            }
+        }
+
+        private static TypeDefinition? TryResolveTypeSafe(TypeReference? tr)
+        {
+            if (tr == null)
+            {
+                return null;
+            }
+
+            try
+            {
+                return tr.Resolve();
+            }
+            catch
+            {
+                return null;
+            }
+        }
+
+        private static bool ImplementsInterface(TypeDefinition type, string interfaceFullName)
+        {
+            TypeDefinition? cur = type;
+            while (cur != null)
+            {
+                foreach (var iface in cur.Interfaces)
+                {
+                    if (string.Equals(iface.InterfaceType.FullName, interfaceFullName, StringComparison.Ordinal))
+                    {
+                        return true;
+                    }
+                }
+
+                cur = TryResolveTypeSafe(cur.BaseType);
+            }
+
+            return false;
+        }
+
+        private static bool HasParameterlessInterfaceMethod(TypeDefinition type, string methodName, string interfaceFullName)
+        {
+            string explicitName = interfaceFullName + "." + methodName;
+            TypeDefinition? cur = type;
+            while (cur != null)
+            {
+                foreach (var m in cur.Methods)
+                {
+                    if (m.IsAbstract || m.Parameters.Count != 0)
+                    {
+                        continue;
+                    }
+
+                    if (string.Equals(m.Name, methodName, StringComparison.Ordinal) ||
+                        string.Equals(m.Name, explicitName, StringComparison.Ordinal) ||
+                        m.Overrides.Any(ov =>
+                            string.Equals(ov.Name, methodName, StringComparison.Ordinal) &&
+                            string.Equals(ov.DeclaringType.FullName, interfaceFullName, StringComparison.Ordinal)))
+                    {
+                        return true;
+                    }
+                }
+
+                cur = TryResolveTypeSafe(cur.BaseType);
+            }
+
+            return false;
         }
 
         private static bool MethodInvokesGetServerPeerId(MethodDefinition method)
@@ -952,8 +1355,7 @@ namespace ValheimTTT.Tests
             string normalized = typeFullName.Replace('+', '/');
             foreach (var asm in valheimAssemblies.Values)
             {
-                var found = asm.MainModule.GetType(normalized)
-                            ?? FindTypeRecursive(asm.MainModule.Types, normalized);
+                var found = ResolveTypeInAssembly(asm, normalized);
                 if (found != null)
                 {
                     return found;
@@ -992,6 +1394,7 @@ namespace ValheimTTT.Tests
             int[]? argumentVariations)
         {
             var results = new List<MethodDefinition>();
+            var seenSignatures = new HashSet<string>(StringComparer.Ordinal);
             TypeDefinition? cur = targetType;
 
             while (cur != null)
@@ -1003,9 +1406,14 @@ namespace ValheimTTT.Tests
                         continue;
                     }
 
+                    string sigKey = string.Join(",", m.Parameters.Select(p => NormalizeCecilTypeName(p.ParameterType)));
+
                     if (argumentTypes == null)
                     {
-                        results.Add(m);
+                        if (seenSignatures.Add(sigKey))
+                        {
+                            results.Add(m);
+                        }
                         continue;
                     }
 
@@ -1033,13 +1441,13 @@ namespace ValheimTTT.Tests
                         }
                     }
 
-                    if (match)
+                    if (match && seenSignatures.Add(sigKey))
                     {
                         results.Add(m);
                     }
                 }
 
-                cur = cur.BaseType?.Resolve();
+                cur = TryResolveTypeSafe(cur.BaseType);
             }
 
             return results;
@@ -1060,7 +1468,9 @@ namespace ValheimTTT.Tests
                 scopeName = scopeName.Substring(0, scopeName.Length - 4);
             }
 
-            return TargetValheimAssemblyNames.Contains(scopeName, StringComparer.OrdinalIgnoreCase);
+            return TargetValheimAssemblyNames.Contains(scopeName, StringComparer.OrdinalIgnoreCase) ||
+                   string.Equals(scopeName, "UnityEngine", StringComparison.OrdinalIgnoreCase) ||
+                   scopeName.StartsWith("UnityEngine.", StringComparison.OrdinalIgnoreCase);
         }
 
         private static TypeReference UnwrapElementType(TypeReference tr)
@@ -1145,7 +1555,7 @@ namespace ValheimTTT.Tests
                 {
                     return;
                 }
-                cur = cur.BaseType?.Resolve();
+                cur = TryResolveTypeSafe(cur.BaseType);
             }
 
             unresolved.Add($"{context}: Missing field '{decl.FullName}::{fr.Name}'.");
@@ -1230,7 +1640,7 @@ namespace ValheimTTT.Tests
                     }
                 }
 
-                var baseDef = cur.BaseType?.Resolve();
+                var baseDef = TryResolveTypeSafe(cur.BaseType);
                 if (baseDef != null)
                 {
                     queue.Enqueue(baseDef);
@@ -1238,7 +1648,7 @@ namespace ValheimTTT.Tests
 
                 foreach (var iface in cur.Interfaces)
                 {
-                    var ifaceDef = iface.InterfaceType.Resolve();
+                    var ifaceDef = TryResolveTypeSafe(iface.InterfaceType);
                     if (ifaceDef != null)
                     {
                         queue.Enqueue(ifaceDef);
@@ -1253,8 +1663,64 @@ namespace ValheimTTT.Tests
         private static TypeDefinition? ResolveTypeInAssembly(AssemblyDefinition asm, string fullName)
         {
             string normalized = fullName.Replace('+', '/');
-            return asm.MainModule.GetType(normalized)
-                   ?? FindTypeRecursive(asm.MainModule.Types, normalized);
+            var direct = asm.MainModule.GetType(normalized)
+                         ?? FindTypeRecursive(asm.MainModule.Types, normalized);
+            if (direct != null)
+            {
+                return direct;
+            }
+
+            if (asm.MainModule.HasExportedTypes)
+            {
+                foreach (var exported in asm.MainModule.ExportedTypes)
+                {
+                    if (string.Equals(exported.FullName, normalized, StringComparison.Ordinal))
+                    {
+                        try
+                        {
+                            var resolvedExport = exported.Resolve();
+                            if (resolvedExport != null)
+                            {
+                                return resolvedExport;
+                            }
+                        }
+                        catch
+                        {
+                            // Ignore unresolvable external forwarder.
+                        }
+                    }
+                }
+
+                int slashIdx = normalized.IndexOf('/');
+                if (slashIdx > 0)
+                {
+                    string outerName = normalized.Substring(0, slashIdx);
+                    foreach (var exported in asm.MainModule.ExportedTypes)
+                    {
+                        if (string.Equals(exported.FullName, outerName, StringComparison.Ordinal))
+                        {
+                            try
+                            {
+                                var outerDef = exported.Resolve();
+                                if (outerDef != null)
+                                {
+                                    var nested = FindTypeRecursive(outerDef.NestedTypes, normalized);
+                                    if (nested != null)
+                                    {
+                                        return nested;
+                                    }
+                                }
+                            }
+                            catch
+                            {
+                                // Ignore unresolvable external forwarder.
+                            }
+                        }
+                    }
+                }
+            }
+
+            return null;
         }
     }
 }

@@ -10,13 +10,64 @@ namespace ValheimTTT.Config
     /// </summary>
     public static class TttSessionGate
     {
+        public const string CrossModAppDomainKey = "ValheimPartyMods.ActiveGamemode";
+        public const string CrossModGamemodeId = "TTT";
+
         public static bool IsActiveSession { get; private set; }
         public static bool IsProfileSaveBlockedForSession { get; private set; }
         public static bool RuntimeForceEnabled { get; private set; }
+        public static bool RuntimeForceDisabled { get; private set; }
+        public static bool AllowProfileSaveDuringCleanup { get; set; }
         public static bool HasEvaluatedSession { get; private set; }
         public static string ActiveWorldName { get; private set; } = string.Empty;
 
         public static event Action<bool>? OnSessionActivationChanged;
+
+        public static bool IsOtherPartyModActive(out string otherMod)
+        {
+            otherMod = string.Empty;
+            try
+            {
+                object? value = AppDomain.CurrentDomain.GetData(CrossModAppDomainKey);
+                if (value is string activeMode &&
+                    !string.IsNullOrWhiteSpace(activeMode) &&
+                    !string.Equals(activeMode.Trim(), CrossModGamemodeId, StringComparison.OrdinalIgnoreCase))
+                {
+                    otherMod = activeMode.Trim();
+                    return true;
+                }
+            }
+            catch (Exception)
+            {
+                // Ignore restricted AppDomain lookups.
+            }
+
+            return false;
+        }
+
+        private static void SyncCrossModAppDomainKey(bool active)
+        {
+            try
+            {
+                if (active)
+                {
+                    AppDomain.CurrentDomain.SetData(CrossModAppDomainKey, CrossModGamemodeId);
+                }
+                else
+                {
+                    object? current = AppDomain.CurrentDomain.GetData(CrossModAppDomainKey);
+                    if (current is string s &&
+                        string.Equals(s.Trim(), CrossModGamemodeId, StringComparison.OrdinalIgnoreCase))
+                    {
+                        AppDomain.CurrentDomain.SetData(CrossModAppDomainKey, null);
+                    }
+                }
+            }
+            catch (Exception)
+            {
+                // Ignore restricted AppDomain writes.
+            }
+        }
 
         /// <summary>
         /// Pure-C# activation decision matrix (zero Unity/Valheim dependencies).
@@ -43,6 +94,7 @@ namespace ValheimTTT.Config
             {
                 WorldActivationMode.Always => true,
                 WorldActivationMode.DedicatedOnly => isDedicated,
+                WorldActivationMode.TttWorldNamesOnly => IsTttWorldName(worldName),
                 WorldActivationMode.TttWorldsOnly => isDedicated || IsTttWorldName(worldName),
                 _ => isDedicated || IsTttWorldName(worldName)
             };
@@ -127,11 +179,12 @@ namespace ValheimTTT.Config
         {
             if (runtimeForce)
             {
+                RuntimeForceDisabled = false;
                 RuntimeForceEnabled = true;
             }
 
             bool previous = IsActiveSession;
-            bool active = ShouldActivateForWorld(
+            bool active = !RuntimeForceDisabled && ShouldActivateForWorld(
                 configEnabled,
                 mode,
                 isDedicated,
@@ -149,12 +202,31 @@ namespace ValheimTTT.Config
                 IsProfileSaveBlockedForSession = true;
             }
 
+            SyncCrossModAppDomainKey(active);
+
             if (previous != active)
             {
                 OnSessionActivationChanged?.Invoke(active);
             }
 
             return active;
+        }
+
+        public static bool DeactivateServerSession()
+        {
+            bool previous = IsActiveSession;
+            RuntimeForceDisabled = true;
+            RuntimeForceEnabled = false;
+            HasEvaluatedSession = true;
+            IsActiveSession = false;
+            SyncCrossModAppDomainKey(false);
+
+            if (previous)
+            {
+                OnSessionActivationChanged?.Invoke(false);
+            }
+
+            return previous;
         }
 
         public static void ActivateClientSessionFromServerConfig(bool serverEnabled)
@@ -166,6 +238,8 @@ namespace ValheimTTT.Config
             {
                 IsProfileSaveBlockedForSession = true;
             }
+
+            SyncCrossModAppDomainKey(serverEnabled);
 
             if (previous != serverEnabled)
             {
@@ -179,8 +253,11 @@ namespace ValheimTTT.Config
             IsActiveSession = false;
             IsProfileSaveBlockedForSession = false;
             RuntimeForceEnabled = false;
+            RuntimeForceDisabled = false;
+            AllowProfileSaveDuringCleanup = false;
             HasEvaluatedSession = false;
             ActiveWorldName = string.Empty;
+            SyncCrossModAppDomainKey(false);
 
             if (previous)
             {
@@ -196,7 +273,14 @@ namespace ValheimTTT.Config
         {
             get
             {
-                if (IsZNetNull())
+                try
+                {
+                    if (IsZNetNull())
+                    {
+                        return TttConfig.Instance == null || TttConfig.Instance.Enabled.Value;
+                    }
+                }
+                catch
                 {
                     return TttConfig.Instance == null || TttConfig.Instance.Enabled.Value;
                 }

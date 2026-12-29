@@ -7,9 +7,13 @@
     <IsPackable>false</IsPackable>
     <NoWarn>$(NoWarn);NU1702</NoWarn>
     <ManagedDir Condition="'$(ManagedDir)' == '' and '$(MANAGED_DIR)' != ''">$(MANAGED_DIR)</ManagedDir>
-    <ManagedDir Condition="'$(ManagedDir)' == '' and Exists('$(MSBuildProjectDirectory)/../../.valheim-server/valheim_server_Data/Managed/UnityEngine.CoreModule.dll')">$(MSBuildProjectDirectory)/../../.valheim-server/valheim_server_Data/Managed</ManagedDir>
-    <ManagedDir Condition="'$(ManagedDir)' == '' and Exists('$(MSBuildProjectDirectory)/../../../.valheim-server/valheim_server_Data/Managed/UnityEngine.CoreModule.dll')">$(MSBuildProjectDirectory)/../../../.valheim-server/valheim_server_Data/Managed</ManagedDir>
+    <ManagedDir Condition="'$(ManagedDir)' == '' and Exists('$(MSBuildProjectDirectory)/../../../.valheim-server/valheim_server_Data/Managed/assembly_valheim.dll')">$(MSBuildProjectDirectory)/../../../.valheim-server/valheim_server_Data/Managed</ManagedDir>
+    <ManagedDir Condition="'$(ManagedDir)' == '' and Exists('$(MSBuildProjectDirectory)/../../.valheim-server/valheim_server_Data/Managed/assembly_valheim.dll')">$(MSBuildProjectDirectory)/../../.valheim-server/valheim_server_Data/Managed</ManagedDir>
   </PropertyGroup>
+
+  <Target Name="ValidateManagedDir" BeforeTargets="ResolveAssemblyReferences">
+    <Error Condition="'$(ManagedDir)' == '' or !Exists('$(ManagedDir)/assembly_valheim.dll')" Text="Valheim 1.0 Managed DLLs not found at '$(ManagedDir)'. Run scripts/fetch-valheim-managed.sh or set MANAGED_DIR." />
+  </Target>
 
   <ItemGroup>
     <PackageReference Include="BepInEx.BaseLib" Version="5.4.20" />

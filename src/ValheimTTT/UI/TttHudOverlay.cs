@@ -16,6 +16,8 @@ namespace ValheimTTT.UI
         private static readonly float[] HitmarkerAngles = { 45f, 135f, 225f, 315f };
         private static readonly List<(Vector3 Position, float RemainingFuse)> _c4Scratch =
             new List<(Vector3 Position, float RemainingFuse)>(8);
+        private static readonly List<(Vector3 WorldPos, string Label)> _traitorBotScratch =
+            new List<(Vector3 WorldPos, string Label)>(16);
         private static readonly Dictionary<ZDOID, string> _sanitizedWorldNames =
             new Dictionary<ZDOID, string>();
 
@@ -40,10 +42,15 @@ namespace ValheimTTT.UI
         private static bool _keybindEventsWired;
         private static int _keybindRevision;
 
-        // 4s Center-Screen Role Reveal Banner
+        // 4.5s Center-Screen Role Reveal Splash Card
         private static TttRole _bannerRole = TttRole.None;
         private static string _bannerSubtitle = string.Empty;
+        private static string _bannerHotkeys = string.Empty;
         private static float _bannerUntilTime;
+
+        // One-Time Dormant World Spawn Hint (when TTT is inactive & PropHunt is not active)
+        private static string _dormantHintWorldShown = string.Empty;
+        private static float _dormantHintUntilTime;
 
         // 2D Crosshair Hitmarker
         private static float _hitmarkerUntilTime;
@@ -141,6 +148,8 @@ namespace ValheimTTT.UI
         public static TttRole LocalRole => _role;
         public static RoundStatePacket CurrentRoundState => _roundState;
         public static int LocalCredits => _credits;
+        public static string CurrentVoiceStatus => _voiceStatus;
+        internal static string FormatVoiceStatusDisplay(string rawStatus) => FormatVoiceStatusColored(rawStatus);
 
         public static void Reset()
         {
@@ -157,7 +166,10 @@ namespace ValheimTTT.UI
             _blindUntilTime = 0f;
             _bannerRole = TttRole.None;
             _bannerSubtitle = string.Empty;
+            _bannerHotkeys = string.Empty;
             _bannerUntilTime = 0f;
+            _dormantHintWorldShown = string.Empty;
+            _dormantHintUntilTime = 0f;
             _hitmarkerUntilTime = 0f;
             _hitmarkerHeadshot = false;
             _toastMessage = string.Empty;
@@ -169,6 +181,7 @@ namespace ValheimTTT.UI
             FellowTraitorIds.Clear();
             RadarBlips.Clear();
             _c4Scratch.Clear();
+            _traitorBotScratch.Clear();
             _sanitizedWorldNames.Clear();
 
             _lastPillMode = (TttGameMode)255;
@@ -251,6 +264,9 @@ namespace ValheimTTT.UI
             cfg.DisguiserKey.SettingChanged += OnKeybindSettingChanged;
             cfg.CorpseBagKey.SettingChanged += OnKeybindSettingChanged;
             cfg.CorpseDragKey.SettingChanged += OnKeybindSettingChanged;
+            cfg.HostMenuKey.SettingChanged += OnKeybindSettingChanged;
+            cfg.HelpKey.SettingChanged += OnKeybindSettingChanged;
+            cfg.CalloutWheelKey.SettingChanged += OnKeybindSettingChanged;
         }
 
         private static void OnKeybindSettingChanged(object sender, EventArgs args)
@@ -343,8 +359,9 @@ namespace ValheimTTT.UI
             }
 
             _bannerRole = pkt.Role;
-            _bannerUntilTime = Time.unscaledTime + 4.0f;
+            _bannerUntilTime = Time.unscaledTime + 4.5f;
             _bannerSubtitle = BuildRoleBannerSubtitle(pkt.Role, _hasGlitchWarning, _roundState.ActiveMode);
+            _bannerHotkeys = BuildRoleBannerHotkeys(pkt.Role, _roundState.ActiveMode);
 
             FirstPersonEnforcerPatches.IsSpectating = false;
             PlayRoleRevealSting(pkt.Role);
@@ -539,6 +556,40 @@ namespace ValheimTTT.UI
             return string.Empty;
         }
 
+        private static string BuildRoleBannerHotkeys(TttRole role, TttGameMode mode)
+        {
+            TttConfig? cfg = TttConfig.Instance;
+            string buyKey = (cfg?.BuyMenuKeyCode ?? KeyCode.M).ToString();
+            string disgKey = (cfg?.DisguiserKeyCode ?? KeyCode.B).ToString();
+            string calloutKey = (cfg?.CalloutWheelKeyCode ?? KeyCode.Z).ToString();
+            string helpKey = (cfg?.HelpKeyCode ?? KeyCode.F1).ToString();
+            string radioKey = (cfg?.TraitorRadioPttKeyCode ?? KeyCode.G).ToString();
+
+            var parts = new List<string>(5);
+            if (mode == TttGameMode.ClassicTtt && (role == TttRole.Traitor || role == TttRole.Detective))
+            {
+                parts.Add($"<color=#FFD24C>[{buyKey}]</color> Buy Menu");
+            }
+
+            if (role == TttRole.Hunter)
+            {
+                parts.Add($"<color=#CC66FF>[{disgKey}]</color> Shadow Cloak");
+            }
+            else if (role == TttRole.Traitor && mode == TttGameMode.ClassicTtt)
+            {
+                parts.Add($"<color=#CC77FF>[{disgKey}]</color> Disguiser");
+            }
+
+            if (role.IsAdversaryRadioRole() && TttEffectiveConfig.Current.TraitorRadioEnabled)
+            {
+                parts.Add($"<color=#FF6666>[{radioKey}]</color> Team Radio");
+            }
+
+            parts.Add($"<color=#66D2FF>[{calloutKey}]</color> Callouts");
+            parts.Add($"<color=#CCCCCC>[{helpKey}]</color> Role Guide");
+            return string.Join("   |   ", parts);
+        }
+
         private static List<string> ResolveFellowTraitorNames()
         {
             var names = new List<string>();
@@ -583,6 +634,7 @@ namespace ValheimTTT.UI
             if (_bannerRole != TttRole.None && Time.unscaledTime <= _bannerUntilTime)
             {
                 _bannerSubtitle = BuildRoleBannerSubtitle(_bannerRole, _hasGlitchWarning, pkt.ActiveMode);
+                _bannerHotkeys = BuildRoleBannerHotkeys(_bannerRole, pkt.ActiveMode);
             }
 
             if (pkt.Phase == RoundPhase.Wait || pkt.Phase == RoundPhase.Prep)
@@ -807,8 +859,20 @@ namespace ValheimTTT.UI
 
         private void OnGUI()
         {
-            if (!IsEnabled || ZNet.instance == null || Player.m_localPlayer == null)
+            if (ZNet.instance == null || Player.m_localPlayer == null)
             {
+                _dormantHintWorldShown = string.Empty;
+                _dormantHintUntilTime = 0f;
+                return;
+            }
+
+            if (!IsEnabled)
+            {
+                EnsureStyles();
+                if (Event.current != null && Event.current.type == EventType.Repaint)
+                {
+                    DrawDormantWorldHint();
+                }
                 return;
             }
 
@@ -826,12 +890,101 @@ namespace ValheimTTT.UI
                 DrawWorldMarkers();
                 DrawCrosshairHitmarker();
                 DrawToast();
+                DrawWaitLobbyGuidanceBanner();
                 DrawSpectatorBar();
+                DrawSpectatorRespawnRoleBanner();
                 DrawActiveGadgetPrompt();
             }
 
             DrawRoleRevealBanner();
             DrawBottomLeftHudPanel();
+        }
+
+        private static bool IsPropHuntSessionActive()
+        {
+            return TttSessionGate.IsOtherPartyModActive(out _);
+        }
+
+        private void DrawDormantWorldHint()
+        {
+            if (TttHostMenuModal.IsOpen || IsPropHuntSessionActive())
+            {
+                return;
+            }
+
+            string worldName = ZNet.instance != null ? (ZNet.instance.GetWorldName() ?? "world") : "world";
+            if (!string.Equals(_dormantHintWorldShown, worldName, StringComparison.Ordinal))
+            {
+                _dormantHintWorldShown = worldName;
+                _dormantHintUntilTime = Time.unscaledTime + 7.5f;
+            }
+
+            float remaining = _dormantHintUntilTime - Time.unscaledTime;
+            if (remaining <= 0f)
+            {
+                return;
+            }
+
+            float alpha = remaining < 1.2f ? Mathf.Clamp01(remaining / 1.2f) : 0.90f;
+            Color prev = GUI.color;
+            GUI.color = new Color(1f, 1f, 1f, alpha);
+
+            string hostKey = (TttConfig.Instance?.HostMenuKeyCode ?? KeyCode.F6).ToString();
+            float w = Mathf.Min(560f, Screen.width - 40f);
+            const float h = 32f;
+            Rect rect = new Rect((Screen.width - w) * 0.5f, 18f, w, h);
+            GUI.Box(
+                rect,
+                $"<color=#CFD8E3>ValheimTTT dormant — Press <color=#FFD24C><b>[{hostKey}]</b></color> or type <color=#66D2FF><b>/ttt enable</b></color> to start TTT</color>",
+                _contextBarStyle);
+            GUI.color = prev;
+        }
+
+        private void DrawWaitLobbyGuidanceBanner()
+        {
+            if (_roundState.Phase != RoundPhase.Wait || TttHostMenuModal.IsOpen)
+            {
+                return;
+            }
+
+            int players = ResolveConnectedPlayerCount() + Math.Max(0, TttEffectiveConfig.Current.BotCount);
+            int minPlayers = Mathf.Max(1, TttEffectiveConfig.Current.MinPlayers);
+            string hostKey = (TttConfig.Instance?.HostMenuKeyCode ?? KeyCode.F6).ToString();
+
+            float w = Mathf.Min(780f, Screen.width - 36f);
+            const float h = 34f;
+            Rect rect = new Rect((Screen.width - w) * 0.5f, 16f, w, h);
+            string msg =
+                $"<color=#FFD24C><b>WAITING IN SKY LOBBY ({players} / {minPlayers})</b></color> — Press <color=#66D2FF><b>[{hostKey}] Host Setup</b></color> to Add Bots, Pick Mode, or Start";
+            GUI.Box(rect, msg, _contextBarStyle);
+        }
+
+        private void DrawSpectatorRespawnRoleBanner()
+        {
+            if (!_roundState.LocalIsDead || _roundState.Phase != RoundPhase.Active)
+            {
+                return;
+            }
+
+            string? banner = null;
+            if (_role == TttRole.Phantom)
+            {
+                banner = "<color=#C5A3FF><b>HAUNTING YOUR KILLER</b> — You will <b>REVIVE at 50 HP</b> if they die before your corpse is burned!</color>";
+            }
+            else if (_roundState.ActiveMode == TttGameMode.Infection && _role == TttRole.Innocent)
+            {
+                banner = "<color=#55FF66><b>REANIMATING AS INFECTED...</b></color>";
+            }
+
+            if (string.IsNullOrEmpty(banner))
+            {
+                return;
+            }
+
+            float w = Mathf.Min(780f, Screen.width - 36f);
+            const float h = 32f;
+            float y = SilentDeathPatches.IsLocalPlayerSpectating ? 52f : 16f;
+            GUI.Box(new Rect((Screen.width - w) * 0.5f, y, w, h), banner, _contextBarStyle);
         }
 
         private void DrawMurderBlindOverlay()
@@ -884,7 +1037,9 @@ namespace ValheimTTT.UI
             }
             GUILayout.Label(_cachedModePillLine, _pillStyle);
 
-            int waitCount = _roundState.Phase == RoundPhase.Wait ? ResolveConnectedPlayerCount() : 0;
+            int waitCount = _roundState.Phase == RoundPhase.Wait
+                ? ResolveConnectedPlayerCount() + Math.Max(0, TttEffectiveConfig.Current.BotCount)
+                : 0;
             int minPlayers = Mathf.Max(1, TttEffectiveConfig.Current.MinPlayers);
             int secCeil = Mathf.Max(0, Mathf.CeilToInt(_roundState.RemainingSeconds));
             if (_lastHeaderDead != _roundState.LocalIsDead ||
@@ -1015,30 +1170,32 @@ namespace ValheimTTT.UI
                 _lastKeybindRadioEnabled = radioEnabled;
                 _lastKeybindRev = _keybindRevision;
 
-                string voiceKey = TttConfig.Instance?.ProximityPushToTalkKey.Value ?? "V";
-                string radioKey = TttConfig.Instance?.TraitorRadioPushToTalkKey.Value ?? "G";
-                string buyKey = TttConfig.Instance?.BuyMenuKey.Value ?? "C";
-                string invKey = TttConfig.Instance?.InventoryKey.Value ?? "I";
+                string voiceKey = (TttConfig.Instance?.ProximityPttKeyCode ?? KeyCode.V).ToString();
+                string radioKey = (TttConfig.Instance?.TraitorRadioPttKeyCode ?? KeyCode.G).ToString();
+                string buyKey = (TttConfig.Instance?.BuyMenuKeyCode ?? KeyCode.M).ToString();
+                string calloutKey = (TttConfig.Instance?.CalloutWheelKeyCode ?? KeyCode.Z).ToString();
+                string helpKey = (TttConfig.Instance?.HelpKeyCode ?? KeyCode.F1).ToString();
+                string invKey = (TttConfig.Instance?.InventoryKeyCode ?? KeyCode.I).ToString();
                 bool allowShop = _roundState.ActiveMode == TttGameMode.ClassicTtt;
 
                 if (_role == TttRole.Traitor)
                 {
-                    string radioPart = radioEnabled ? $" | [{radioKey}] Radio (T)" : string.Empty;
+                    string radioPart = radioEnabled ? $" | [{radioKey}] Radio" : string.Empty;
                     string shopPart = allowShop ? $" | [{buyKey}] Shop" : string.Empty;
-                    _cachedKeybindLine = $"[{voiceKey}] Voice{radioPart}{shopPart} | [{invKey}] Inv | [Tab] Score";
+                    _cachedKeybindLine = $"[{voiceKey}] Mic{radioPart}{shopPart} | [{calloutKey}] Call | [{helpKey}] Guide";
                 }
                 else if (_role == TttRole.Infected)
                 {
-                    string radioPart = radioEnabled ? $" | [{radioKey}] Hive Radio" : string.Empty;
-                    _cachedKeybindLine = $"[{voiceKey}] Voice{radioPart} | [{invKey}] Inv | [Tab] Score";
+                    string radioPart = radioEnabled ? $" | [{radioKey}] Hive" : string.Empty;
+                    _cachedKeybindLine = $"[{voiceKey}] Mic{radioPart} | [{calloutKey}] Call | [{helpKey}] Guide";
                 }
                 else if (_role == TttRole.Detective && allowShop)
                 {
-                    _cachedKeybindLine = $"[{voiceKey}] Voice | [{buyKey}] Shop | [{invKey}] Inv | [Tab] Score";
+                    _cachedKeybindLine = $"[{voiceKey}] Mic | [{buyKey}] Shop | [{calloutKey}] Call | [{helpKey}] Guide";
                 }
                 else
                 {
-                    _cachedKeybindLine = $"[{voiceKey}] Voice | [{invKey}] Inv | [Tab] Score";
+                    _cachedKeybindLine = $"[{voiceKey}] Mic | [{calloutKey}] Call | [{invKey}] Inv | [{helpKey}] Guide";
                 }
             }
 
@@ -1235,9 +1392,9 @@ namespace ValheimTTT.UI
             Color prev = GUI.color;
             GUI.color = new Color(1f, 1f, 1f, alpha);
 
-            const float w = 620f;
-            const float h = 104f;
-            Rect rect = new Rect((Screen.width - w) * 0.5f, Screen.height * 0.24f, w, h);
+            const float w = 700f;
+            const float h = 132f;
+            Rect rect = new Rect((Screen.width - w) * 0.5f, Screen.height * 0.22f, w, h);
             GUILayout.BeginArea(rect, _panelStyle);
 
             string title = FormatRoleBannerTitle(_bannerRole, _roundState.ActiveMode);
@@ -1246,6 +1403,12 @@ namespace ValheimTTT.UI
             if (!string.IsNullOrEmpty(_bannerSubtitle))
             {
                 GUILayout.Label(_bannerSubtitle, _bannerSubStyle);
+            }
+
+            if (!string.IsNullOrEmpty(_bannerHotkeys))
+            {
+                GUILayout.Space(4f);
+                GUILayout.Label(_bannerHotkeys, _bannerSubStyle);
             }
 
             GUILayout.EndArea();
@@ -1386,6 +1549,17 @@ namespace ValheimTTT.UI
                                 DrawLabelAt(sp, label, 160f);
                             }
                         }
+                    }
+                }
+
+                _traitorBotScratch.Clear();
+                ReticleHealthBracketPatches.CopyFellowTraitorBotMarkers(_traitorBotScratch);
+                for (int i = 0; i < _traitorBotScratch.Count; i++)
+                {
+                    var botMarker = _traitorBotScratch[i];
+                    if (TryProjectToScreen(cam, botMarker.WorldPos, out Vector2 sp))
+                    {
+                        DrawLabelAt(sp, botMarker.Label, 170f);
                     }
                 }
 
@@ -1574,15 +1748,27 @@ namespace ValheimTTT.UI
         {
             string clean = string.IsNullOrWhiteSpace(rawStatus)
                 ? "IDLE"
-                : TttTextSanitizer.SanitizeRichText(rawStatus, 32);
+                : TttTextSanitizer.SanitizeRichText(rawStatus, 36);
             string upper = clean.ToUpperInvariant();
+            int udpPort = TttConfig.Instance?.VoiceUdpPort.Value ?? 2458;
 
-            if (upper.Contains("UNREACHABLE") || upper.Contains("FAILED") || upper.Contains("ERROR") || upper.Contains("OFFLINE"))
+            if (upper.Contains("BLOCKED") || upper.Contains("UNREACHABLE") || upper.Contains("FAILED") || upper.Contains("ERROR") || upper.Contains("OFFLINE"))
             {
-                return $"<color=#FF5544><b>{clean}</b></color>";
+                string label = upper.Contains("BLOCKED") ? clean : $"UDP {udpPort} BLOCKED";
+                return $"<color=#FF5544><b>{label}</b></color>";
             }
 
-            if (upper.Contains("NO MIC") || upper.Contains("WARN") || upper.Contains("CONNECT") || upper.Contains("MUTED"))
+            if (upper.Contains("NO MIC"))
+            {
+                return "<color=#FFA64D><b>NO MIC</b></color>";
+            }
+
+            if (upper.Contains("HANDSHAK") || upper.Contains("CONNECTING"))
+            {
+                return "<color=#FFD24C><b>HANDSHAKING...</b></color>";
+            }
+
+            if (upper.Contains("WARN") || upper.Contains("MUTED"))
             {
                 return $"<color=#FFA64D><b>{clean}</b></color>";
             }
@@ -1592,7 +1778,12 @@ namespace ValheimTTT.UI
                 return $"<color=#4CE0FF><b>{clean}</b></color>";
             }
 
-            if (upper.Contains("READY") || upper.Contains("PROX") || upper.Contains("TALK") || upper.Contains("ALL"))
+            if (upper.Contains("CONNECTED") || upper.Equals("READY", StringComparison.Ordinal))
+            {
+                return "<color=#55FF66><b>CONNECTED (UDP)</b></color>";
+            }
+
+            if (upper.Contains("PROX") || upper.Contains("TALK") || upper.Contains("ALL"))
             {
                 return $"<color=#55FF66><b>{clean}</b></color>";
             }

@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.Globalization;
 using System.Text;
 using HarmonyLib;
+using Jotunn.Managers;
 using UnityEngine;
 using ValheimTTT.Config;
 using ValheimTTT.Core;
@@ -129,7 +130,7 @@ namespace ValheimTTT.Arena
             }
 
             long serverPeerId = rpc.GetServerPeerID();
-            bool isDedicated = znet.IsDedicated();
+            bool isDedicated = znet.IsDedicated() || GUIManager.IsHeadless();
             bool inAdminList = false;
 
             if (znet.m_adminList != null)
@@ -1262,6 +1263,7 @@ namespace ValheimTTT.Arena
             if (ZNet.instance != null && ZRoutedRpc.instance != null)
             {
                 if (!ZNet.instance.IsDedicated() &&
+                    !GUIManager.IsHeadless() &&
                     senderPeerId == ZRoutedRpc.instance.GetServerPeerID() &&
                     Player.m_localPlayer != null)
                 {

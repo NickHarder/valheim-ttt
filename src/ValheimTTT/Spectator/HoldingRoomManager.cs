@@ -26,6 +26,11 @@ namespace ValheimTTT.Spectator
         private static float _lastArenaCenterX;
         private static float _lastArenaCenterZ;
         private static ZPackage? _savedCharacterSnapshot;
+        private static bool _hasSavedPreTttPose;
+        private static Vector3 _savedPreTttPosition;
+        private static Quaternion _savedPreTttRotation;
+        private static float _savedPreTttHealth;
+        private static float _savedPreTttStamina;
 
         public static bool HasCharacterSnapshot => _savedCharacterSnapshot != null;
 
@@ -118,6 +123,11 @@ namespace ValheimTTT.Spectator
                 var snapshotPkg = new ZPackage();
                 local.Save(snapshotPkg);
                 _savedCharacterSnapshot = snapshotPkg;
+                _savedPreTttPosition = local.transform.position;
+                _savedPreTttRotation = local.transform.rotation;
+                _savedPreTttHealth = local.GetHealth();
+                _savedPreTttStamina = local.m_stamina;
+                _hasSavedPreTttPose = true;
             }
             catch (Exception ex)
             {
@@ -126,7 +136,8 @@ namespace ValheimTTT.Spectator
         }
 
         /// <summary>
-        /// Restores the local character from the pre-TTT in-memory ZPackage snapshot if captured.
+        /// Restores the local character from the pre-TTT in-memory ZPackage snapshot if captured,
+        /// including pre-TTT inventory, position, rotation, and vitals.
         /// </summary>
         public static bool TryRestoreCharacterSnapshot(Player? local)
         {
@@ -146,6 +157,40 @@ namespace ValheimTTT.Spectator
                 var restorePkg = new ZPackage(data);
                 local.UnequipAllItems();
                 local.Load(restorePkg);
+
+                if (_hasSavedPreTttPose)
+                {
+                    local.transform.position = _savedPreTttPosition;
+                    local.transform.rotation = _savedPreTttRotation;
+                    local.m_teleporting = false;
+                    local.m_maxAirAltitude = _savedPreTttPosition.y;
+
+                    if (local.m_body != null)
+                    {
+                        local.m_body.isKinematic = false;
+                        local.m_body.useGravity = true;
+                        local.m_body.position = _savedPreTttPosition;
+                        local.m_body.rotation = _savedPreTttRotation;
+                        local.m_body.linearVelocity = Vector3.zero;
+                        local.m_body.angularVelocity = Vector3.zero;
+                    }
+
+                    if (local.m_nview != null && local.m_nview.IsValid())
+                    {
+                        local.m_nview.GetZDO()?.SetPosition(_savedPreTttPosition);
+                    }
+
+                    if (_savedPreTttHealth > 0f)
+                    {
+                        local.SetHealth(_savedPreTttHealth);
+                    }
+
+                    if (_savedPreTttStamina >= 0f)
+                    {
+                        local.m_stamina = _savedPreTttStamina;
+                    }
+                }
+
                 return true;
             }
             catch (Exception ex)
@@ -155,9 +200,41 @@ namespace ValheimTTT.Spectator
             }
         }
 
+        /// <summary>
+        /// Restores the local player's pre-TTT inventory, position, and vitals from RAM snapshot,
+        /// then temporarily lifts the profile-save gate to persist the restored survival character cleanly.
+        /// </summary>
+        public static void RestoreAndSaveLocalPlayer(Player? player)
+        {
+            if (player == null)
+            {
+                return;
+            }
+
+            if (!TryRestoreCharacterSnapshot(player))
+            {
+                return;
+            }
+
+            TttSessionGate.AllowProfileSaveDuringCleanup = true;
+            try
+            {
+                Game.instance?.SavePlayerProfile(false, false);
+            }
+            catch (Exception ex)
+            {
+                Jotunn.Logger.LogWarning($"[ValheimTTT] Failed to save restored player profile during cleanup: {ex.Message}");
+            }
+            finally
+            {
+                TttSessionGate.AllowProfileSaveDuringCleanup = false;
+            }
+        }
+
         public static void ClearCharacterSnapshot()
         {
             _savedCharacterSnapshot = null;
+            _hasSavedPreTttPose = false;
         }
 
         /// <summary>

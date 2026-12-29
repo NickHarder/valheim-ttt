@@ -1319,10 +1319,6 @@ namespace ValheimTTT.Combat
         {
         }
 
-        public sealed class TttSmokeAoeTag : MonoBehaviour
-        {
-        }
-
         /// <summary>
         /// Cosmetic-only client flame lifetime tracker; authoritative fire damage,
         /// kill attribution, DNA, and RDM Karma are executed strictly server-side via FireBombDeploy.
@@ -1343,27 +1339,6 @@ namespace ValheimTTT.Combat
                 {
                     Destroy(gameObject);
                 }
-            }
-        }
-
-        [HarmonyPatch(typeof(Aoe), nameof(Aoe.OnTriggerEnter), new[] { typeof(Collider) })]
-        public static class AoeOnTriggerEnterSmokePatch
-        {
-            private static bool Prefix(Aoe __instance)
-            {
-                if (!TttSessionGate.IsActiveOrHeadlessTest)
-                {
-                    return true;
-                }
-
-                if (__instance != null && __instance.GetComponent<TttSmokeAoeTag>() != null)
-                {
-                    __instance.m_damage = default;
-                    __instance.m_statusEffect = string.Empty;
-                    return false;
-                }
-
-                return true;
             }
         }
 
