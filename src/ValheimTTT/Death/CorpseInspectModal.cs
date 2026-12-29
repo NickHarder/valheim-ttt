@@ -75,12 +75,24 @@ namespace ValheimTTT.Death
             string safeLastWordsRaw = TttTextSanitizer.SanitizeRichText(meta.LastWords, 180);
             string lastWords = string.IsNullOrEmpty(safeLastWordsRaw) ? "(None)" : $"\"{safeLastWordsRaw}\"";
 
+            bool canSeeSpiritSense =
+                (TttHudOverlay.LocalRole == TttRole.Medium ||
+                 LocalPlayerRole == TttRole.Medium ||
+                 SilentDeathPatches.IsLocalPlayerSpectating) &&
+                meta.NearbyLivingWitnessCountAtDeath >= 0;
+
+            string spiritSenseLine = canSeeSpiritSense
+                ? $"<color=#66F0FF><b>Spirit Sense:</b> {meta.NearbyLivingWitnessCountAtDeath} living witness(es) nearby at time of death</color>\n"
+                : string.Empty;
+
             _cachedBodyPrefix =
                 $"<b>Victim:</b> {safeVictimName}\n" +
                 $"<b>Role:</b> {roleBadge}\n" +
                 $"<b>Weapon / Cause:</b> {safeCause}\n" +
                 $"<b>Time Since Death:</b> {elapsed}s ago\n" +
-                $"<b>Last Words:</b> {lastWords}\n\n";
+                $"<b>Last Words:</b> {lastWords}\n" +
+                spiritSenseLine +
+                "\n";
 
             bool canSample = _hasDna
                 && !SilentDeathPatches.IsLocalPlayerSpectating
@@ -240,7 +252,7 @@ namespace ValheimTTT.Death
             rootRect.anchorMin = new Vector2(0.5f, 0.5f);
             rootRect.anchorMax = new Vector2(0.5f, 0.5f);
             rootRect.pivot = new Vector2(0.5f, 0.5f);
-            rootRect.sizeDelta = new Vector2(460f, 340f);
+            rootRect.sizeDelta = new Vector2(460f, 368f);
             rootRect.anchoredPosition = Vector2.zero;
 
             Image bg = _rootPanel.GetComponent<Image>();
@@ -248,12 +260,12 @@ namespace ValheimTTT.Death
 
             // Title
             _titleText = CreateText("Title", _rootPanel.transform, font, 22, TextAnchor.MiddleCenter,
-                new Vector2(0f, 130f), new Vector2(420f, 40f));
+                new Vector2(0f, 144f), new Vector2(420f, 40f));
             _titleText.color = new Color(0.95f, 0.78f, 0.32f, 1f);
 
             // Body
             _bodyText = CreateText("Body", _rootPanel.transform, font, 16, TextAnchor.UpperLeft,
-                new Vector2(0f, 5f), new Vector2(410f, 195f));
+                new Vector2(0f, 8f), new Vector2(410f, 220f));
             _bodyText.color = Color.white;
             _bodyText.supportRichText = true;
 
@@ -263,7 +275,7 @@ namespace ValheimTTT.Death
                 _rootPanel.transform,
                 font,
                 "Sample DNA",
-                new Vector2(-95f, -125f),
+                new Vector2(-95f, -138f),
                 new Vector2(180f, 38f),
                 new Color(0.14f, 0.42f, 0.72f, 1f),
                 OnSampleDnaClicked);
@@ -274,7 +286,7 @@ namespace ValheimTTT.Death
                 _rootPanel.transform,
                 font,
                 "Close",
-                new Vector2(115f, -125f),
+                new Vector2(115f, -138f),
                 new Vector2(140f, 38f),
                 new Color(0.32f, 0.32f, 0.36f, 1f),
                 Hide);
@@ -405,6 +417,10 @@ namespace ValheimTTT.Death
                 TttRole.Phantom => "<color=#9B7BFF>PHANTOM</color>",
                 TttRole.Infected => "<color=#55FF66>INFECTED</color>",
                 TttRole.Hunter => "<color=#CC66FF>HUNTER</color>",
+                TttRole.Swapper => "<color=#E066FF>SWAPPER</color>",
+                TttRole.Deputy => "<color=#55B8FF>DEPUTY</color>",
+                TttRole.Jackal => "<color=#1CE8B5>JACKAL</color>",
+                TttRole.Medium => "<color=#8A7CFF>MEDIUM</color>",
                 _ => "<color=#CCCCCC>UNKNOWN</color>"
             };
         }

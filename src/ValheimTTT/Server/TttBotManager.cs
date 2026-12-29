@@ -624,7 +624,8 @@ namespace ValheimTTT.Server
             }
 
             RoundStateMachine fsm = ownerFsm ?? RoundStateMachine.Instance;
-            if (fsm.CurrentPhase != RoundPhase.Active || fsm.ActiveGameMode != TttGameMode.ClassicTtt)
+            if (fsm.CurrentPhase != RoundPhase.Active ||
+                (fsm.ActiveGameMode != TttGameMode.ClassicTtt && fsm.ActiveGameMode != TttGameMode.JackalHunt))
             {
                 return;
             }
@@ -756,9 +757,9 @@ namespace ValheimTTT.Server
                 }
             }
 
-            // Jester deals 0 damage to bots; Infected cannot damage fellow Infected or use ranged attacks.
+            // Jester/Swapper deal 0 damage to bots; Infected cannot damage fellow Infected or use ranged attacks.
             if (attackerSession != null &&
-                (attackerSession.Role == TttRole.Jester ||
+                (attackerSession.Role.IsZeroDamageRole() ||
                  (attackerSession.Role == TttRole.Infected && botSession.Role == TttRole.Infected) ||
                  (attackerSession.Role == TttRole.Infected && pkt.IsRanged)))
             {
@@ -988,8 +989,10 @@ namespace ValheimTTT.Server
                     agent.PathQueue.Clear();
                 }
 
-                // Innocent bots inspect/confirm unconfirmed corpses within 6m and detect nearby attacks.
-                if (isActivePhase && fsm.ActiveGameMode == TttGameMode.ClassicTtt && session.Role.IsInnocentTeam())
+                // Innocent-team bots (Innocent, Detective, Glitch, Phantom, Deputy, Medium) inspect corpses and detect nearby attacks.
+                bool isClassicFamily = fsm.ActiveGameMode == TttGameMode.ClassicTtt ||
+                                       fsm.ActiveGameMode == TttGameMode.JackalHunt;
+                if (isActivePhase && isClassicFamily && session.Role.IsInnocentTeam())
                 {
                     TryInspectNearbyCorpse(fsm, session, agent);
                     RefreshWitnessedHostile(fsm, session, agent, now);
@@ -1291,8 +1294,16 @@ namespace ValheimTTT.Server
             float now,
             float maxRangeMeters)
         {
-            // Innocent bots retaliate specifically against witnessed attackers first.
-            if (fsm.ActiveGameMode == TttGameMode.ClassicTtt &&
+            if (bot.Role.IsZeroDamageRole())
+            {
+                return null;
+            }
+
+            bool isClassicFamily = fsm.ActiveGameMode == TttGameMode.ClassicTtt ||
+                                   fsm.ActiveGameMode == TttGameMode.JackalHunt;
+
+            // Innocent-team bots retaliate specifically against witnessed attackers first.
+            if (isClassicFamily &&
                 bot.Role.IsInnocentTeam() &&
                 agent.WitnessedHostileSteamId != 0UL &&
                 now <= agent.WitnessedHostileExpireTime &&
@@ -1314,8 +1325,8 @@ namespace ValheimTTT.Server
                 return null;
             }
 
-            // Traitor bots in ClassicTTT wait until <= 1 non-Traitor witness is within 16m before ambushing.
-            if (fsm.ActiveGameMode == TttGameMode.ClassicTtt && bot.Role == TttRole.Traitor)
+            // Traitor bots in ClassicTTT/JackalHunt wait until <= 1 non-Traitor witness is within 16m before ambushing.
+            if (isClassicFamily && bot.Role == TttRole.Traitor)
             {
                 int nearbyNonTraitors = CountNearbyNonTraitorWitnesses(
                     fsm,
@@ -1340,9 +1351,15 @@ namespace ValheimTTT.Server
                 return false;
             }
 
+            if (botSession.Role.IsZeroDamageRole())
+            {
+                return false;
+            }
+
             return fsm.ActiveGameMode switch
             {
-                TttGameMode.ClassicTtt => fsm.Settings.BotCombatInClassic && botSession.Role != TttRole.Jester,
+                TttGameMode.ClassicTtt => fsm.Settings.BotCombatInClassic,
+                TttGameMode.JackalHunt => fsm.Settings.BotCombatInClassic || botSession.Role == TttRole.Jackal,
                 TttGameMode.Infection => botSession.Role == TttRole.Infected,
                 TttGameMode.Murder => botSession.Role == TttRole.Traitor,
                 TttGameMode.Hunter => botSession.Role == TttRole.Hunter,
@@ -1358,15 +1375,24 @@ namespace ValheimTTT.Server
                 return false;
             }
 
+            if (bot.Role.IsZeroDamageRole())
+            {
+                return false;
+            }
+
             return fsm.ActiveGameMode switch
             {
                 TttGameMode.Infection => bot.Role == TttRole.Infected && candidate.Role != TttRole.Infected,
                 TttGameMode.Murder => bot.Role == TttRole.Traitor && candidate.Role != TttRole.Traitor,
                 TttGameMode.Hunter => bot.Role == TttRole.Hunter && candidate.Role != TttRole.Hunter,
                 TttGameMode.Duel => true,
-                TttGameMode.ClassicTtt => bot.Role == TttRole.Traitor
-                    ? (candidate.Role != TttRole.Traitor && candidate.Role != TttRole.Jester)
-                    : (bot.Role.IsInnocentTeam() && candidate.Role == TttRole.Traitor),
+                TttGameMode.ClassicTtt or TttGameMode.JackalHunt =>
+                    bot.Role == TttRole.Jackal
+                        ? (candidate.Role != TttRole.Jackal && !candidate.Role.IsZeroDamageRole())
+                        : bot.Role == TttRole.Traitor
+                            ? (candidate.Role != TttRole.Traitor && !candidate.Role.IsZeroDamageRole())
+                            : (bot.Role.IsInnocentTeam() &&
+                               (candidate.Role == TttRole.Traitor || candidate.Role == TttRole.Jackal)),
                 _ => false
             };
         }

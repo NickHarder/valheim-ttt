@@ -313,6 +313,7 @@ namespace ValheimTTT.UI
             {
                 WinningTeam.Traitors => "<color=#FF3333>TRAITORS WIN</color>",
                 WinningTeam.Jester => "<color=#FF66CC>JESTER SOLO VICTORY</color>",
+                WinningTeam.Jackal => "<color=#1CE8B5>JACKAL VICTORY</color>",
                 WinningTeam.Draw => "<color=#FFD24C>DRAW</color>",
                 WinningTeam.Infected => "<color=#55FF66>INFECTED OVERRUN</color>",
                 WinningTeam.Murderer => "<color=#FF4444>MURDERER WINS</color>",
@@ -405,6 +406,26 @@ namespace ValheimTTT.UI
             if (upper.Contains("JESTER"))
             {
                 return $"<color=#FF66CC>• [JESTER]</color> {safeLine}";
+            }
+
+            if (upper.Contains("ECLIPSE") || upper.Contains("BLACKOUT"))
+            {
+                return $"<color=#FFD24C>• [ECLIPSE]</color> {safeLine}";
+            }
+
+            if (upper.Contains("SWAP"))
+            {
+                return $"<color=#E066FF>• [SWAP]</color> {safeLine}";
+            }
+
+            if (upper.Contains("DEPUTY") || upper.Contains("PROMOT"))
+            {
+                return $"<color=#55B8FF>• [DEPUTY]</color> {safeLine}";
+            }
+
+            if (upper.Contains("JACKAL"))
+            {
+                return $"<color=#1CE8B5>• [JACKAL]</color> {safeLine}";
             }
 
             if (upper.Contains("REVIV") || upper.Contains("PHANTOM"))
@@ -973,12 +994,18 @@ namespace ValheimTTT.UI
             }
 
             if (row.RevealedRole == TttRole.Hunter &&
-                (row.Status == PlayerLifeStatus.ConfirmedDead || _localRole == TttRole.Hunter || _phase == RoundPhase.Post))
+                (row.Status == PlayerLifeStatus.ConfirmedDead || _localRole == TttRole.Hunter || _localIsDead || _phase == RoundPhase.Post))
             {
                 return "<color=#CC66FF>Hunter</color>";
             }
 
-            if ((row.Status == PlayerLifeStatus.ConfirmedDead || _phase == RoundPhase.Post) &&
+            if (row.RevealedRole == TttRole.Jackal &&
+                (row.Status == PlayerLifeStatus.ConfirmedDead || _localRole == TttRole.Jackal || _localIsDead || _phase == RoundPhase.Post))
+            {
+                return "<color=#1CE8B5>Jackal</color>";
+            }
+
+            if ((row.Status == PlayerLifeStatus.ConfirmedDead || _localIsDead || _phase == RoundPhase.Post) &&
                 row.RevealedRole != TttRole.None)
             {
                 return FormatRoleColor(row.RevealedRole);
@@ -999,6 +1026,10 @@ namespace ValheimTTT.UI
                 TttRole.Phantom => "<color=#9B7BFF>Phantom</color>",
                 TttRole.Infected => "<color=#55FF66>Infected</color>",
                 TttRole.Hunter => "<color=#CC66FF>Hunter</color>",
+                TttRole.Swapper => "<color=#E066FF>Swapper</color>",
+                TttRole.Deputy => "<color=#55B8FF>Deputy</color>",
+                TttRole.Jackal => "<color=#1CE8B5>Jackal</color>",
+                TttRole.Medium => "<color=#8A7CFF>Medium</color>",
                 _ => "None"
             };
         }

@@ -60,13 +60,21 @@ namespace ValheimTTT.UI
         private static string _toastMessage = string.Empty;
         private static float _toastUntilTime;
 
-        // 3D World-to-Screen Overlays (Traitors, DNA, Radar)
+        // 3D World-to-Screen Overlays (Traitors, DNA, Radar, Medium Spirit Echoes)
         private static readonly HashSet<ulong> FellowTraitorIds = new HashSet<ulong>();
         private static bool _hasDnaPingPos;
         private static Vector3 _dnaPingWorldPos;
         private static float _dnaPingRemainingSec;
         private static readonly List<RadarBlipInfo> RadarBlips = new List<RadarBlipInfo>();
         private static float _radarPingTimestamp = -1000f;
+
+        // Fenrir Eclipse Blackout Sabotage & Medium Spirit Echo State
+        private const float SpiritEchoDisplaySeconds = 11.5f;
+        private static bool _eclipseActive;
+        private static float _eclipseEndUnscaledTime;
+        private static string _eclipseTriggeredBy = string.Empty;
+        private static readonly List<SpiritEchoEntry> SpiritEchoes = new List<SpiritEchoEntry>(16);
+        private static float _spiritEchoReceivedTime = -1000f;
 
         // Cached Role Reveal 2D Audio
         private static AudioSource? _roleAudio2D;
@@ -78,6 +86,10 @@ namespace ValheimTTT.UI
         private static AudioClip? _phantomStingClip;
         private static AudioClip? _infectedStingClip;
         private static AudioClip? _hunterStingClip;
+        private static AudioClip? _swapperStingClip;
+        private static AudioClip? _deputyStingClip;
+        private static AudioClip? _jackalStingClip;
+        private static AudioClip? _mediumStingClip;
 
         // Cached Bottom-Left & Context Strings (avoid per-frame allocations)
         private static TttGameMode _lastPillMode = (TttGameMode)255;
@@ -140,8 +152,11 @@ namespace ValheimTTT.UI
         private GUIStyle? _toastStyle;
         private GUIStyle? _markerStyle;
         private GUIStyle? _contextBarStyle;
+        private GUIStyle? _eclipseBannerStyle;
         private Texture2D? _bgTex;
         private Texture2D? _whiteTex;
+        private Texture2D? _eclipseBannerTex;
+        private Texture2D? _eclipseVignetteTex;
 
         private static bool IsEnabled => TttSessionGate.IsActiveOrHeadlessTest;
 
@@ -180,6 +195,7 @@ namespace ValheimTTT.UI
             _radarPingTimestamp = -1000f;
             FellowTraitorIds.Clear();
             RadarBlips.Clear();
+            ResetSabotageAndSpiritUi();
             _c4Scratch.Clear();
             _traitorBotScratch.Clear();
             _sanitizedWorldNames.Clear();
@@ -243,6 +259,10 @@ namespace ValheimTTT.UI
             UnicastRpcBus.OnRadarPingReceived += OnRadarPingReceived;
             UnicastRpcBus.OnShardProgressReceived += UpdateShardProgress;
             UnicastRpcBus.OnArenaSyncReceived += OnArenaSyncReceived;
+            UnicastRpcBus.OnSabotageSyncReceived -= ApplySabotageSync;
+            UnicastRpcBus.OnSabotageSyncReceived += ApplySabotageSync;
+            UnicastRpcBus.OnSpiritEchoReceived -= ApplySpiritEchoSync;
+            UnicastRpcBus.OnSpiritEchoReceived += ApplySpiritEchoSync;
             TttEffectiveConfig.OnEffectiveConfigChanged += OnEffectiveConfigChanged;
             ReticleHealthBracketPatches.WireEvents();
             ShopTransactionService.WireEvents();
@@ -333,6 +353,60 @@ namespace ValheimTTT.UI
 
             _toastMessage = TttTextSanitizer.SanitizeRichText(msg, 140);
             _toastUntilTime = Time.unscaledTime + Mathf.Max(0.5f, duration);
+        }
+
+        private static float SafeUnscaledTime()
+        {
+            try
+            {
+                return Time.unscaledTime;
+            }
+            catch
+            {
+                return 0f;
+            }
+        }
+
+        public static void ApplySabotageSync(SabotageSyncPacket pkt)
+        {
+            if (pkt == null || !pkt.EclipseActive || pkt.RemainingSeconds <= 0.01f)
+            {
+                _eclipseActive = false;
+                _eclipseEndUnscaledTime = 0f;
+                _eclipseTriggeredBy = string.Empty;
+                return;
+            }
+
+            _eclipseActive = true;
+            _eclipseEndUnscaledTime = SafeUnscaledTime() + pkt.RemainingSeconds;
+            _eclipseTriggeredBy = TttTextSanitizer.SanitizeRichText(pkt.TriggeredByLabel, 48);
+        }
+
+        public static void ApplySpiritEchoSync(IReadOnlyList<SpiritEchoEntry> entries)
+        {
+            SpiritEchoes.Clear();
+            if (entries != null)
+            {
+                for (int i = 0; i < entries.Count; i++)
+                {
+                    SpiritEchoEntry entry = entries[i];
+                    if (entry != null)
+                    {
+                        SpiritEchoes.Add(entry);
+                    }
+                }
+            }
+
+            _spiritEchoReceivedTime = SpiritEchoes.Count > 0 ? SafeUnscaledTime() : -1000f;
+        }
+
+        public static void ResetSabotageAndSpiritUi()
+        {
+            _eclipseActive = false;
+            _eclipseEndUnscaledTime = 0f;
+            _eclipseTriggeredBy = string.Empty;
+            SpiritEchoes.Clear();
+            _spiritEchoReceivedTime = -1000f;
         }
 
         private static void OnRoleAssigned(RoleAssignmentPacket pkt)
@@ -432,6 +506,18 @@ namespace ValheimTTT.UI
                 case TttRole.Hunter:
                     _hunterStingClip ??= BuildHornChordClip("TTT_StingHunter", 0.75f, new[] { 155.56f, 220.00f, 311.13f, 369.99f });
                     return _hunterStingClip;
+                case TttRole.Swapper:
+                    _swapperStingClip ??= BuildHornChordClip("TTT_StingSwapper", 0.65f, new[] { 329.63f, 415.30f, 523.25f, 659.25f });
+                    return _swapperStingClip;
+                case TttRole.Deputy:
+                    _deputyStingClip ??= BuildHornChordClip("TTT_StingDeputy", 0.60f, new[] { 329.63f, 440.00f, 523.25f });
+                    return _deputyStingClip;
+                case TttRole.Jackal:
+                    _jackalStingClip ??= BuildHornChordClip("TTT_StingJackal", 0.72f, new[] { 164.81f, 220.00f, 293.66f, 349.23f });
+                    return _jackalStingClip;
+                case TttRole.Medium:
+                    _mediumStingClip ??= BuildHornChordClip("TTT_StingMedium", 0.68f, new[] { 246.94f, 329.63f, 392.00f, 493.88f });
+                    return _mediumStingClip;
                 default:
                     return null;
             }
@@ -532,6 +618,26 @@ namespace ValheimTTT.UI
                 return "PHANTOM (Innocent) — Haunt your killer with black smoke; revive at 50 HP when they die!";
             }
 
+            if (role == TttRole.Swapper)
+            {
+                return "SWAPPER — Deal 0 damage. If killed, you steal your killer's role & life while they fall!";
+            }
+
+            if (role == TttRole.Deputy)
+            {
+                return "DEPUTY (Innocent) — Backup Detective. Promoted to Detective (+1 CR & DNA Scanner) if the Detective falls!";
+            }
+
+            if (role == TttRole.Jackal)
+            {
+                return "JACKAL (Solo 3rd Faction) — Eliminate ALL Traitors and Innocents to win solo!";
+            }
+
+            if (role == TttRole.Medium)
+            {
+                return "MEDIUM (Innocent) — Sense unconfirmed corpses within 22m as Spirit Echoes and read witness counts!";
+            }
+
             if (role == TttRole.Traitor)
             {
                 List<string> allies = ResolveFellowTraitorNames();
@@ -566,7 +672,8 @@ namespace ValheimTTT.UI
             string radioKey = (cfg?.TraitorRadioPttKeyCode ?? KeyCode.G).ToString();
 
             var parts = new List<string>(5);
-            if (mode == TttGameMode.ClassicTtt && (role == TttRole.Traitor || role == TttRole.Detective))
+            bool shopMode = mode == TttGameMode.ClassicTtt || mode == TttGameMode.JackalHunt;
+            if (shopMode && (role == TttRole.Traitor || role == TttRole.Detective || role == TttRole.Jackal))
             {
                 parts.Add($"<color=#FFD24C>[{buyKey}]</color> Buy Menu");
             }
@@ -575,7 +682,7 @@ namespace ValheimTTT.UI
             {
                 parts.Add($"<color=#CC66FF>[{disgKey}]</color> Shadow Cloak");
             }
-            else if (role == TttRole.Traitor && mode == TttGameMode.ClassicTtt)
+            else if ((role == TttRole.Traitor || role == TttRole.Jackal) && shopMode)
             {
                 parts.Add($"<color=#CC77FF>[{disgKey}]</color> Disguiser");
             }
@@ -650,6 +757,7 @@ namespace ValheimTTT.UI
                 _bannerUntilTime = 0f;
                 FellowTraitorIds.Clear();
                 RadarBlips.Clear();
+                ResetSabotageAndSpiritUi();
                 _sanitizedWorldNames.Clear();
                 VikingArsenalFactory.ClearAllSmokeClouds();
             }
@@ -757,6 +865,46 @@ namespace ValheimTTT.UI
                 Destroy(_whiteTex);
                 _whiteTex = null;
             }
+
+            if (_eclipseBannerTex != null)
+            {
+                Destroy(_eclipseBannerTex);
+                _eclipseBannerTex = null;
+            }
+
+            if (_eclipseVignetteTex != null)
+            {
+                Destroy(_eclipseVignetteTex);
+                _eclipseVignetteTex = null;
+            }
+        }
+
+        private static Texture2D BuildEclipseVignetteTexture()
+        {
+            const int size = 64;
+            var tex = new Texture2D(size, size, TextureFormat.RGBA32, mipChain: false)
+            {
+                wrapMode = TextureWrapMode.Clamp,
+                filterMode = FilterMode.Bilinear
+            };
+
+            Color[] pixels = new Color[size * size];
+            for (int y = 0; y < size; y++)
+            {
+                float ny = ((y + 0.5f) / size) * 2f - 1f;
+                for (int x = 0; x < size; x++)
+                {
+                    float nx = ((x + 0.5f) / size) * 2f - 1f;
+                    float dist = Mathf.Sqrt(nx * nx + ny * ny);
+                    float edge = Mathf.Clamp01((dist - 0.52f) / 0.88f);
+                    float alpha = edge * edge * 0.78f;
+                    pixels[y * size + x] = new Color(0.05f, 0.01f, 0.03f, alpha);
+                }
+            }
+
+            tex.SetPixels(pixels);
+            tex.Apply(updateMipmaps: false, makeNoLongerReadable: true);
+            return tex;
         }
 
         private void EnsureStyles()
@@ -773,6 +921,12 @@ namespace ValheimTTT.UI
             _whiteTex = new Texture2D(1, 1);
             _whiteTex.SetPixel(0, 0, Color.white);
             _whiteTex.Apply();
+
+            _eclipseBannerTex = new Texture2D(1, 1);
+            _eclipseBannerTex.SetPixel(0, 0, new Color(0.24f, 0.03f, 0.06f, 0.92f));
+            _eclipseBannerTex.Apply();
+
+            _eclipseVignetteTex = BuildEclipseVignetteTexture();
 
             _panelStyle = new GUIStyle(GUI.skin.box)
             {
@@ -855,6 +1009,16 @@ namespace ValheimTTT.UI
                 normal = { background = _bgTex, textColor = new Color(0.94f, 0.95f, 0.98f, 1f) },
                 padding = new RectOffset(12, 12, 5, 5)
             };
+
+            _eclipseBannerStyle = new GUIStyle(GUI.skin.box)
+            {
+                fontSize = 15,
+                fontStyle = FontStyle.Bold,
+                richText = true,
+                alignment = TextAnchor.MiddleCenter,
+                normal = { background = _eclipseBannerTex, textColor = new Color(1f, 0.86f, 0.35f, 1f) },
+                padding = new RectOffset(14, 14, 7, 7)
+            };
         }
 
         private void OnGUI()
@@ -886,6 +1050,7 @@ namespace ValheimTTT.UI
 
             if (Event.current != null && Event.current.type == EventType.Repaint)
             {
+                DrawEclipseBlackoutOverlay();
                 DrawMurderBlindOverlay();
                 DrawWorldMarkers();
                 DrawCrosshairHitmarker();
@@ -985,6 +1150,56 @@ namespace ValheimTTT.UI
             const float h = 32f;
             float y = SilentDeathPatches.IsLocalPlayerSpectating ? 52f : 16f;
             GUI.Box(new Rect((Screen.width - w) * 0.5f, y, w, h), banner, _contextBarStyle);
+        }
+
+        private void DrawEclipseBlackoutOverlay()
+        {
+            if (!_eclipseActive)
+            {
+                return;
+            }
+
+            float remaining = _eclipseEndUnscaledTime - Time.unscaledTime;
+            if (remaining <= 0f)
+            {
+                _eclipseActive = false;
+                _eclipseEndUnscaledTime = 0f;
+                _eclipseTriggeredBy = string.Empty;
+                return;
+            }
+
+            float fade = remaining < 0.75f ? Mathf.Clamp01(remaining / 0.75f) : 1f;
+            float pulse = 0.84f + 0.16f * Mathf.Sin(Time.unscaledTime * 5.0f);
+
+            Color prev = GUI.color;
+
+            if (_eclipseVignetteTex != null)
+            {
+                GUI.color = new Color(1f, 1f, 1f, fade);
+                GUI.DrawTexture(new Rect(0f, 0f, Screen.width, Screen.height), _eclipseVignetteTex);
+            }
+
+            float w = Mathf.Min(560f, Screen.width - 40f);
+            const float h = 38f;
+            float y = SilentDeathPatches.IsLocalPlayerSpectating ? 54f : 18f;
+            Rect rect = new Rect((Screen.width - w) * 0.5f, y, w, h);
+
+            GUI.color = new Color(1f, 1f, 1f, fade * pulse);
+            int secCeil = Mathf.Max(1, Mathf.CeilToInt(remaining));
+            string triggerSuffix = string.IsNullOrEmpty(_eclipseTriggeredBy)
+                ? string.Empty
+                : $"  <color=#FF9988>({_eclipseTriggeredBy})</color>";
+            string bannerText = $"<color=#FFD24C><b>[FENRIR ECLIPSE BLACKOUT — {secCeil}s]</b></color>{triggerSuffix}";
+            GUI.Box(rect, bannerText, _eclipseBannerStyle ?? _contextBarStyle);
+
+            if (_whiteTex != null)
+            {
+                GUI.color = new Color(0.95f, 0.76f, 0.24f, 0.90f * fade * pulse);
+                GUI.DrawTexture(new Rect(rect.x, rect.y, rect.width, 2f), _whiteTex);
+                GUI.DrawTexture(new Rect(rect.x, rect.yMax - 2f, rect.width, 2f), _whiteTex);
+            }
+
+            GUI.color = prev;
         }
 
         private void DrawMurderBlindOverlay()
@@ -1109,8 +1324,10 @@ namespace ValheimTTT.UI
                 _lastStatusKeybindRev = _keybindRevision;
                 _lastStatusVoice = _voiceStatus;
 
-                string creditPart = (_roundState.ActiveMode == TttGameMode.ClassicTtt &&
-                                     (_role == TttRole.Traitor || _role == TttRole.Detective))
+                bool shopMode = _roundState.ActiveMode == TttGameMode.ClassicTtt ||
+                                _roundState.ActiveMode == TttGameMode.JackalHunt;
+                string creditPart = (shopMode &&
+                                     (_role == TttRole.Traitor || _role == TttRole.Detective || _role == TttRole.Jackal))
                     ? $"Credits: <color=#FFD24C><b>{_credits}</b></color>   "
                     : string.Empty;
                 string coloredVoice = FormatVoiceStatusColored(_voiceStatus);
@@ -1123,6 +1340,10 @@ namespace ValheimTTT.UI
                 if (_role == TttRole.Jester) badges += "<color=#FF66CC>[0 DMG — BAIT INNOCENTS]</color> ";
                 if (_role == TttRole.Glitch) badges += "<color=#FFA64D>[DISGUISED AS T]</color> ";
                 if (_role == TttRole.Phantom) badges += "<color=#9B7BFF>[HAUNT ON DEATH]</color> ";
+                if (_role == TttRole.Swapper) badges += "<color=#E066FF>[0 DMG — SWAP ON DEATH]</color> ";
+                if (_role == TttRole.Deputy) badges += "<color=#55B8FF>[BACKUP DETECTIVE]</color> ";
+                if (_role == TttRole.Jackal) badges += "<color=#1CE8B5>[SOLO 3RD FACTION]</color> ";
+                if (_role == TttRole.Medium) badges += "<color=#8A7CFF>[SPIRIT SENSE]</color> ";
                 if (_role == TttRole.Infected) badges += "<color=#55FF66>[DRAUGR HIVE]</color> ";
                 if (_role == TttRole.Hunter) badges += "<color=#CC66FF>[SHADOW CLOAK]</color> ";
                 if (hasArmor) badges += "<color=#66CCFF>[ARMOR]</color> ";
@@ -1176,7 +1397,8 @@ namespace ValheimTTT.UI
                 string calloutKey = (TttConfig.Instance?.CalloutWheelKeyCode ?? KeyCode.Z).ToString();
                 string helpKey = (TttConfig.Instance?.HelpKeyCode ?? KeyCode.F1).ToString();
                 string invKey = (TttConfig.Instance?.InventoryKeyCode ?? KeyCode.I).ToString();
-                bool allowShop = _roundState.ActiveMode == TttGameMode.ClassicTtt;
+                bool allowShop = _roundState.ActiveMode == TttGameMode.ClassicTtt ||
+                                 _roundState.ActiveMode == TttGameMode.JackalHunt;
 
                 if (_role == TttRole.Traitor)
                 {
@@ -1189,7 +1411,7 @@ namespace ValheimTTT.UI
                     string radioPart = radioEnabled ? $" | [{radioKey}] Hive" : string.Empty;
                     _cachedKeybindLine = $"[{voiceKey}] Mic{radioPart} | [{calloutKey}] Call | [{helpKey}] Guide";
                 }
-                else if (_role == TttRole.Detective && allowShop)
+                else if ((_role == TttRole.Detective || _role == TttRole.Jackal) && allowShop)
                 {
                     _cachedKeybindLine = $"[{voiceKey}] Mic | [{buyKey}] Shop | [{calloutKey}] Call | [{helpKey}] Guide";
                 }
@@ -1237,6 +1459,10 @@ namespace ValheimTTT.UI
                         TttRole.Phantom => " <color=#9B7BFF>[P]</color>",
                         TttRole.Infected => " <color=#55FF66>[Z]</color>",
                         TttRole.Hunter => " <color=#CC66FF>[H]</color>",
+                        TttRole.Swapper => " <color=#E066FF>[S]</color>",
+                        TttRole.Deputy => " <color=#55B8FF>[DEP]</color>",
+                        TttRole.Jackal => " <color=#1CE8B5>[JK]</color>",
+                        TttRole.Medium => " <color=#8A7CFF>[M]</color>",
                         _ => string.Empty
                     };
                     _cachedSpecLine =
@@ -1461,6 +1687,10 @@ namespace ValheimTTT.UI
                 TttRole.Jester => "<color=#FF66CC>YOU ARE THE JESTER</color>",
                 TttRole.Glitch => "<color=#FFA64D>YOU ARE THE GLITCH</color>",
                 TttRole.Phantom => "<color=#9B7BFF>YOU ARE THE PHANTOM</color>",
+                TttRole.Swapper => "<color=#E066FF>YOU ARE THE SWAPPER</color>",
+                TttRole.Deputy => "<color=#55B8FF>YOU ARE THE DEPUTY</color>",
+                TttRole.Jackal => "<color=#1CE8B5>YOU ARE THE JACKAL</color>",
+                TttRole.Medium => "<color=#8A7CFF>YOU ARE THE MEDIUM</color>",
                 _ => string.Empty
             };
         }
@@ -1604,8 +1834,40 @@ namespace ValheimTTT.UI
                                 ? "#FF4444"
                                 : b.RoleHint == (byte)TttRole.Detective
                                     ? "#3B9EFF"
-                                    : "#66FF88";
+                                    : b.RoleHint == (byte)TttRole.Jackal
+                                        ? "#1CE8B5"
+                                        : "#66FF88";
                             DrawLabelAt(sp, $"<color={color}>◉ {dist:0}m</color>", 100f);
+                        }
+                    }
+
+                    GUI.color = prev;
+                }
+            }
+
+            // 4. Medium Spirit Echo 3D-projected screen markers for nearby unconfirmed corpses.
+            if (_role == TttRole.Medium && !_roundState.LocalIsDead && SpiritEchoes.Count > 0)
+            {
+                float elapsed = Time.unscaledTime - _spiritEchoReceivedTime;
+                if (elapsed >= 0f && elapsed < SpiritEchoDisplaySeconds)
+                {
+                    float alpha = elapsed > (SpiritEchoDisplaySeconds - 1.5f)
+                        ? Mathf.Clamp01((SpiritEchoDisplaySeconds - elapsed) / 1.5f)
+                        : 1f;
+                    Color prev = GUI.color;
+                    GUI.color = new Color(1f, 1f, 1f, alpha);
+
+                    for (int i = 0; i < SpiritEchoes.Count; i++)
+                    {
+                        SpiritEchoEntry echo = SpiritEchoes[i];
+                        Vector3 pos = new Vector3(echo.X, echo.Y + 1.15f, echo.Z);
+                        if (TryProjectToScreen(cam, pos, out Vector2 sp))
+                        {
+                            float dist = Vector3.Distance(localPos, pos);
+                            string witnessHint = echo.NearbyLivingWitnessCount >= 0
+                                ? $" | {echo.NearbyLivingWitnessCount} witness{(echo.NearbyLivingWitnessCount == 1 ? string.Empty : "es")}"
+                                : string.Empty;
+                            DrawLabelAt(sp, $"<color=#66F0FF>[SPIRIT ECHO — {dist:0}m{witnessHint}]</color>", 260f);
                         }
                     }
 
@@ -1696,6 +1958,10 @@ namespace ValheimTTT.UI
                 TttRole.Jester => "<color=#FF66CC>JESTER</color>",
                 TttRole.Glitch => "<color=#FFA64D>GLITCH</color>",
                 TttRole.Phantom => "<color=#9B7BFF>PHANTOM</color>",
+                TttRole.Swapper => "<color=#E066FF>SWAPPER</color>",
+                TttRole.Deputy => "<color=#55B8FF>DEPUTY</color>",
+                TttRole.Jackal => "<color=#1CE8B5>JACKAL</color>",
+                TttRole.Medium => "<color=#8A7CFF>MEDIUM</color>",
                 _ => "<color=#FFD24C>PREPARING</color>"
             };
         }
@@ -1708,6 +1974,7 @@ namespace ValheimTTT.UI
                 TttGameMode.Infection => "DRAUGR OUTBREAK",
                 TttGameMode.Hunter => "NIFLHEIM HUNTER",
                 TttGameMode.Duel => "VALHALLA DUEL",
+                TttGameMode.JackalHunt => "JACKAL HUNT",
                 _ => "CLASSIC TTT"
             };
         }

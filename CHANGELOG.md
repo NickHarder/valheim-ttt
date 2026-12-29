@@ -5,6 +5,26 @@ All notable changes to **ValheimTTT** are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [3.2.0]
+
+### Added
+- **Custom Roles Pack #2 (4 New Roles — 12 Total Roles, All Individually Toggleable under `[Roles]` & `[F6]`)**:
+  - **Swapper** (`EnableRoleSwapper`, default `true` when `EnableExtraRoles` is on): Deals `0` outgoing damage; if slain by another player, steals their role and life while the attacker dies instead (`0` RDM penalty). Environmental and self deaths kill the Swapper normally.
+  - **Deputy** (`EnableRoleDeputy`, default `true`): Innocent-team backup who is automatically promoted to Detective (`+1` credit, free `TTT_DnaScanner`, and public badge announcement) if the Detective falls.
+  - **Jackal** (`EnableRoleJackal`, default `false`; enabled in `Chaos` preset & guaranteed in `JackalHunt` mode): Independent 3rd faction starting with `1` credit (`+1` per 2 kills), access to a curated 7-item shop (`BodyArmor`, `Radar`, `Teleporter`, `AssassinDagger`, `SilencedBow`, `FlareGun`, `Disguiser`), and a dedicated `WinningTeam.Jackal` victory when sole faction standing.
+  - **Medium** (`EnableRoleMedium`, default `true`): Innocent-team seer receiving unicast `[SPIRIT ECHO]` HUD markers every `10s` for unconfirmed corpses within `22m` and seeing how many living witnesses were within `14m` of the victim at death upon corpse inspection.
+  - Individual per-role toggles added for existing wild-card roles as well (`EnableRoleJester`, `EnableRoleGlitch`, `EnableRolePhantom`).
+- **6th Game Mode — `JackalHunt` (*Three-Way Jackal Hunt*)**:
+  - Dedicated 3-faction mode guaranteeing a Jackal vs. Traitors vs. Innocents/Detective, selectable in the `[F6]` Host Wizard, `/ttt mode jackalhunt`, and Post-Round Mode Vote.
+- **Environmental Traitor Sabotage — `TTT_EclipseBlackout` (*Fenrir Eclipse Blackout*)**:
+  - 19th shop item (`1` credit, Traitor-only, max `1`/round): plunges the sky arena into a `20s` dark eclipse with thunder and a pulsing HUD banner/vignette (`60s` global cooldown).
+  - Configurable under `[Combat]` via `EnableSabotageEvents` (default `true`, disabled in `CompetitiveHardcore`), `EclipseDurationSeconds` (`20s`), `EclipseCooldownSeconds` (`60s`), `ShopOverridesCsv`, and the `[F6]` Host Menu.
+- **2 New Built-In TTT Sky Arenas (6 Total)**:
+  - **`AshlandsCitadel`** (`76×64m`, 4 Traitor traps + `citadel_tester`) and **`MistlandsSanctum`** (`74×62m`, 5 Traitor traps + `sanctum_tester`), joining `FjordKeep`, `MeadhallVillage`, `DvergrExcavation`, and `DrakkarSkyFleet`.
+
+### Changed
+- **Release Verification & Test Suite**: Verified `0` build warnings/errors with `ILRepack` merge and **`3802 / 3802`** passing xUnit + Valheim 1.0 `Mono.Cecil` + zero-reflection + zero-leak ZDO audit tests.
+
 ## [3.1.0]
 
 ### Added

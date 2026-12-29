@@ -102,6 +102,11 @@ namespace ValheimTTT.UI
             }
         }
 
+        private static bool IsShopAllowedMode(TttGameMode mode)
+        {
+            return mode == TttGameMode.ClassicTtt || mode == TttGameMode.JackalHunt;
+        }
+
         public static void Toggle()
         {
             if (IsOpen)
@@ -110,9 +115,9 @@ namespace ValheimTTT.UI
             }
             else
             {
-                if (TttHudOverlay.CurrentRoundState.ActiveMode != TttGameMode.ClassicTtt)
+                if (!IsShopAllowedMode(TttHudOverlay.CurrentRoundState.ActiveMode))
                 {
-                    TttHudOverlay.NotifyToast("Shop is only available in Classic TTT.", 2.5f);
+                    TttHudOverlay.NotifyToast("Shop is only available in Classic TTT and Jackal Hunt.", 2.5f);
                     return;
                 }
 
@@ -127,9 +132,9 @@ namespace ValheimTTT.UI
                 return;
             }
 
-            if (TttHudOverlay.CurrentRoundState.ActiveMode != TttGameMode.ClassicTtt)
+            if (!IsShopAllowedMode(TttHudOverlay.CurrentRoundState.ActiveMode))
             {
-                TttHudOverlay.NotifyToast("Shop is only available in Classic TTT.", 2.5f);
+                TttHudOverlay.NotifyToast("Shop is only available in Classic TTT and Jackal Hunt.", 2.5f);
                 return;
             }
 
@@ -188,8 +193,8 @@ namespace ValheimTTT.UI
         {
             return _isAlive &&
                    _phase == RoundPhase.Active &&
-                   TttHudOverlay.CurrentRoundState.ActiveMode == TttGameMode.ClassicTtt &&
-                   (_role == TttRole.Traitor || _role == TttRole.Detective);
+                   IsShopAllowedMode(TttHudOverlay.CurrentRoundState.ActiveMode) &&
+                   (_role == TttRole.Traitor || _role == TttRole.Detective || _role == TttRole.Jackal);
         }
 
         private static void OnRoleAssigned(RoleAssignmentPacket pkt)
@@ -218,7 +223,7 @@ namespace ValheimTTT.UI
 
             _phase = pkt.Phase;
             _isAlive = !pkt.LocalIsDead && pkt.Phase == RoundPhase.Active;
-            if (pkt.Phase != RoundPhase.Active || pkt.LocalIsDead || pkt.ActiveMode != TttGameMode.ClassicTtt)
+            if (pkt.Phase != RoundPhase.Active || pkt.LocalIsDead || !IsShopAllowedMode(pkt.ActiveMode))
             {
                 if (pkt.Phase == RoundPhase.Wait || pkt.Phase == RoundPhase.Prep)
                 {
@@ -360,9 +365,12 @@ namespace ValheimTTT.UI
 
             if (_headerText != null)
             {
-                string roleTitle = _role == TttRole.Traitor
-                    ? "<color=#FF4C4C>TRAITOR</color>"
-                    : "<color=#3B9EFF>DETECTIVE</color>";
+                string roleTitle = _role switch
+                {
+                    TttRole.Traitor => "<color=#FF4C4C>TRAITOR</color>",
+                    TttRole.Jackal => "<color=#1CE8B5>JACKAL</color>",
+                    _ => "<color=#3B9EFF>DETECTIVE</color>"
+                };
                 _headerText.text = $"{roleTitle} EQUIPMENT SHOP  —  Credits: <color=#FFD24C>{_credits}</color>";
             }
 
@@ -380,7 +388,7 @@ namespace ValheimTTT.UI
                 for (int i = 0; i < catalog.Count; i++)
                 {
                     if (string.Equals(catalog[i].ItemId, TttShopItemIds.RunicC4, StringComparison.Ordinal) &&
-                        ShopTransactionService.IsRoleAllowed(_role, catalog[i].Restriction))
+                        ShopTransactionService.IsItemAvailableForRole(catalog[i], _role))
                     {
                         bool hasC4Override = TttEffectiveConfig.TryGetShopOverride(TttShopItemIds.RunicC4, out ShopItemOverrideEntry c4Entry);
                         c4Available = !hasC4Override || c4Entry.Enabled;
@@ -394,10 +402,12 @@ namespace ValheimTTT.UI
                 AddC4FuseSliderRow();
             }
 
+            bool sabotageEventsEnabled = TttEffectiveConfig.Current.EnableSabotageEvents;
+
             for (int i = 0; i < catalog.Count; i++)
             {
                 ShopItemDef item = catalog[i];
-                if (!ShopTransactionService.IsRoleAllowed(_role, item.Restriction))
+                if (!ShopTransactionService.IsItemAvailableForRole(item, _role))
                 {
                     continue;
                 }
@@ -408,6 +418,10 @@ namespace ValheimTTT.UI
                     continue;
                 }
 
+                bool disabledBySabotageSetting =
+                    string.Equals(item.ItemId, TttShopItemIds.EclipseBlackout, StringComparison.Ordinal) &&
+                    !sabotageEventsEnabled;
+
                 int effectiveCost = (hasOverride && overrideEntry.CreditCost >= 0) ? overrideEntry.CreditCost : item.CreditCost;
                 int effectiveMax = (hasOverride && overrideEntry.MaxPerRound >= 0) ? overrideEntry.MaxPerRound : item.MaxPerRound;
 
@@ -415,7 +429,7 @@ namespace ValheimTTT.UI
                 bool atLimit = effectiveMax > 0 && bought >= effectiveMax;
                 bool canAfford = _credits >= effectiveCost;
                 bool blockedByInventory = !item.IsPassiveFlag && !hasFreeSlot;
-                bool canBuy = canAfford && !atLimit && !blockedByInventory;
+                bool canBuy = !disabledBySabotageSetting && canAfford && !atLimit && !blockedByInventory;
 
                 GameObject row = new GameObject($"ShopRow_{item.ItemId}", typeof(RectTransform), typeof(Image), typeof(Button), typeof(LayoutElement));
                 row.transform.SetParent(_listContainer, false);
@@ -446,20 +460,24 @@ namespace ValheimTTT.UI
                 tmp.richText = true;
                 tmp.alignment = TextAlignmentOptions.MidlineLeft;
 
-                string costBadge = atLimit
-                    ? (effectiveMax == 1 ? "<color=#888888>[OWNED]</color>" : $"<color=#888888>[LIMIT {bought}/{effectiveMax}]</color>")
-                    : canAfford
-                        ? $"<color=#FFD24C>[{effectiveCost} CR]</color>"
-                        : $"<color=#888888>[{effectiveCost} CR]</color>";
-                string stockSuffix = (!atLimit && effectiveMax > 1)
+                string costBadge = disabledBySabotageSetting
+                    ? "<color=#888888>[DISABLED]</color>"
+                    : atLimit
+                        ? (effectiveMax == 1 ? "<color=#888888>[OWNED]</color>" : $"<color=#888888>[LIMIT {bought}/{effectiveMax}]</color>")
+                        : canAfford
+                            ? $"<color=#FFD24C>[{effectiveCost} CR]</color>"
+                            : $"<color=#888888>[{effectiveCost} CR]</color>";
+                string stockSuffix = (!disabledBySabotageSetting && !atLimit && effectiveMax > 1)
                     ? $" <color=#99AABB>({bought}/{effectiveMax})</color>"
                     : string.Empty;
-                string invFullBadge = blockedByInventory && !atLimit
+                string invFullBadge = !disabledBySabotageSetting && blockedByInventory && !atLimit
                     ? " <color=#FF4444><b>[INVENTORY FULL — Drop an item first]</b></color>"
                     : string.Empty;
                 string titleColor = canBuy ? "#FFFFFF" : "#888888";
                 string descColor = canBuy ? "#CCCCCC" : "#777777";
-                string liveDesc = BuildLiveItemDescription(item);
+                string liveDesc = disabledBySabotageSetting
+                    ? "Sabotage Events are disabled in server config."
+                    : BuildLiveItemDescription(item);
                 tmp.text = $"{costBadge} <color={titleColor}><b>{item.DisplayName}</b></color>{stockSuffix}{invFullBadge}\n<size=12><color={descColor}>{liveDesc}</color></size>";
 
                 _itemRows.Add(row);
@@ -566,6 +584,13 @@ namespace ValheimTTT.UI
 
                 case TttShopItemIds.CorpseBag:
                     return $"Passive sack ([{bagKey}] key): conceal & carry an unconfirmed corpse.";
+
+                case TttShopItemIds.EclipseBlackout:
+                {
+                    int dur = Mathf.RoundToInt(cfg.EclipseDurationSeconds > 0f ? cfg.EclipseDurationSeconds : 20f);
+                    int cd = Mathf.RoundToInt(cfg.EclipseCooldownSeconds > 0f ? cfg.EclipseCooldownSeconds : 60f);
+                    return $"Arena-wide Fenrir Eclipse Blackout for {dur}s ({cd}s global cooldown).";
+                }
 
                 default:
                     return item.Description;
@@ -777,7 +802,7 @@ namespace ValheimTTT.UI
             KeyCode disgKey = TttConfig.Instance?.DisguiserKeyCode ?? KeyCode.B;
             if (Input.GetKeyDown(disgKey) &&
                 _isAlive &&
-                (_role == TttRole.Traitor || _role == TttRole.Hunter) &&
+                (_role == TttRole.Traitor || _role == TttRole.Hunter || _role == TttRole.Jackal) &&
                 ShopTransactionService.LocalOwnsDisguiser)
             {
                 bool active = ShopTransactionService.ToggleLocalDisguiser();

@@ -445,6 +445,19 @@ namespace ValheimTTT.Core
                 ForceOneHandedGadget = true,
                 CanHeadshot = false
             },
+            new WeaponStatProfile
+            {
+                PrefabId = TttShopItemIds.EclipseBlackout,
+                BasePrefab = "Demister",
+                FallbackPrefab = "Wishbone",
+                DisplayName = "Fenrir Eclipse Blackout",
+                Description = "Plunges the sky arena into a 20s dark eclipse with thunderclaps (Traitor-only, 60s global cooldown).",
+                Category = WeaponCategory.ShopGadget,
+                ZeroAllDamage = true,
+                ClearAmmoAndReload = true,
+                ForceOneHandedGadget = true,
+                CanHeadshot = false
+            },
 
             // Mode-Only Weapons & Collectibles
             new WeaponStatProfile

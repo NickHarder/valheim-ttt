@@ -819,7 +819,7 @@ namespace ValheimTTT.Tests
 
             string constantsVersion = ValheimTTT.Core.TttConstants.PluginVersion;
 
-            Assert.Equal("3.1.0", constantsVersion);
+            Assert.Equal("3.2.0", constantsVersion);
             Assert.Equal(constantsVersion, csprojVersion);
             Assert.Equal(constantsVersion, manifestVersion);
             Assert.Equal(constantsVersion, tomlVersion);

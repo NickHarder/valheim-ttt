@@ -411,9 +411,9 @@ namespace ValheimTTT.Tests
                 "ClassicTtt, Murder, bogus_mode, classic, Hunter, MURDER");
             Assert.Equal(new[] { TttGameMode.ClassicTtt, TttGameMode.Murder, TttGameMode.Hunter }, parsed);
 
-            // Empty or invalid CSV falls back to full built-in mode list.
+            // Empty or invalid CSV falls back to full built-in mode list (6 modes in v3.2.0).
             List<TttGameMode> fallbackAll = MapRotationAndVoteManager.ParseAllowedGameModes(" , invalid ");
-            Assert.Equal(5, fallbackAll.Count);
+            Assert.Equal(6, fallbackAll.Count);
 
             var mgr = new MapRotationAndVoteManager();
             mgr.StartModeVote("ClassicTtt,Hunter,Infection", TttGameMode.ClassicTtt);

@@ -13,7 +13,9 @@ namespace ValheimTTT.Server
             "FjordKeep",
             "MeadhallVillage",
             "DvergrExcavation",
-            "DrakkarSkyFleet"
+            "DrakkarSkyFleet",
+            "AshlandsCitadel",
+            "MistlandsSanctum"
         };
 
         public static readonly TttGameMode[] DefaultAllowedGameModes =
@@ -22,7 +24,8 @@ namespace ValheimTTT.Server
             TttGameMode.Murder,
             TttGameMode.Infection,
             TttGameMode.Hunter,
-            TttGameMode.Duel
+            TttGameMode.Duel,
+            TttGameMode.JackalHunt
         };
 
         public const string RandomOptionLabel = "Random";
@@ -155,6 +158,11 @@ namespace ValheimTTT.Server
                         string.Equals(token, "ttt", StringComparison.OrdinalIgnoreCase))
                     {
                         parsed = TttGameMode.ClassicTtt;
+                    }
+                    else if (string.Equals(token, "jackal", StringComparison.OrdinalIgnoreCase) ||
+                             string.Equals(token, "jackalhunt", StringComparison.OrdinalIgnoreCase))
+                    {
+                        parsed = TttGameMode.JackalHunt;
                     }
                     else if (!Enum.TryParse(token, ignoreCase: true, out parsed) ||
                              !Enum.IsDefined(typeof(TttGameMode), parsed))

@@ -59,7 +59,8 @@ namespace ValheimTTT.UI
             (TttGameMode.Infection, "Infection", "Infection"),
             (TttGameMode.Murder, "Murder", "Murder"),
             (TttGameMode.Hunter, "Hunter", "Hunter"),
-            (TttGameMode.Duel, "Duel", "Duel")
+            (TttGameMode.Duel, "Duel", "Duel"),
+            (TttGameMode.JackalHunt, "JackalHunt", "Jackal Hunt")
         };
 
         private static readonly (RoundMutator Mutator, string CommandArg, string Label)[] MutatorOptions =
@@ -77,7 +78,9 @@ namespace ValheimTTT.UI
             ("FjordKeep", "Fjord Keep"),
             ("MeadhallVillage", "Meadhall Village"),
             ("DvergrExcavation", "Dvergr Excavation"),
-            ("DrakkarSkyFleet", "Drakkar Sky Fleet")
+            ("DrakkarSkyFleet", "Drakkar Sky Fleet"),
+            ("AshlandsCitadel", "Ashlands Citadel"),
+            ("MistlandsSanctum", "Mistlands Sanctum")
         };
 
         private static readonly RoleCardInfo[] RoleGuideCards =
@@ -93,7 +96,7 @@ namespace ValheimTTT.UI
                 "#FF3333",
                 "Classic TTT",
                 "Eliminate all Innocents & Detectives before time runs out.",
-                "Buy covert gear [Shop], trigger red [T] arena traps, covert-search corpses [LeftAlt+E], and coordinate on Traitor Radio."),
+                "Buy covert gear & Fenrir Eclipse Blackout sabotage [Shop], trigger red [T] traps, covert-search corpses [LeftAlt+E], and use Traitor Radio."),
             new RoleCardInfo(
                 "Detective",
                 "#3B9EFF",
@@ -118,6 +121,30 @@ namespace ValheimTTT.UI
                 "Extra Role (Innocent)",
                 "Win with the Innocents — even after death.",
                 "Your killer emits black phantom smoke; if they die before your corpse is burned, you REVIVE at 50 HP!"),
+            new RoleCardInfo(
+                "Swapper",
+                "#E066FF",
+                "Extra Role (Solo)",
+                "Get killed by another player to steal their role & life and win with their team!",
+                "Deals 0 damage. If killed by another player, you steal their role and life while the killer falls in your place!"),
+            new RoleCardInfo(
+                "Deputy",
+                "#55B8FF",
+                "Extra Role (Innocent)",
+                "Win with the Innocents and take command if the Detective falls.",
+                "Innocent-team backup. Automatically promoted to Detective (+1 credit & DNA Scanner) if the Detective falls."),
+            new RoleCardInfo(
+                "Jackal",
+                "#1CE8B5",
+                "Solo 3rd Faction",
+                "Eliminate ALL Traitors and Innocents to claim a solo victory!",
+                "Solo 3rd faction! Starts with 1 credit and a curated stealth shop (Silenced Bow, Assassin Dagger, Disguiser, Radar, Armor, Teleporter, Frost Crossbow)."),
+            new RoleCardInfo(
+                "Medium",
+                "#8A7CFF",
+                "Extra Role (Innocent)",
+                "Win with the Innocents by channeling clues from the fallen.",
+                "Innocent-team seer. Senses unconfirmed corpses within 22m every 10s as Spirit Echoes and sees how many living witnesses were near the victim at death."),
             new RoleCardInfo(
                 "Infected",
                 "#55FF66",
@@ -721,20 +748,29 @@ namespace ValheimTTT.UI
             GUILayout.BeginVertical(_sectionStyle);
             TttGameMode activeMode = sessionActive ? roundState.ActiveMode : cfg.ActiveGameMode;
             GUILayout.Label($"3. Game Mode   <color=#99C2FF>(Active: {TttHudOverlay.FormatGameModeName(activeMode)})</color>", _sectionHeaderStyle);
-            GUILayout.BeginHorizontal();
             GUI.enabled = isAdmin;
-            for (int i = 0; i < GameModeOptions.Length; i++)
+            for (int row = 0; row < 2; row++)
             {
-                var opt = GameModeOptions[i];
-                bool isCurrent = activeMode == opt.Mode;
-                string btnLabel = isCurrent ? $"★ {opt.Label}" : opt.Label;
-                if (GUILayout.Button(btnLabel, isCurrent ? _activeButtonStyle : _buttonStyle, GUILayout.Height(30f)))
+                GUILayout.BeginHorizontal();
+                for (int col = 0; col < 3; col++)
                 {
-                    RunChatCommand($"/ttt mode {opt.CommandArg}");
+                    int idx = row * 3 + col;
+                    if (idx >= GameModeOptions.Length)
+                    {
+                        break;
+                    }
+
+                    var opt = GameModeOptions[idx];
+                    bool isCurrent = activeMode == opt.Mode;
+                    string btnLabel = isCurrent ? $"★ {opt.Label}" : opt.Label;
+                    if (GUILayout.Button(btnLabel, isCurrent ? _activeButtonStyle : _buttonStyle, GUILayout.Height(28f)))
+                    {
+                        RunChatCommand($"/ttt mode {opt.CommandArg}");
+                    }
                 }
+                GUILayout.EndHorizontal();
             }
             GUI.enabled = prevGui;
-            GUILayout.EndHorizontal();
             GUILayout.EndVertical();
             GUILayout.Space(6f);
 
@@ -774,30 +810,79 @@ namespace ValheimTTT.UI
             GUILayout.BeginVertical(_sectionStyle);
             string activeArena = string.IsNullOrWhiteSpace(cfg.ActiveArenaName) ? "FjordKeep" : cfg.ActiveArenaName;
             GUILayout.Label($"5. Sky Arena   <color=#4CC3FF>(Active: {TttTextSanitizer.SanitizeRichText(activeArena, 32)})</color>", _sectionHeaderStyle);
-            GUILayout.BeginHorizontal();
             GUI.enabled = isAdmin;
-            for (int i = 0; i < ArenaOptions.Length; i++)
+            for (int row = 0; row < 2; row++)
             {
-                var opt = ArenaOptions[i];
-                bool isCurrent = string.Equals(activeArena, opt.ArenaId, StringComparison.OrdinalIgnoreCase);
-                string btnLabel = isCurrent ? $"★ {opt.Label}" : opt.Label;
-                if (GUILayout.Button(btnLabel, isCurrent ? _activeButtonStyle : _buttonStyle, GUILayout.Height(30f)))
+                GUILayout.BeginHorizontal();
+                for (int col = 0; col < 3; col++)
                 {
-                    RunChatCommand($"/ttt map {opt.ArenaId}");
+                    int idx = row * 3 + col;
+                    if (idx >= ArenaOptions.Length)
+                    {
+                        break;
+                    }
+
+                    var opt = ArenaOptions[idx];
+                    bool isCurrent = string.Equals(activeArena, opt.ArenaId, StringComparison.OrdinalIgnoreCase);
+                    string btnLabel = isCurrent ? $"★ {opt.Label}" : opt.Label;
+                    if (GUILayout.Button(btnLabel, isCurrent ? _activeButtonStyle : _buttonStyle, GUILayout.Height(28f)))
+                    {
+                        RunChatCommand($"/ttt map {opt.ArenaId}");
+                    }
                 }
+                GUILayout.EndHorizontal();
             }
             GUI.enabled = prevGui;
-            GUILayout.EndHorizontal();
             GUILayout.EndVertical();
             GUILayout.Space(6f);
 
-            // 6. Bots, Lobby & Round Controls
+            // 6. Custom Roles & Sabotage Events
+            GUILayout.BeginVertical(_sectionStyle);
+            string extraMasterTag = cfg.ExtraRolesEnabled
+                ? "<color=#55FF66>Extra Roles Pool: ON</color>"
+                : "<color=#FFA64D>Extra Roles Pool: OFF</color>";
+            int eclipseDur = Mathf.RoundToInt(cfg.EclipseDurationSeconds > 0f ? cfg.EclipseDurationSeconds : 20f);
+            int eclipseCd = Mathf.RoundToInt(cfg.EclipseCooldownSeconds > 0f ? cfg.EclipseCooldownSeconds : 60f);
+            GUILayout.BeginHorizontal();
+            GUILayout.Label($"6. Custom Roles & Sabotage Events   ({extraMasterTag})", _sectionHeaderStyle);
+            GUILayout.FlexibleSpace();
+            GUI.enabled = isAdmin;
+            string masterBtn = cfg.ExtraRolesEnabled ? "Extra Roles: ON" : "Extra Roles: OFF";
+            if (GUILayout.Button(masterBtn, cfg.ExtraRolesEnabled ? _activeButtonStyle : _buttonStyle, GUILayout.Width(145f), GUILayout.Height(24f)))
+            {
+                RunChatCommand($"/ttt config set EnableExtraRoles {(!cfg.ExtraRolesEnabled ? "true" : "false")}");
+            }
+            GUILayout.EndHorizontal();
+
+            GUILayout.Space(4f);
+            GUILayout.BeginHorizontal();
+            DrawConfigToggleButton("Jester", "EnableRoleJester", cfg.EnableRoleJester);
+            DrawConfigToggleButton("Glitch", "EnableRoleGlitch", cfg.EnableRoleGlitch);
+            DrawConfigToggleButton("Phantom", "EnableRolePhantom", cfg.EnableRolePhantom);
+            DrawConfigToggleButton("Swapper", "EnableRoleSwapper", cfg.EnableRoleSwapper);
+            GUILayout.EndHorizontal();
+
+            GUILayout.BeginHorizontal();
+            DrawConfigToggleButton("Deputy", "EnableRoleDeputy", cfg.EnableRoleDeputy);
+            DrawConfigToggleButton("Medium", "EnableRoleMedium", cfg.EnableRoleMedium);
+            DrawConfigToggleButton("Jackal", "EnableRoleJackal", cfg.EnableRoleJackal);
+            DrawConfigToggleButton("Sabotage Events (Eclipse)", "EnableSabotageEvents", cfg.EnableSabotageEvents);
+            GUILayout.EndHorizontal();
+
+            GUI.enabled = prevGui;
+            GUILayout.Label(
+                $"<color=#CCCCCC>Fenrir Eclipse Blackout: {eclipseDur}s duration / {eclipseCd}s global cooldown. Toggle individual wild-card roles above.</color>",
+                _smallStyle);
+            GUILayout.EndVertical();
+            GUILayout.Space(6f);
+
+            // 7. Bots, Lobby & Round Controls
             GUILayout.BeginVertical(_sectionStyle);
             int botCount = Math.Max(0, cfg.BotCount);
             int minPlayers = Mathf.Clamp(cfg.MinPlayers, 2, 32);
             bool botCombat = TttConfig.Instance?.BotCombatInClassic.Value ?? false;
 
-            GUILayout.Label($"6. Bots, Lobby & Round Flow   <color=#99C2FF>(Active Bots: {botCount} | MinPlayers: {minPlayers})</color>", _sectionHeaderStyle);
+            GUILayout.Label($"7. Bots, Lobby & Round Flow   <color=#99C2FF>(Active Bots: {botCount} | MinPlayers: {minPlayers})</color>", _sectionHeaderStyle);
             GUI.enabled = isAdmin;
 
             GUILayout.BeginHorizontal();
@@ -900,11 +985,15 @@ namespace ValheimTTT.UI
             string invKey = FormatKey(cfg?.InventoryKeyCode ?? KeyCode.I);
 
             DrawKeybindPair($"[{hostKey}]", "Host Setup & Match Controls", $"[{helpKey}]", "Open Role Guide & Keybinds");
-            DrawKeybindPair($"[{buyKey}]", "Traitor / Detective Buy Menu", $"[{disgKey}]", "Toggle Disguiser / Hunter Cloak");
+            DrawKeybindPair($"[{buyKey}]", "Traitor / Detective / Jackal Buy Menu", $"[{disgKey}]", "Toggle Disguiser / Hunter Cloak");
             DrawKeybindPair($"[Hold {calloutKey}]", "Quick-Callout Wheel (+Shift = Team Radio)", $"[{proxKey}]", "Proximity Voice Push-to-Talk");
             DrawKeybindPair($"[{radioKey}]", "Traitor / Infected Team Radio PTT", $"[Hold {dragKey}]", "Drag Corpse");
             DrawKeybindPair($"[{bagKey}]", "Bag / Dump Corpse (Hel's Shroud)", $"[{invKey}]", "Open TTT Inventory");
             DrawKeybindPair("[Hold Tab]", "Scoreboard & Post-Round Voting", "[E] / [LeftAlt+E]", "Confirm Corpse / Covert Search");
+            GUILayout.Space(4f);
+            GUILayout.Label(
+                "<color=#FFD24C><b>Traitor Sabotage Tip:</b></color> Purchase <color=#FF7766><b>Fenrir Eclipse Blackout</b></color> in the Traitor Shop to plunge the arena into darkness and mask ambushes (when Sabotage Events are enabled).",
+                _smallStyle);
             GUILayout.EndVertical();
 
             GUILayout.Space(8f);
@@ -918,6 +1007,15 @@ namespace ValheimTTT.UI
             GUILayout.EndVertical();
 
             GUILayout.EndScrollView();
+        }
+
+        private void DrawConfigToggleButton(string label, string configKey, bool isOn)
+        {
+            string stateTag = isOn ? "<color=#66FF88>ON</color>" : "<color=#BBBBBB>OFF</color>";
+            if (GUILayout.Button($"{label}: {stateTag}", isOn ? _activeButtonStyle : _buttonStyle, GUILayout.Height(28f)))
+            {
+                RunChatCommand($"/ttt config set {configKey} {(!isOn ? "true" : "false")}");
+            }
         }
 
         private void DrawRoleCard(RoleCardInfo card)

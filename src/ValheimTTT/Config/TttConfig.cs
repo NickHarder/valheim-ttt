@@ -50,6 +50,13 @@ namespace ValheimTTT.Config
         public ConfigEntry<bool> EnableExtraRoles { get; }
         public ConfigEntry<int> MinPlayersForExtraRole { get; }
         public ConfigEntry<float> ExtraRoleChance { get; }
+        public ConfigEntry<bool> EnableRoleJester { get; }
+        public ConfigEntry<bool> EnableRoleGlitch { get; }
+        public ConfigEntry<bool> EnableRolePhantom { get; }
+        public ConfigEntry<bool> EnableRoleSwapper { get; }
+        public ConfigEntry<bool> EnableRoleDeputy { get; }
+        public ConfigEntry<bool> EnableRoleMedium { get; }
+        public ConfigEntry<bool> EnableRoleJackal { get; }
 
         // Combat
         public ConfigEntry<float> WeaponDamageMultiplier { get; }
@@ -60,6 +67,9 @@ namespace ValheimTTT.Config
         public ConfigEntry<float> RadarIntervalSeconds { get; }
         public ConfigEntry<float> HealingStationPoolHp { get; }
         public ConfigEntry<string> ShopOverridesCsv { get; }
+        public ConfigEntry<bool> EnableSabotageEvents { get; }
+        public ConfigEntry<float> EclipseDurationSeconds { get; }
+        public ConfigEntry<float> EclipseCooldownSeconds { get; }
 
         // Detective
         public ConfigEntry<string> CorpseConfirmMode { get; }
@@ -215,8 +225,8 @@ namespace ValheimTTT.Config
                     new AcceptableValueRange<float>(60f, 1200f))));
             PostRoundPvpEnabled = Register(config.Bind("Rounds", "PostRoundPvpEnabled", false, "Allow harmless post-round PvP skirmishes during RoundPhase.Post without Karma penalties."));
             EnableWaitWarmupDuels = Register(config.Bind("Rounds", "EnableWaitWarmupDuels", false, "Enable optional free-for-all warmup duels while waiting for MinPlayers."));
-            DefaultGameMode = Register(config.Bind("Rounds", "DefaultGameMode", "ClassicTtt", "Default game mode (ClassicTtt, Murder, Infection, Hunter, Duel)."));
-            AllowedGameModes = Register(config.Bind("Rounds", "AllowedGameModes", "ClassicTtt,Murder,Infection,Hunter,Duel", "Comma-separated list of game modes permitted for voting or rotation."));
+            DefaultGameMode = Register(config.Bind("Rounds", "DefaultGameMode", "ClassicTtt", "Default game mode (ClassicTtt, Murder, Infection, Hunter, Duel, JackalHunt)."));
+            AllowedGameModes = Register(config.Bind("Rounds", "AllowedGameModes", "ClassicTtt,Murder,Infection,Hunter,Duel,JackalHunt", "Comma-separated list of game modes permitted for voting or rotation."));
             ChaosRoundInterval = Register(config.Bind(
                 "Rounds",
                 "ChaosRoundInterval",
@@ -265,7 +275,7 @@ namespace ValheimTTT.Config
                 "Roles",
                 "EnableExtraRoles",
                 false,
-                "Enable optional community wild-card roles (Jester, Glitch, Phantom) at MinPlayersForExtraRole+ players."));
+                "Enable optional community wild-card roles (Jester, Glitch, Phantom, Swapper, Deputy, Medium, Jackal) at MinPlayersForExtraRole+ players."));
             MinPlayersForExtraRole = Register(config.Bind(
                 "Roles",
                 "MinPlayersForExtraRole",
@@ -280,6 +290,41 @@ namespace ValheimTTT.Config
                 new ConfigDescription(
                     "Chance (0.0 to 1.0) to include an extra wild-card role when player count meets MinPlayersForExtraRole.",
                     new AcceptableValueRange<float>(0f, 1f))));
+            EnableRoleJester = Register(config.Bind(
+                "Roles",
+                "EnableRoleJester",
+                true,
+                "Allow the Jester wild-card role to spawn when EnableExtraRoles is true."));
+            EnableRoleGlitch = Register(config.Bind(
+                "Roles",
+                "EnableRoleGlitch",
+                true,
+                "Allow the Glitch wild-card role to spawn when EnableExtraRoles is true."));
+            EnableRolePhantom = Register(config.Bind(
+                "Roles",
+                "EnableRolePhantom",
+                true,
+                "Allow the Phantom wild-card role to spawn when EnableExtraRoles is true."));
+            EnableRoleSwapper = Register(config.Bind(
+                "Roles",
+                "EnableRoleSwapper",
+                true,
+                "Allow the Swapper wild-card role to spawn when EnableExtraRoles is true."));
+            EnableRoleDeputy = Register(config.Bind(
+                "Roles",
+                "EnableRoleDeputy",
+                true,
+                "Allow the Deputy wild-card role to spawn when EnableExtraRoles is true."));
+            EnableRoleMedium = Register(config.Bind(
+                "Roles",
+                "EnableRoleMedium",
+                true,
+                "Allow the Medium wild-card role to spawn when EnableExtraRoles is true."));
+            EnableRoleJackal = Register(config.Bind(
+                "Roles",
+                "EnableRoleJackal",
+                false,
+                "Allow the third-faction Jackal role to spawn when EnableExtraRoles is true."));
 
             // [Combat]
             WeaponDamageMultiplier = Register(config.Bind(
@@ -336,6 +381,25 @@ namespace ValheimTTT.Config
                 "ShopOverridesCsv",
                 "",
                 "Optional CSV shop overrides (e.g. 'TTT_RunicC4:cost=3:max=2,TTT_FlareGun:enabled=false')."));
+            EnableSabotageEvents = Register(config.Bind(
+                "Combat",
+                "EnableSabotageEvents",
+                true,
+                "Enable Traitor sabotage events such as Fenrir Eclipse Blackout."));
+            EclipseDurationSeconds = Register(config.Bind(
+                "Combat",
+                "EclipseDurationSeconds",
+                20f,
+                new ConfigDescription(
+                    "Duration in seconds of a Fenrir Eclipse Blackout sabotage event.",
+                    new AcceptableValueRange<float>(8f, 45f))));
+            EclipseCooldownSeconds = Register(config.Bind(
+                "Combat",
+                "EclipseCooldownSeconds",
+                60f,
+                new ConfigDescription(
+                    "Global cooldown in seconds between Fenrir Eclipse Blackout sabotage events.",
+                    new AcceptableValueRange<float>(20f, 180f))));
 
             // [Detective]
             CorpseConfirmMode = Register(config.Bind("Detective", "CorpseConfirmMode", "Anyone", "Who can publicly confirm corpses: Anyone or DetectiveOnly."));
@@ -513,7 +577,7 @@ namespace ValheimTTT.Config
                 new ConfigDescription(
                     "Sky arena elevation Y coordinate.",
                     new AcceptableValueRange<float>(100f, 9000f))));
-            ArenaRotation = Register(config.Bind("Arena", "ArenaRotation", "FjordKeep,MeadhallVillage,DvergrExcavation,DrakkarSkyFleet", "Comma-separated arena blueprint rotation list."));
+            ArenaRotation = Register(config.Bind("Arena", "ArenaRotation", "FjordKeep,MeadhallVillage,DvergrExcavation,DrakkarSkyFleet,AshlandsCitadel,MistlandsSanctum", "Comma-separated arena blueprint rotation list."));
             RoundsPerArena = Register(config.Bind(
                 "Arena",
                 "RoundsPerArena",
@@ -595,6 +659,14 @@ namespace ValheimTTT.Config
                 EnableExtraRoles.Value = profile.EnableExtraRoles;
                 MinPlayersForExtraRole.Value = profile.MinPlayersForExtraRole;
                 ExtraRoleChance.Value = profile.ExtraRoleChance;
+                EnableRoleJester.Value = profile.EnableRoleJester;
+                EnableRoleGlitch.Value = profile.EnableRoleGlitch;
+                EnableRolePhantom.Value = profile.EnableRolePhantom;
+                EnableRoleSwapper.Value = profile.EnableRoleSwapper;
+                EnableRoleDeputy.Value = profile.EnableRoleDeputy;
+                EnableRoleMedium.Value = profile.EnableRoleMedium;
+                EnableRoleJackal.Value = profile.EnableRoleJackal;
+                EnableSabotageEvents.Value = profile.EnableSabotageEvents;
 
                 CorpseConfirmMode.Value = profile.CorpseConfirmMode.ToString();
                 DetectiveHaloEnabled.Value = profile.DetectiveHaloEnabled;
@@ -720,7 +792,7 @@ namespace ValheimTTT.Config
             {
                 if (!Enum.TryParse(normalizedValue, ignoreCase: true, out TttGameMode parsedGameMode))
                 {
-                    message = $"Invalid DefaultGameMode '{normalizedValue}'. Valid: ClassicTtt, Murder, Infection, Hunter, Duel.";
+                    message = $"Invalid DefaultGameMode '{normalizedValue}'. Valid: ClassicTtt, Murder, Infection, Hunter, Duel, JackalHunt.";
                     return false;
                 }
 
@@ -904,7 +976,17 @@ namespace ValheimTTT.Config
                 ActiveGameMode = defaultMode,
                 ActiveMutator = RoundMutator.None,
                 ActiveArenaName = string.IsNullOrWhiteSpace(ActiveArenaName.Value) ? "FjordKeep" : ActiveArenaName.Value.Trim(),
-                BotCount = 0
+                BotCount = 0,
+                EnableRoleJester = EnableRoleJester.Value,
+                EnableRoleGlitch = EnableRoleGlitch.Value,
+                EnableRolePhantom = EnableRolePhantom.Value,
+                EnableRoleSwapper = EnableRoleSwapper.Value,
+                EnableRoleDeputy = EnableRoleDeputy.Value,
+                EnableRoleMedium = EnableRoleMedium.Value,
+                EnableRoleJackal = EnableRoleJackal.Value,
+                EnableSabotageEvents = EnableSabotageEvents.Value,
+                EclipseDurationSeconds = EclipseDurationSeconds.Value,
+                EclipseCooldownSeconds = EclipseCooldownSeconds.Value
             };
         }
 

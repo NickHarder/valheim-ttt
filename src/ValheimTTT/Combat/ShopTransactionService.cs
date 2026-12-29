@@ -152,6 +152,290 @@ namespace ValheimTTT.Combat
         public static bool LocalOwnsDefuser { get; private set; }
         public static bool LocalOwnsRadar { get; private set; }
         public static bool LocalOwnsCorpseBag { get; private set; }
+        public static bool IsLocalEclipseActive { get; private set; }
+        public static float LocalEclipseRemainingSeconds { get; private set; }
+        private static float _localEclipseBlend;
+
+        public static readonly ShopItemDef EclipseBlackoutItemDef = new ShopItemDef
+        {
+            ItemId = TttShopItemIds.EclipseBlackout,
+            DisplayName = "Fenrir Eclipse Blackout",
+            Description = "Plunge the arena into a 20s dark eclipse with thunder (Traitor-only, 60s global cooldown).",
+            PrefabName = TttShopItemIds.EclipseBlackout,
+            CreditCost = 1,
+            Restriction = ShopRoleRestriction.TraitorOnly,
+            MaxPerRound = 1,
+            IsPassiveFlag = true
+        };
+
+        private static readonly HashSet<string> JackalAllowedShopItemIds = new HashSet<string>(StringComparer.Ordinal)
+        {
+            TttShopItemIds.BodyArmor,
+            TttShopItemIds.Radar,
+            TttShopItemIds.Teleporter,
+            TttShopItemIds.AssassinDagger,
+            TttShopItemIds.SilencedBow,
+            TttShopItemIds.FlareGun,
+            TttShopItemIds.Disguiser
+        };
+
+        private static class ClientSabotageVisuals
+        {
+            private static bool _hasSavedRenderSettings;
+            private static float _origAmbientIntensity;
+            private static Color _origAmbientLight;
+            private static bool _origFog;
+            private static FogMode _origFogMode;
+            private static float _origFogDensity;
+            private static Color _origFogColor;
+            private static AudioClip? _eclipseThunderClip;
+            private static AudioSource? _eclipseAudio2D;
+
+            [MethodImpl(MethodImplOptions.NoInlining)]
+            public static void OnEclipseStarted()
+            {
+                if (GUIManager.IsHeadless())
+                {
+                    return;
+                }
+
+                if (!_hasSavedRenderSettings)
+                {
+                    _hasSavedRenderSettings = true;
+                    _origAmbientIntensity = RenderSettings.ambientIntensity;
+                    _origAmbientLight = RenderSettings.ambientLight;
+                    _origFog = RenderSettings.fog;
+                    _origFogMode = RenderSettings.fogMode;
+                    _origFogDensity = RenderSettings.fogDensity;
+                    _origFogColor = RenderSettings.fogColor;
+                }
+
+                PlayEclipseThunderAndRumble();
+            }
+
+            [MethodImpl(MethodImplOptions.NoInlining)]
+            public static void ApplyEclipseBlend(float blend)
+            {
+                if (GUIManager.IsHeadless())
+                {
+                    return;
+                }
+
+                float t = Mathf.Clamp01(blend);
+                if (t <= 0.0001f)
+                {
+                    RestoreRenderSettings();
+                    return;
+                }
+
+                if (!_hasSavedRenderSettings)
+                {
+                    _hasSavedRenderSettings = true;
+                    _origAmbientIntensity = RenderSettings.ambientIntensity;
+                    _origAmbientLight = RenderSettings.ambientLight;
+                    _origFog = RenderSettings.fog;
+                    _origFogMode = RenderSettings.fogMode;
+                    _origFogDensity = RenderSettings.fogDensity;
+                    _origFogColor = RenderSettings.fogColor;
+                }
+
+                RenderSettings.ambientIntensity = Mathf.Lerp(_origAmbientIntensity, 0.14f, t);
+                RenderSettings.ambientLight = Color.Lerp(_origAmbientLight, new Color(0.05f, 0.02f, 0.09f, 1f), t);
+                RenderSettings.fog = true;
+                RenderSettings.fogMode = FogMode.ExponentialSquared;
+                RenderSettings.fogColor = Color.Lerp(_origFogColor, new Color(0.04f, 0.02f, 0.07f, 1f), t);
+                float baseDensity = _origFog ? _origFogDensity : 0.004f;
+                RenderSettings.fogDensity = Mathf.Lerp(baseDensity, 0.075f, t);
+            }
+
+            [MethodImpl(MethodImplOptions.NoInlining)]
+            public static void RestoreRenderSettings()
+            {
+                if (!_hasSavedRenderSettings)
+                {
+                    return;
+                }
+
+                _hasSavedRenderSettings = false;
+                if (GUIManager.IsHeadless())
+                {
+                    return;
+                }
+
+                RenderSettings.ambientIntensity = _origAmbientIntensity;
+                RenderSettings.ambientLight = _origAmbientLight;
+                RenderSettings.fog = _origFog;
+                RenderSettings.fogMode = _origFogMode;
+                RenderSettings.fogDensity = _origFogDensity;
+                RenderSettings.fogColor = _origFogColor;
+            }
+
+            private static void PlayEclipseThunderAndRumble()
+            {
+                try
+                {
+                    if (_eclipseThunderClip == null)
+                    {
+                        const int sampleRate = 22050;
+                        const int len = 33075; // ~1.5s deep Fenrir thunder crack + rolling sub-bass
+                        float[] samples = new float[len];
+                        uint seed = 0xFE11B1ACu;
+                        for (int i = 0; i < len; i++)
+                        {
+                            float t = i / (float)sampleRate;
+                            seed = seed * 1664525u + 1013904223u;
+                            float noise = ((seed >> 8) / 16777215f) * 2f - 1f;
+                            float crack = noise * Mathf.Exp(-t * 9.5f) * 0.65f;
+                            float roll = noise * Mathf.Exp(-t * 1.8f) * 0.28f;
+                            float sub = Mathf.Sin(2f * Mathf.PI * (52f - 16f * t) * t) * Mathf.Exp(-t * 2.1f) * 0.65f;
+                            samples[i] = Mathf.Clamp(crack + roll + sub, -1f, 1f);
+                        }
+
+                        _eclipseThunderClip = AudioClip.Create("TTT_EclipseThunder", len, 1, sampleRate, stream: false);
+                        _eclipseThunderClip.SetData(samples, 0);
+                    }
+
+                    if (_eclipseAudio2D == null)
+                    {
+                        var go = new GameObject("ValheimTTT_EclipseAudio2D");
+                        UnityEngine.Object.DontDestroyOnLoad(go);
+                        AudioSource src = go.AddComponent<AudioSource>();
+                        src.spatialBlend = 0f;
+                        src.playOnAwake = false;
+                        src.loop = false;
+                        src.bypassEffects = true;
+                        src.bypassListenerEffects = true;
+                        src.bypassReverbZones = true;
+                        _eclipseAudio2D = src;
+                    }
+
+                    _eclipseAudio2D.PlayOneShot(_eclipseThunderClip, 0.9f);
+
+                    Player? local = Player.m_localPlayer;
+                    if (local != null && GameCamera.instance != null)
+                    {
+                        GameCamera.instance.AddShake(local.transform.position, 40f, 0.9f, false);
+                    }
+                }
+                catch
+                {
+                    // Ignore audio/camera rumble errors in headless environments.
+                }
+            }
+        }
+
+        [MethodImpl(MethodImplOptions.NoInlining)]
+        private static void TryNotifyEclipseStartedSafe()
+        {
+            try
+            {
+                ClientSabotageVisuals.OnEclipseStarted();
+            }
+            catch
+            {
+                // Ignore in net8.0 unit test host or headless environments.
+            }
+        }
+
+        [MethodImpl(MethodImplOptions.NoInlining)]
+        private static void TryApplyEclipseBlendSafe(float blend)
+        {
+            try
+            {
+                ClientSabotageVisuals.ApplyEclipseBlend(blend);
+            }
+            catch
+            {
+                // Ignore in net8.0 unit test host or headless environments.
+            }
+        }
+
+        [MethodImpl(MethodImplOptions.NoInlining)]
+        private static void TryRestoreEclipseVisualsSafe()
+        {
+            try
+            {
+                ClientSabotageVisuals.RestoreRenderSettings();
+            }
+            catch
+            {
+                // Ignore in net8.0 unit test host or headless environments.
+            }
+        }
+
+        public static void ApplyClientSabotageSync(SabotageSyncPacket? pkt)
+        {
+            bool active = pkt != null && pkt.EclipseActive && pkt.RemainingSeconds > 0f;
+            bool wasActive = IsLocalEclipseActive;
+
+            if (active)
+            {
+                IsLocalEclipseActive = true;
+                LocalEclipseRemainingSeconds = Math.Max(0f, pkt!.RemainingSeconds);
+                if (!wasActive)
+                {
+                    _localEclipseBlend = 0.25f;
+                    TryNotifyEclipseStartedSafe();
+                }
+
+                TryApplyEclipseBlendSafe(_localEclipseBlend);
+                return;
+            }
+
+            IsLocalEclipseActive = false;
+            LocalEclipseRemainingSeconds = 0f;
+            _localEclipseBlend = 0f;
+            TryRestoreEclipseVisualsSafe();
+        }
+
+        public static void TickClientEclipseEffect(float dt)
+        {
+            if (float.IsNaN(dt) || float.IsInfinity(dt) || dt <= 0f)
+            {
+                return;
+            }
+
+            if (IsLocalEclipseActive)
+            {
+                LocalEclipseRemainingSeconds = Math.Max(0f, LocalEclipseRemainingSeconds - dt);
+                if (LocalEclipseRemainingSeconds <= 0f)
+                {
+                    IsLocalEclipseActive = false;
+                    LocalEclipseRemainingSeconds = 0f;
+                    _localEclipseBlend = 0f;
+                    TryRestoreEclipseVisualsSafe();
+                    return;
+                }
+
+                float targetBlend = LocalEclipseRemainingSeconds < 2.0f
+                    ? Math.Max(0f, LocalEclipseRemainingSeconds / 2.0f)
+                    : 1.0f;
+                float step = dt * 0.85f;
+                if (_localEclipseBlend < targetBlend)
+                {
+                    _localEclipseBlend = Math.Min(targetBlend, _localEclipseBlend + step);
+                }
+                else if (_localEclipseBlend > targetBlend)
+                {
+                    _localEclipseBlend = Math.Max(targetBlend, _localEclipseBlend - step);
+                }
+
+                TryApplyEclipseBlendSafe(_localEclipseBlend);
+            }
+            else if (_localEclipseBlend > 0f)
+            {
+                _localEclipseBlend = 0f;
+                TryRestoreEclipseVisualsSafe();
+            }
+        }
+
+        public static void ResetClientSabotageEffects()
+        {
+            IsLocalEclipseActive = false;
+            LocalEclipseRemainingSeconds = 0f;
+            _localEclipseBlend = 0f;
+            TryRestoreEclipseVisualsSafe();
+        }
 
         public static bool LocalHasFreeInventorySlot()
         {
@@ -266,12 +550,14 @@ namespace ValheimTTT.Combat
                 UnicastRpcBus.OnRoundStateReceived -= HandleClientRoundState;
                 UnicastRpcBus.OnTraitorHazardHintsReceived -= HandleClientTraitorHazardHints;
                 UnicastRpcBus.OnDnaPingReceived -= HandleClientDnaPing;
+                UnicastRpcBus.OnSabotageSyncReceived -= ApplyClientSabotageSync;
 
                 UnicastRpcBus.OnGrantShopItemReceived += GrantItemToLocalPlayer;
                 UnicastRpcBus.OnSyncDeployedObjectReceived += HandleClientSyncDeployedObject;
                 UnicastRpcBus.OnRoundStateReceived += HandleClientRoundState;
                 UnicastRpcBus.OnTraitorHazardHintsReceived += HandleClientTraitorHazardHints;
                 UnicastRpcBus.OnDnaPingReceived += HandleClientDnaPing;
+                UnicastRpcBus.OnSabotageSyncReceived += ApplyClientSabotageSync;
             }
 
             if (!GUIManager.IsHeadless())
@@ -294,7 +580,7 @@ namespace ValheimTTT.Combat
             float lastUseWorldTime,
             int roundUsesSoFar)
         {
-            if (senderRole == TttRole.Jester || senderRole == TttRole.Infected)
+            if (senderRole.IsZeroDamageRole() || senderRole == TttRole.Infected)
             {
                 return false;
             }
@@ -436,6 +722,7 @@ namespace ValheimTTT.Combat
             _localFrostCrossbowShotsRemaining = 0;
             _localHasDnaPing = false;
             _localDnaPingRemainingSec = 0f;
+            ResetClientSabotageEffects();
             VitalsNormalizationPatches.ResetAllBodyArmor();
         }
 
@@ -452,6 +739,7 @@ namespace ValheimTTT.Combat
             _localFrostCrossbowShotsRemaining = 0;
             _localHasDnaPing = false;
             _localDnaPingRemainingSec = 0f;
+            ResetClientSabotageEffects();
             VitalsNormalizationPatches.LocalHasBodyArmor = false;
             VitalsNormalizationPatches.ResetLocalEffects();
             GameCamera.instance?.ResetTempFOV();
@@ -567,26 +855,29 @@ namespace ValheimTTT.Combat
                 return false;
             }
 
-            if (RoundStateMachine.Instance.ActiveGameMode != TttGameMode.ClassicTtt)
+            if (RoundStateMachine.Instance.ActiveGameMode != TttGameMode.ClassicTtt &&
+                RoundStateMachine.Instance.ActiveGameMode != TttGameMode.JackalHunt)
             {
-                failReason = "Equipment shop is only available in Classic TTT.";
+                failReason = "Equipment shop is only available in Classic TTT or Jackal Hunt.";
                 return false;
             }
 
-            if (buyer.Role != TttRole.Traitor && buyer.Role != TttRole.Detective)
+            if (buyer.Role != TttRole.Traitor &&
+                buyer.Role != TttRole.Detective &&
+                buyer.Role != TttRole.Jackal)
             {
-                failReason = "Only Traitors and Detectives have access to the equipment shop.";
+                failReason = "Only Traitors, Detectives, and Jackals have access to the equipment shop.";
                 return false;
             }
 
-            ShopItemDef? item = VikingArsenalFactory.FindShopItem(itemId);
+            ShopItemDef? item = ResolveShopItem(itemId);
             if (item == null)
             {
                 failReason = "Unknown shop item.";
                 return false;
             }
 
-            if (!IsRoleAllowed(buyer.Role, item.Restriction))
+            if (!IsItemAvailableForRole(item, buyer.Role))
             {
                 failReason = "Your role cannot purchase this item.";
                 return false;
@@ -628,20 +919,91 @@ namespace ValheimTTT.Combat
                 return false;
             }
 
+            bool isEclipseBlackout = string.Equals(item.ItemId, TttShopItemIds.EclipseBlackout, StringComparison.Ordinal);
+            if (isEclipseBlackout)
+            {
+                if (!RoundStateMachine.Instance.TryTriggerEclipseBlackout(buyer.SteamId, out string eclipseErr))
+                {
+                    failReason = string.IsNullOrWhiteSpace(eclipseErr)
+                        ? "Fenrir Eclipse Blackout cannot be triggered right now."
+                        : eclipseErr;
+                    return false;
+                }
+            }
+
             buyer.Credits -= effectiveCost;
             PurchaseCounts[key] = count + 1;
 
             ApplyServerPurchaseFlags(buyer, item.ItemId);
 
-            if (ZNet.instance != null && ZRoutedRpc.instance != null && buyer.PeerId != 0)
+            if (buyer.PeerId != 0)
             {
-                UnicastRpcBus.SendGrantShopItem(buyer.PeerId, item.PrefabName);
-                UnicastRpcBus.SendCreditUpdate(buyer.PeerId, buyer.Credits, $"PURCHASE:{item.ItemId}");
+                TrySendShopPurchaseNetworkSafe(buyer.PeerId, item, buyer.Credits, grantItem: !isEclipseBlackout);
             }
 
             purchased = item;
             failReason = string.Empty;
             return true;
+        }
+
+        [MethodImpl(MethodImplOptions.NoInlining)]
+        private static void TrySendShopPurchaseNetworkSafe(long peerId, ShopItemDef item, int remainingCredits, bool grantItem)
+        {
+            if (ZNet.instance != null && ZRoutedRpc.instance != null && peerId != 0)
+            {
+                if (grantItem)
+                {
+                    UnicastRpcBus.SendGrantShopItem(peerId, item.PrefabName);
+                }
+
+                UnicastRpcBus.SendCreditUpdate(peerId, remainingCredits, $"PURCHASE:{item.ItemId}");
+            }
+        }
+
+        internal static ShopItemDef? ResolveShopItem(string? itemId)
+        {
+            if (string.IsNullOrWhiteSpace(itemId))
+            {
+                return null;
+            }
+
+            ShopItemDef? found = VikingArsenalFactory.FindShopItem(itemId!);
+            if (found != null)
+            {
+                return found;
+            }
+
+            if (string.Equals(itemId, TttShopItemIds.EclipseBlackout, StringComparison.Ordinal))
+            {
+                return EclipseBlackoutItemDef;
+            }
+
+            return null;
+        }
+
+        public static bool IsItemAvailableForRole(ShopItemDef? item, TttRole role)
+        {
+            if (item == null || string.IsNullOrWhiteSpace(item.ItemId))
+            {
+                return false;
+            }
+
+            switch (role)
+            {
+                case TttRole.Traitor:
+                    return item.Restriction == ShopRoleRestriction.TraitorOnly ||
+                           item.Restriction == ShopRoleRestriction.TraitorOrDetective;
+
+                case TttRole.Detective:
+                    return item.Restriction == ShopRoleRestriction.DetectiveOnly ||
+                           item.Restriction == ShopRoleRestriction.TraitorOrDetective;
+
+                case TttRole.Jackal:
+                    return JackalAllowedShopItemIds.Contains(item.ItemId);
+
+                default:
+                    return false;
+            }
         }
 
         private static void ApplyServerPurchaseFlags(PlayerSessionState buyer, string itemId)
@@ -733,6 +1095,11 @@ namespace ValheimTTT.Combat
         public static void GrantItemToLocalPlayer(string prefabName)
         {
             if (string.IsNullOrEmpty(prefabName))
+            {
+                return;
+            }
+
+            if (string.Equals(prefabName, TttShopItemIds.EclipseBlackout, StringComparison.Ordinal))
             {
                 return;
             }
@@ -3218,8 +3585,14 @@ namespace ValheimTTT.Combat
                     {
                         CloseDefuseModal();
                     }
+                    if (IsLocalEclipseActive || _localEclipseBlend > 0f)
+                    {
+                        ResetClientSabotageEffects();
+                    }
                     return;
                 }
+
+                TickClientEclipseEffect(Time.deltaTime);
 
                 if (_defuseModalOpen)
                 {

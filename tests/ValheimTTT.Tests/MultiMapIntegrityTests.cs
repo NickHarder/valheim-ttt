@@ -24,6 +24,10 @@ namespace ValheimTTT.Tests
                 { "wood_floor", (1.05f, 1.05f) },
                 { "wood_floor_1x1", (0.55f, 0.55f) },
                 { "blackmarble_floor", (1.05f, 1.05f) },
+                { "blackmarble_floor_large", (2.05f, 2.05f) },
+                { "grausten_floor_2x2", (1.05f, 1.05f) },
+                { "grausten_floor_4x4", (2.05f, 2.05f) },
+                { "ashwood_floor", (1.05f, 1.05f) },
                 { "iron_grate", (1.05f, 1.05f) }
             };
 
@@ -36,13 +40,15 @@ namespace ValheimTTT.Tests
         }
 
         [Fact]
-        public void BuiltInArenaNames_ContainsAllFourExpectedMaps()
+        public void BuiltInArenaNames_ContainsAllSixExpectedMaps()
         {
-            Assert.Equal(4, BlueprintArenaLoader.BuiltInArenaNames.Length);
+            Assert.Equal(6, BlueprintArenaLoader.BuiltInArenaNames.Length);
             Assert.Contains("FjordKeep", BlueprintArenaLoader.BuiltInArenaNames);
             Assert.Contains("MeadhallVillage", BlueprintArenaLoader.BuiltInArenaNames);
             Assert.Contains("DvergrExcavation", BlueprintArenaLoader.BuiltInArenaNames);
             Assert.Contains("DrakkarSkyFleet", BlueprintArenaLoader.BuiltInArenaNames);
+            Assert.Contains("AshlandsCitadel", BlueprintArenaLoader.BuiltInArenaNames);
+            Assert.Contains("MistlandsSanctum", BlueprintArenaLoader.BuiltInArenaNames);
         }
 
         [Theory]
@@ -138,14 +144,16 @@ namespace ValheimTTT.Tests
         }
 
         [Fact]
-        public void AllFourBuiltInArenas_PassValidateArenaDefinitionWithZeroErrors()
+        public void AllSixBuiltInArenas_PassValidateArenaDefinitionWithZeroErrors()
         {
             string[] expectedArenas =
             {
                 "FjordKeep",
                 "MeadhallVillage",
                 "DvergrExcavation",
-                "DrakkarSkyFleet"
+                "DrakkarSkyFleet",
+                "AshlandsCitadel",
+                "MistlandsSanctum"
             };
 
             foreach (string mapName in expectedArenas)

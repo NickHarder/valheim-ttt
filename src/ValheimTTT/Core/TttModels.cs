@@ -59,6 +59,8 @@ namespace ValheimTTT.Core
         public const string ModeVote = "TTT_ModeVote";
         public const string WeaponPickup = "TTT_WeaponPickup";
         public const string StripWeapon = "TTT_StripWeapon";
+        public const string SabotageSync = "TTT_SabotageSync";
+        public const string SpiritEcho = "TTT_SpiritEcho";
     }
 
     public static class TttZdoKeys
@@ -94,6 +96,7 @@ namespace ValheimTTT.Core
         public const string Harpoon = "TTT_Harpoon";
         public const string GoldenCrossbow = "TTT_GoldenCrossbow";
         public const string FrostCrossbow = "TTT_FrostCrossbow";
+        public const string EclipseBlackout = "TTT_EclipseBlackout";
     }
 
     public static class TttWeaponIds
@@ -121,7 +124,7 @@ namespace ValheimTTT.Core
     {
         public const string PluginGuid = "com.valheimttt.mod";
         public const string PluginName = "ValheimTTT";
-        public const string PluginVersion = "3.1.0";
+        public const string PluginVersion = "3.2.0";
         public const float DefaultArenaCenterX = -4096f;
         public const float DefaultArenaCenterZ = -4096f;
         public const float ArenaElevationY = 5600f;
@@ -278,6 +281,23 @@ namespace ValheimTTT.Core
         public float PosX { get; set; }
         public float PosY { get; set; }
         public float PosZ { get; set; }
+        public int NearbyLivingWitnessCountAtDeath { get; set; } = -1;
+    }
+
+    public sealed class SabotageSyncPacket
+    {
+        public bool EclipseActive { get; set; }
+        public float RemainingSeconds { get; set; }
+        public string TriggeredByLabel { get; set; } = string.Empty;
+    }
+
+    public sealed class SpiritEchoEntry
+    {
+        public int CorpseUid { get; set; }
+        public float X { get; set; }
+        public float Y { get; set; }
+        public float Z { get; set; }
+        public int NearbyLivingWitnessCount { get; set; }
     }
 
     public sealed class DnaSampleRecord
@@ -449,12 +469,22 @@ namespace ValheimTTT.Core
         public float BodyArmorValue { get; set; } = TttConstants.BodyArmorValue;
         public TttGameMode DefaultGameMode { get; set; } = TttGameMode.ClassicTtt;
         public List<ShopItemOverrideEntry> ShopOverrides { get; set; } = new List<ShopItemOverrideEntry>();
-        public string AllowedGameModesCsv { get; set; } = "ClassicTtt,Murder,Infection,Hunter,Duel";
+        public string AllowedGameModesCsv { get; set; } = "ClassicTtt,Murder,Infection,Hunter,Duel,JackalHunt";
         public bool EnableModeVote { get; set; }
         public TttGameMode ActiveGameMode { get; set; } = TttGameMode.ClassicTtt;
         public RoundMutator ActiveMutator { get; set; } = RoundMutator.None;
         public string ActiveArenaName { get; set; } = "FjordKeep";
         public int BotCount { get; set; }
+        public bool EnableRoleJester { get; set; } = true;
+        public bool EnableRoleGlitch { get; set; } = true;
+        public bool EnableRolePhantom { get; set; } = true;
+        public bool EnableRoleSwapper { get; set; } = true;
+        public bool EnableRoleDeputy { get; set; } = true;
+        public bool EnableRoleMedium { get; set; } = true;
+        public bool EnableRoleJackal { get; set; }
+        public bool EnableSabotageEvents { get; set; } = true;
+        public float EclipseDurationSeconds { get; set; } = 20f;
+        public float EclipseCooldownSeconds { get; set; } = 60f;
     }
 
     public sealed class MidRoundRespawnPacket

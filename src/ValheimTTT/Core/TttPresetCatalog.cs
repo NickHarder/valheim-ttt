@@ -24,6 +24,14 @@ namespace ValheimTTT.Core
         public bool EnableExtraRoles { get; set; }
         public int MinPlayersForExtraRole { get; set; } = 7;
         public float ExtraRoleChance { get; set; } = 1.0f;
+        public bool EnableRoleJester { get; set; } = true;
+        public bool EnableRoleGlitch { get; set; } = true;
+        public bool EnableRolePhantom { get; set; } = true;
+        public bool EnableRoleSwapper { get; set; } = true;
+        public bool EnableRoleDeputy { get; set; } = true;
+        public bool EnableRoleMedium { get; set; } = true;
+        public bool EnableRoleJackal { get; set; }
+        public bool EnableSabotageEvents { get; set; } = true;
 
         public CorpseConfirmMode CorpseConfirmMode { get; set; } = ValheimTTT.Core.CorpseConfirmMode.Anyone;
         public bool DetectiveHaloEnabled { get; set; } = true;
@@ -67,6 +75,14 @@ namespace ValheimTTT.Core
             EnableExtraRoles = false,
             MinPlayersForExtraRole = 7,
             ExtraRoleChance = 1.0f,
+            EnableRoleJester = true,
+            EnableRoleGlitch = true,
+            EnableRolePhantom = true,
+            EnableRoleSwapper = true,
+            EnableRoleDeputy = true,
+            EnableRoleMedium = true,
+            EnableRoleJackal = false,
+            EnableSabotageEvents = true,
             CorpseConfirmMode = CorpseConfirmMode.Anyone,
             DetectiveHaloEnabled = true,
             DetectiveFreeArmor = false,
@@ -102,6 +118,14 @@ namespace ValheimTTT.Core
             EnableExtraRoles = true,
             MinPlayersForExtraRole = 5,
             ExtraRoleChance = 0.75f,
+            EnableRoleJester = true,
+            EnableRoleGlitch = true,
+            EnableRolePhantom = true,
+            EnableRoleSwapper = true,
+            EnableRoleDeputy = true,
+            EnableRoleMedium = true,
+            EnableRoleJackal = false,
+            EnableSabotageEvents = true,
             CorpseConfirmMode = CorpseConfirmMode.Anyone,
             DetectiveHaloEnabled = true,
             DetectiveFreeArmor = true,
@@ -137,6 +161,14 @@ namespace ValheimTTT.Core
             EnableExtraRoles = false,
             MinPlayersForExtraRole = 7,
             ExtraRoleChance = 0.0f,
+            EnableRoleJester = true,
+            EnableRoleGlitch = true,
+            EnableRolePhantom = true,
+            EnableRoleSwapper = true,
+            EnableRoleDeputy = true,
+            EnableRoleMedium = true,
+            EnableRoleJackal = false,
+            EnableSabotageEvents = false,
             CorpseConfirmMode = CorpseConfirmMode.DetectiveOnly,
             DetectiveHaloEnabled = true,
             DetectiveFreeArmor = false,
@@ -172,6 +204,14 @@ namespace ValheimTTT.Core
             EnableExtraRoles = true,
             MinPlayersForExtraRole = 4,
             ExtraRoleChance = 1.0f,
+            EnableRoleJester = true,
+            EnableRoleGlitch = true,
+            EnableRolePhantom = true,
+            EnableRoleSwapper = true,
+            EnableRoleDeputy = true,
+            EnableRoleMedium = true,
+            EnableRoleJackal = true,
+            EnableSabotageEvents = true,
             CorpseConfirmMode = CorpseConfirmMode.Anyone,
             DetectiveHaloEnabled = true,
             DetectiveFreeArmor = true,

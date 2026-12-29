@@ -259,11 +259,22 @@ namespace ValheimTTT.Server
 
             _ = new Terminal.ConsoleCommand(
                 "ttt_mode",
-                "Switch active TTT game mode and start Prep (ttt_mode <ClassicTtt|Murder|Infection|Hunter|Duel>). Admin only.",
+                "Switch active TTT game mode and start Prep (ttt_mode <ClassicTtt|Murder|Infection|Hunter|Duel|JackalHunt>). Admin only.",
                 args =>
                 {
                     string arg1 = args.Length >= 2 ? args[1] : string.Empty;
                     DispatchCommandFromConsole(args.Context, AdminCommandType.SetGameMode, arg1, string.Empty);
+                },
+                isCheat: false,
+                isNetwork: false,
+                onlyServer: false);
+
+            _ = new Terminal.ConsoleCommand(
+                "ttt_eclipse",
+                "Trigger Fenrir Eclipse blackout sabotage during an active round. Admin/Traitor only.",
+                args =>
+                {
+                    DispatchCommandFromConsole(args.Context, AdminCommandType.ControlRound, "eclipse", string.Empty);
                 },
                 isCheat: false,
                 isNetwork: false,
@@ -347,7 +358,7 @@ namespace ValheimTTT.Server
             if (isHelpCommand)
             {
                 reply?.Invoke(
-                    "TTT commands: /ttt menu | enable | disable | stop | start | bots <n> | preset <p> | mode <m> | mutator <m> | map <name> | round <restart|end|pause|resume> | config <list|get|set|reload|reset>");
+                    "TTT commands: /ttt menu | enable | disable | stop | start | bots <n> | preset <p> | mode <m> | mutator <m> | map <name> | forcerole <role> [player] | eclipse | round <restart|end|pause|resume> | config <list|get|set|reload|reset>");
                 return true;
             }
 
@@ -528,6 +539,12 @@ namespace ValheimTTT.Server
                     cmd = AdminCommandType.AddCredits;
                     arg1 = firstArg;
                     arg2 = secondArg;
+                    return true;
+
+                case "eclipse":
+                    cmd = AdminCommandType.ControlRound;
+                    arg1 = "eclipse";
+                    arg2 = string.Empty;
                     return true;
 
                 default:
@@ -747,7 +764,7 @@ namespace ValheimTTT.Server
                         targetRole == TttRole.None ||
                         !Enum.IsDefined(typeof(TttRole), targetRole))
                     {
-                        return (false, "Usage: ttt_forcerole <Innocent|Detective|Traitor|Jester|Glitch|Phantom|Infected|Hunter> [player]");
+                        return (false, "Usage: ttt_forcerole <Innocent|Detective|Traitor|Jester|Glitch|Phantom|Swapper|Deputy|Jackal|Medium|Infected|Hunter> [player]");
                     }
 
                     if (!TryResolveTargetSession(fsm, senderSteamId, safeArg2, out PlayerSessionState? target))
@@ -860,6 +877,21 @@ namespace ValheimTTT.Server
                         return (true, "Round resumed.");
                     }
 
+                    if (string.Equals(safeArg1, "eclipse", StringComparison.OrdinalIgnoreCase))
+                    {
+                        if (fsm.TryTriggerEclipseBlackout(senderSteamId, out string eclipseErr))
+                        {
+                            return (true, "Triggered Fenrir Eclipse blackout!");
+                        }
+
+                        if (fsm.ForceTriggerEclipseBlackoutForAdmin(out string adminErr))
+                        {
+                            return (true, "Admin triggered Fenrir Eclipse blackout!");
+                        }
+
+                        return (false, !string.IsNullOrEmpty(adminErr) ? adminErr : eclipseErr);
+                    }
+
                     if (string.Equals(safeArg1, "end", StringComparison.OrdinalIgnoreCase))
                     {
                         WinningTeam winner = WinningTeam.Draw;
@@ -867,7 +899,7 @@ namespace ValheimTTT.Server
                         {
                             if (!TryParseWinningTeam(safeArg2, out winner))
                             {
-                                return (false, "Usage: ttt_round end [innocents|traitors|draw|jester|infected|murderer|hunter|duelist]");
+                                return (false, "Usage: ttt_round end [innocents|traitors|draw|jester|infected|murderer|hunter|duelist|jackal]");
                             }
                         }
 
@@ -879,14 +911,14 @@ namespace ValheimTTT.Server
                         return (true, $"Ended round with winner: {winner}.");
                     }
 
-                    return (false, "Usage: ttt_round <restart|end [innocents|traitors|draw]|pause|resume>");
+                    return (false, "Usage: ttt_round <restart|end [innocents|traitors|draw]|pause|resume|eclipse>");
                 }
 
                 case AdminCommandType.SetGameMode:
                 {
                     if (!TryParseGameMode(safeArg1, out TttGameMode mode))
                     {
-                        return (false, "Usage: ttt_mode <ClassicTtt|Murder|Infection|Hunter|Duel>");
+                        return (false, "Usage: ttt_mode <ClassicTtt|Murder|Infection|Hunter|Duel|JackalHunt>");
                     }
 
                     if (!fsm.ForceSwitchGameModeAndStartPrep(mode))
@@ -1125,7 +1157,24 @@ namespace ValheimTTT.Server
             Type t = prop.PropertyType;
             if (t == typeof(bool))
             {
-                if (!bool.TryParse(rawValue, out bool b))
+                bool b;
+                if (bool.TryParse(rawValue, out bool parsedBool))
+                {
+                    b = parsedBool;
+                }
+                else if (rawValue == "1" ||
+                         string.Equals(rawValue, "on", StringComparison.OrdinalIgnoreCase) ||
+                         string.Equals(rawValue, "yes", StringComparison.OrdinalIgnoreCase))
+                {
+                    b = true;
+                }
+                else if (rawValue == "0" ||
+                         string.Equals(rawValue, "off", StringComparison.OrdinalIgnoreCase) ||
+                         string.Equals(rawValue, "no", StringComparison.OrdinalIgnoreCase))
+                {
+                    b = false;
+                }
+                else
                 {
                     message = $"Invalid boolean value '{rawValue}' for {prop.Name}.";
                     return false;
@@ -1222,6 +1271,13 @@ namespace ValheimTTT.Server
                 string.Equals(trimmed, "ttt", StringComparison.OrdinalIgnoreCase))
             {
                 mode = TttGameMode.ClassicTtt;
+                return true;
+            }
+
+            if (string.Equals(trimmed, "jackal", StringComparison.OrdinalIgnoreCase) ||
+                string.Equals(trimmed, "jackalhunt", StringComparison.OrdinalIgnoreCase))
+            {
+                mode = TttGameMode.JackalHunt;
                 return true;
             }
 

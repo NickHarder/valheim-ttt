@@ -76,7 +76,9 @@ namespace ValheimTTT.Arena
             "FjordKeep",
             "MeadhallVillage",
             "DvergrExcavation",
-            "DrakkarSkyFleet"
+            "DrakkarSkyFleet",
+            "AshlandsCitadel",
+            "MistlandsSanctum"
         };
 
         private static readonly HashSet<string> DisallowedLegacyPrefabs = new HashSet<string>(StringComparer.OrdinalIgnoreCase)

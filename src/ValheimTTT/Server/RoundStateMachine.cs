@@ -43,6 +43,9 @@ namespace ValheimTTT.Server
         public const int HunterMaxSmokeBombs = 2;
         private const float QuickCalloutCooldownSeconds = 2.0f;
         private const float QuickCalloutRangeMeters = 28.0f;
+        private const float MediumWitnessRadiusMeters = 14.0f;
+        private const float MediumSpiritEchoRangeMeters = 22.0f;
+        private const float SpiritEchoIntervalSeconds = 10.0f;
         private const ulong SyntheticIdBit = 0x8000_0000_0000_0000UL;
 
         private sealed class ServerFireZone
@@ -81,7 +84,7 @@ namespace ValheimTTT.Server
             public bool PostRoundPvpEnabled { get; set; } = false;
             public bool EnableWaitWarmupDuels { get; set; } = false;
             public TttGameMode DefaultGameMode { get; set; } = TttGameMode.ClassicTtt;
-            public string AllowedGameModes { get; set; } = "ClassicTtt,Murder,Infection,Hunter,Duel";
+            public string AllowedGameModes { get; set; } = "ClassicTtt,Murder,Infection,Hunter,Duel,JackalHunt";
             public int ChaosRoundInterval { get; set; } = 0;
             public string AllowedMutators { get; set; } =
                 "GoldenCrossbowsOnly,LowGravityValkyrieLeap,NiflheimDenseMist,DoubleTraitorsParanoia,SpeedHaste";
@@ -94,6 +97,16 @@ namespace ValheimTTT.Server
             public bool EnableExtraRoles { get; set; } = false;
             public int MinPlayersForExtraRole { get; set; } = 7;
             public float ExtraRoleChance { get; set; } = 1.0f;
+            public bool EnableRoleJester { get; set; } = true;
+            public bool EnableRoleGlitch { get; set; } = true;
+            public bool EnableRolePhantom { get; set; } = true;
+            public bool EnableRoleSwapper { get; set; } = true;
+            public bool EnableRoleDeputy { get; set; } = true;
+            public bool EnableRoleMedium { get; set; } = true;
+            public bool EnableRoleJackal { get; set; } = false;
+            public bool EnableSabotageEvents { get; set; } = true;
+            public float EclipseDurationSeconds { get; set; } = 20f;
+            public float EclipseCooldownSeconds { get; set; } = 60f;
             public CorpseConfirmMode CorpseConfirmMode { get; set; } = CorpseConfirmMode.Anyone;
             public bool DetectiveHaloEnabled { get; set; } = true;
             public bool DetectiveFreeArmor { get; set; } = false;
@@ -133,7 +146,7 @@ namespace ValheimTTT.Server
             public float ArenaCenterX { get; set; } = TttConstants.DefaultArenaCenterX;
             public float ArenaCenterZ { get; set; } = TttConstants.DefaultArenaCenterZ;
             public float ArenaElevationY { get; set; } = TttConstants.ArenaElevationY;
-            public string ArenaRotation { get; set; } = "FjordKeep,MeadhallVillage,DvergrExcavation,DrakkarSkyFleet";
+            public string ArenaRotation { get; set; } = "FjordKeep,MeadhallVillage,DvergrExcavation,DrakkarSkyFleet,AshlandsCitadel,MistlandsSanctum";
             public int RoundsPerArena { get; set; } = 4;
             public bool EnableMapVote { get; set; } = true;
             public bool BotCombatInClassic { get; set; } = false;
@@ -176,6 +189,8 @@ namespace ValheimTTT.Server
         private readonly Dictionary<ulong, MidRoundRespawnPacket> _lastMidRoundRespawnsForTest = new Dictionary<ulong, MidRoundRespawnPacket>();
         private readonly Dictionary<ulong, ShardProgressPacket> _lastShardProgressForTest = new Dictionary<ulong, ShardProgressPacket>();
         private readonly Dictionary<ulong, List<string>> _grantedItemsForTest = new Dictionary<ulong, List<string>>();
+        private readonly Dictionary<ulong, List<SpiritEchoEntry>> _lastSpiritEchoesForTest = new Dictionary<ulong, List<SpiritEchoEntry>>();
+        private SabotageSyncPacket _lastSabotageSyncForTest = new SabotageSyncPacket();
         private ulong[] _activeTraitorVisibleRoster = Array.Empty<ulong>();
         private ulong[] _activeDetectiveRoster = Array.Empty<ulong>();
         private bool _activeRoundHasGlitch;
@@ -197,6 +212,7 @@ namespace ValheimTTT.Server
         private float _stateSyncAccum;
         private float _spectatorSyncAccum;
         private float _configSyncAccum;
+        private float _nextSpiritEchoWorldTime;
         private bool _configSyncedOnce;
         private int _nextCorpseUid;
         private uint _nextSpeakerId = 1;
@@ -262,10 +278,15 @@ namespace ValheimTTT.Server
         public TttGameMode? ForcedNextGameMode { get; set; }
         public RoundMutator? ForcedNextMutators { get; set; }
         public uint ConfigRevision { get; private set; }
+        public float ActiveEclipseRemainingSeconds { get; private set; }
+        public float NextEclipseAllowedAt { get; private set; }
         public bool IsKarmaActiveForCurrentRound =>
             CurrentPhase == RoundPhase.Active &&
-            ActiveGameMode == TttGameMode.ClassicTtt &&
+            IsClassicTttFamily(ActiveGameMode) &&
             !IsWarmupDuelActive;
+
+        private static bool IsClassicTttFamily(TttGameMode mode) =>
+            mode == TttGameMode.ClassicTtt || mode == TttGameMode.JackalHunt;
         public IReadOnlyDictionary<ulong, PlayerSessionState> Sessions => _sessions;
         public IReadOnlyDictionary<int, CorpseMetadata> Corpses => _corpses;
         public IReadOnlyDictionary<int, ulong> TrappedCorpses => _trappedCorpses;
@@ -290,6 +311,8 @@ namespace ValheimTTT.Server
         internal IReadOnlyDictionary<ulong, ShardProgressPacket> LastShardProgressForTest => _lastShardProgressForTest;
         internal IReadOnlyDictionary<ulong, List<string>> GrantedItemsForTest => _grantedItemsForTest;
         internal IReadOnlyList<(long PeerId, QuickCalloutPacket Packet)> LastQuickCalloutsSentForTest => _lastQuickCalloutsSentForTest;
+        internal IReadOnlyDictionary<ulong, List<SpiritEchoEntry>> LastSpiritEchoesForTest => _lastSpiritEchoesForTest;
+        internal SabotageSyncPacket LastSabotageSyncForTest => _lastSabotageSyncForTest;
         public bool IsCorpseVoidDisposed(int corpseUid) => _voidDisposedCorpses.Contains(corpseUid);
         internal bool IsArmedMurderBystanderForTest(ulong steamId) => _armedMurderBystanders.Contains(steamId);
 
@@ -415,6 +438,16 @@ namespace ValheimTTT.Server
                 DetectiveHaloEnabled = Settings.DetectiveHaloEnabled,
                 CorpseConfirmMode = Settings.CorpseConfirmMode,
                 ExtraRolesEnabled = Settings.EnableExtraRoles,
+                EnableRoleJester = Settings.EnableRoleJester,
+                EnableRoleGlitch = Settings.EnableRoleGlitch,
+                EnableRolePhantom = Settings.EnableRolePhantom,
+                EnableRoleSwapper = Settings.EnableRoleSwapper,
+                EnableRoleDeputy = Settings.EnableRoleDeputy,
+                EnableRoleMedium = Settings.EnableRoleMedium,
+                EnableRoleJackal = Settings.EnableRoleJackal,
+                EnableSabotageEvents = Settings.EnableSabotageEvents,
+                EclipseDurationSeconds = Settings.EclipseDurationSeconds,
+                EclipseCooldownSeconds = Settings.EclipseCooldownSeconds,
                 StartingKarma = Settings.StartingKarma,
                 WeaponDamageMultiplier = Settings.WeaponDamageMultiplier,
                 HeadshotMultiplier = Settings.HeadshotMultiplier,
@@ -610,6 +643,21 @@ namespace ValheimTTT.Server
                     {
                         RemainingSeconds = Math.Max(0f, RemainingSeconds - clampedDt);
                         _baseClockRemainingSeconds = Math.Max(0f, _baseClockRemainingSeconds - clampedDt);
+
+                        if (ActiveEclipseRemainingSeconds > 0f)
+                        {
+                            ActiveEclipseRemainingSeconds = Math.Max(0f, ActiveEclipseRemainingSeconds - clampedDt);
+                            if (ActiveEclipseRemainingSeconds <= 0f)
+                            {
+                                ActiveEclipseRemainingSeconds = 0f;
+                                BroadcastSabotageSyncInternal(new SabotageSyncPacket
+                                {
+                                    EclipseActive = false,
+                                    RemainingSeconds = 0f,
+                                    TriggeredByLabel = string.Empty
+                                });
+                            }
+                        }
                     }
 
                     if (_dnaTracker.ActiveSamples.Count > 0)
@@ -619,6 +667,12 @@ namespace ValheimTTT.Server
 
                     TickServerFireZones(now);
                     TickHunterModeAbilities(now);
+
+                    if (!isPaused && _nextSpiritEchoWorldTime > 0f && now >= _nextSpiritEchoWorldTime)
+                    {
+                        _nextSpiritEchoWorldTime = now + SpiritEchoIntervalSeconds;
+                        TickSpiritEchoes();
+                    }
 
                     _spectatorSyncAccum += clampedDt;
                     if (_spectatorSyncAccum >= SpectatorSyncIntervalSeconds)
@@ -1149,11 +1203,11 @@ namespace ValheimTTT.Server
                 return;
             }
 
-            // Jester deals 0 damage (including traps/fire/hazards).
+            // Jester/Swapper deal 0 damage (including traps/fire/hazards).
             if (killerSteamId != 0UL &&
                 killerSteamId != victimSteamId &&
                 _sessions.TryGetValue(killerSteamId, out PlayerSessionState? hazardKiller) &&
-                hazardKiller.Role == TttRole.Jester)
+                hazardKiller.Role.IsZeroDamageRole())
             {
                 return;
             }
@@ -1255,8 +1309,28 @@ namespace ValheimTTT.Server
                 return;
             }
 
+            float now = GetWorldTime();
+
+            // Swapper Soul-Trade: when a living Swapper is killed by another living player during Active,
+            // the killer dies instead ("Swapper Curse", 0 Karma penalty) and the Swapper inherits their role & credits.
+            if (CurrentPhase == RoundPhase.Active &&
+                IsClassicTttFamily(ActiveGameMode) &&
+                victim.Role == TttRole.Swapper &&
+                killerSteamId != 0UL &&
+                killerSteamId != victimSteamId &&
+                _sessions.TryGetValue(killerSteamId, out PlayerSessionState? swapKiller) &&
+                swapKiller.IsAlive)
+            {
+                ExecuteSwapperSoulTrade(victim, swapKiller, now);
+                return;
+            }
+
             victim.IsAlive = false;
             victim.ShadowHp = 0f;
+            if (victim.Role == TttRole.Medium)
+            {
+                ClearSpiritEchoesForPlayer(victim);
+            }
             bool wasDisguised = victim.DisguiserActive;
             victim.DisguiserActive = false;
             if (wasDisguised && CanSendNetwork)
@@ -1265,7 +1339,6 @@ namespace ValheimTTT.Server
                 SendDisguiserSyncFilteredSafe(victimSteamId, active: false, includeProximityNonTraitors: false);
             }
 
-            float now = GetWorldTime();
             int corpseUid = ++_nextCorpseUid;
             string resolvedWeapon = TttTextSanitizer.SanitizeRichText(weaponName, 64);
             if (resolvedWeapon.Length == 0)
@@ -1287,6 +1360,18 @@ namespace ValheimTTT.Server
                     Settings.DnaMinFloorSeconds)
                 : 0f;
 
+            const float witnessRadiusSq = MediumWitnessRadiusMeters * MediumWitnessRadiusMeters;
+            int nearbyLivingWitnesses = 0;
+            foreach (PlayerSessionState other in _sessions.Values)
+            {
+                if (other.IsAlive &&
+                    other.SteamId != victimSteamId &&
+                    DistanceSquared(other.LastX, other.LastY, other.LastZ, posX, posY, posZ) <= witnessRadiusSq)
+                {
+                    nearbyLivingWitnesses++;
+                }
+            }
+
             var meta = new CorpseMetadata
             {
                 CorpseUid = corpseUid,
@@ -1303,7 +1388,8 @@ namespace ValheimTTT.Server
                 IsPubliclyConfirmed = false,
                 PosX = posX,
                 PosY = posY,
-                PosZ = posZ
+                PosZ = posZ,
+                NearbyLivingWitnessCountAtDeath = nearbyLivingWitnesses
             };
 
             RegisterCorpse(meta);
@@ -1390,10 +1476,18 @@ namespace ValheimTTT.Server
                     }
                     else if (killer.Role != TttRole.None &&
                              victim.Role != TttRole.None &&
-                             killer.Role != TttRole.Jester &&
-                             victim.Role != TttRole.Jester)
+                             !killer.Role.IsZeroDamageRole() &&
+                             !victim.Role.IsZeroDamageRole())
                     {
                         killer.EnemyKills++;
+                        if (killer.Role == TttRole.Jackal && killer.IsAlive && (killer.EnemyKills % 2) == 0)
+                        {
+                            killer.Credits += 1;
+                            if (CanSendNetwork && !killer.IsBot && killer.PeerId != 0L)
+                            {
+                                SendCreditUpdateSafe(killer.PeerId, killer.Credits, "jackal_kill_milestone");
+                            }
+                        }
                     }
                 }
                 else if (CurrentPhase == RoundPhase.Active &&
@@ -1495,10 +1589,10 @@ namespace ValheimTTT.Server
                         BroadcastModeAuraSync();
                     }
                 }
-                else if (ActiveGameMode == TttGameMode.ClassicTtt)
+                else if (IsClassicTttFamily(ActiveGameMode))
                 {
                     // Jester Solo Victory: if killed during Active by an Innocent-team player, immediately trigger Jester win!
-                    // If killed by a Traitor or environment, Jester dies quietly without winning.
+                    // If killed by a Traitor, Jackal, or environment, Jester dies quietly without winning.
                     if (victim.Role == TttRole.Jester)
                     {
                         if (killer != null && killer.Role.IsInnocentTeam())
@@ -1509,6 +1603,12 @@ namespace ValheimTTT.Server
                                 now);
                             return;
                         }
+                    }
+
+                    // Deputy Promotion: when any Detective dies during Active, promote the lowest-SteamId living Deputy.
+                    if (victim.Role == TttRole.Detective)
+                    {
+                        TryPromoteLivingDeputy(now);
                     }
 
                     // Phantom Haunting: when Phantom is killed by another living player, haunt that killer.
@@ -1804,7 +1904,8 @@ namespace ValheimTTT.Server
                     (winner == WinningTeam.Hunter && p.Role == TttRole.Hunter) ||
                     (winner == WinningTeam.Duelist && p.IsAlive) ||
                     (winner == WinningTeam.Innocents && p.Role.IsInnocentTeam()) ||
-                    (winner == WinningTeam.Jester && p.Role == TttRole.Jester);
+                    (winner == WinningTeam.Jester && p.Role == TttRole.Jester) ||
+                    (winner == WinningTeam.Jackal && p.Role == TttRole.Jackal);
 
                 int score = p.EnemyKills * 3 +
                             p.CorpsesIdentified * 2 +
@@ -1987,8 +2088,13 @@ namespace ValheimTTT.Server
             _hasteAddedTotalSeconds = 0f;
             _stateSyncAccum = 0f;
             _spectatorSyncAccum = 0f;
+            _nextSpiritEchoWorldTime = 0f;
             _winCheckPending = false;
             _initialHunterSurvivorCount = 0;
+
+            ClearAllMediumSpiritEchoes();
+            ClearEclipseState(broadcastIfActive: true);
+            _lastSpiritEchoesForTest.Clear();
 
             _corpses.Clear();
             _voidDisposedCorpses.Clear();
@@ -2014,6 +2120,7 @@ namespace ValheimTTT.Server
             _lastMidRoundRespawnsForTest.Clear();
             _lastShardProgressForTest.Clear();
             _grantedItemsForTest.Clear();
+            _lastSabotageSyncForTest = new SabotageSyncPacket();
             _activeTraitorVisibleRoster = Array.Empty<ulong>();
             _activeDetectiveRoster = Array.Empty<ulong>();
             _activeRoundHasGlitch = false;
@@ -2093,11 +2200,16 @@ namespace ValheimTTT.Server
             _hasteAddedTotalSeconds = 0f;
             _stateSyncAccum = 0f;
             _spectatorSyncAccum = 0f;
+            _nextSpiritEchoWorldTime = 0f;
             _traitorMilestoneAwarded = false;
             _initialInnocentCount = 0;
             _initialHunterSurvivorCount = 0;
             _winCheckPending = false;
             LastWinningTeam = WinningTeam.None;
+
+            ClearAllMediumSpiritEchoes();
+            ClearEclipseState(broadcastIfActive: true);
+            _lastSpiritEchoesForTest.Clear();
 
             _corpses.Clear();
             _voidDisposedCorpses.Clear();
@@ -2123,6 +2235,7 @@ namespace ValheimTTT.Server
             _lastMidRoundRespawnsForTest.Clear();
             _lastShardProgressForTest.Clear();
             _grantedItemsForTest.Clear();
+            _lastSabotageSyncForTest = new SabotageSyncPacket();
             _activeTraitorVisibleRoster = Array.Empty<ulong>();
             _activeDetectiveRoster = Array.Empty<ulong>();
             _activeRoundHasGlitch = false;
@@ -2158,7 +2271,7 @@ namespace ValheimTTT.Server
                 return DuelRoundSeconds;
             }
 
-            if (ActiveGameMode == TttGameMode.ClassicTtt && Settings.HasteEnabled)
+            if (IsClassicTttFamily(ActiveGameMode) && Settings.HasteEnabled)
             {
                 return Settings.HasteStartingSeconds;
             }
@@ -2182,6 +2295,7 @@ namespace ValheimTTT.Server
             _baseClockRemainingSeconds = startClock;
             _hasteAddedTotalSeconds = 0f;
             _stateSyncAccum = 0f;
+            _nextSpiritEchoWorldTime = now + SpiritEchoIntervalSeconds;
             _winCheckPending = false;
             _initialInnocentCount = 0;
             _initialHunterSurvivorCount = 0;
@@ -2189,10 +2303,20 @@ namespace ValheimTTT.Server
             _pendingMidRoundRespawns.Clear();
             _armedMurderBystanders.Clear();
             _grantedItemsForTest.Clear();
+            _lastSpiritEchoesForTest.Clear();
             _traitorMilestoneAwarded = false;
             _lastRolePackets.Clear();
+            ClearEclipseState(broadcastIfActive: true);
 
             var playerList = new List<PlayerSessionState>(_sessions.Values);
+            List<TttRole> enabledExtraRoles = RoleAssigner.BuildEnabledExtraRolePool(
+                Settings.EnableRoleJester,
+                Settings.EnableRoleGlitch,
+                Settings.EnableRolePhantom,
+                Settings.EnableRoleSwapper,
+                Settings.EnableRoleDeputy,
+                Settings.EnableRoleMedium,
+                Settings.EnableRoleJackal);
 
             Dictionary<ulong, TttRole> assigned = RoleAssigner.AssignRoles(
                 playerList,
@@ -2206,7 +2330,8 @@ namespace ValheimTTT.Server
                 Settings.ExtraRoleChance,
                 ForcedExtraRoleOverrideForTest,
                 ActiveGameMode,
-                ActiveMutators);
+                ActiveMutators,
+                enabledExtraRoles);
 
             foreach (PlayerSessionState s in playerList)
             {
@@ -2220,7 +2345,7 @@ namespace ValheimTTT.Server
                 s.CollectedShards = 0;
                 s.MurderPenaltyUntilWorldTime = 0f;
 
-                if (ActiveGameMode == TttGameMode.ClassicTtt)
+                if (IsClassicTttFamily(ActiveGameMode))
                 {
                     if (role == TttRole.Traitor)
                     {
@@ -2241,6 +2366,12 @@ namespace ValheimTTT.Server
                         }
                         _initialInnocentCount++;
                     }
+                    else if (role == TttRole.Jackal)
+                    {
+                        s.RecentTraitorCount++;
+                        s.RecentDetectiveCount = 0;
+                        s.Credits = 1;
+                    }
                     else if (role.IsInnocentTeam())
                     {
                         s.RecentTraitorCount = 0;
@@ -2250,7 +2381,7 @@ namespace ValheimTTT.Server
                     }
                     else
                     {
-                        // Jester (neutral/solo): does not count toward Innocent attrition.
+                        // Jester / Swapper (neutral/solo): does not count toward Innocent attrition.
                         s.RecentTraitorCount = 0;
                         s.RecentDetectiveCount = 0;
                         s.Credits = 0;
@@ -2316,7 +2447,7 @@ namespace ValheimTTT.Server
                     }
                 }
 
-                if (ActiveGameMode == TttGameMode.ClassicTtt && s.Role == TttRole.Detective)
+                if (IsClassicTttFamily(ActiveGameMode) && s.Role == TttRole.Detective)
                 {
                     GrantRoundItem(s, TttShopItemIds.DnaScanner);
                     if (Settings.DetectiveFreeArmor)
@@ -2362,7 +2493,7 @@ namespace ValheimTTT.Server
 
             BroadcastPhantomHaunts();
             BroadcastModeAuraSync();
-            if (ActiveGameMode == TttGameMode.ClassicTtt)
+            if (IsClassicTttFamily(ActiveGameMode))
             {
                 _trapController.SendButtonsToTraitors(playerList, now, !CanSendNetwork);
             }
@@ -2390,14 +2521,17 @@ namespace ValheimTTT.Server
                 _configSyncedOnce = true;
             }
 
-            bool applyClassicKarma = ActiveGameMode == TttGameMode.ClassicTtt && !IsWarmupDuelActive;
+            bool applyClassicKarma = IsClassicTttFamily(ActiveGameMode) && !IsWarmupDuelActive;
 
             CurrentPhase = RoundPhase.Post;
             LastWinningTeam = winner;
             RemainingSeconds = Settings.PostSeconds;
             _stateSyncAccum = 0f;
+            _nextSpiritEchoWorldTime = 0f;
             _winCheckPending = false;
             _serverFireZones.Clear();
+            ClearAllMediumSpiritEchoes();
+            ClearEclipseState(broadcastIfActive: true);
             _pendingMidRoundRespawns.Clear();
             _armedMurderBystanders.Clear();
 
@@ -2590,8 +2724,26 @@ namespace ValheimTTT.Server
                     break;
 
                 default:
-                    StartPost(WinningTeam.Innocents, "Time expired.", now);
+                {
+                    int aliveInnocents = 0;
+                    foreach (PlayerSessionState s in _sessions.Values)
+                    {
+                        if (s.IsAlive && s.Role.IsInnocentTeam())
+                        {
+                            aliveInnocents++;
+                        }
+                    }
+
+                    if (aliveInnocents > 0)
+                    {
+                        StartPost(WinningTeam.Innocents, "Time expired.", now);
+                    }
+                    else
+                    {
+                        StartPost(WinningTeam.Draw, "Time expired in a stalemate.", now);
+                    }
                     break;
+                }
             }
         }
 
@@ -2768,11 +2920,15 @@ namespace ValheimTTT.Server
                 {
                     int aliveTraitors = 0;
                     int aliveInnocents = 0;
+                    int aliveJackals = 0;
 
                     foreach (PlayerSessionState s in _sessions.Values)
                     {
-                        // Living Jester is neutral/solo and MUST NOT prevent Traitors or Innocents from winning.
-                        if (!s.IsAlive || s.Role == TttRole.None || s.Role == TttRole.Jester)
+                        // Living Jester and Swapper are neutral and MUST NOT prevent factions from winning.
+                        if (!s.IsAlive ||
+                            s.Role == TttRole.None ||
+                            s.Role == TttRole.Jester ||
+                            s.Role == TttRole.Swapper)
                         {
                             continue;
                         }
@@ -2781,25 +2937,38 @@ namespace ValheimTTT.Server
                         {
                             aliveTraitors++;
                         }
+                        else if (s.Role == TttRole.Jackal)
+                        {
+                            aliveJackals++;
+                        }
                         else if (s.Role.IsInnocentTeam())
                         {
                             aliveInnocents++;
                         }
                     }
 
-                    if (aliveTraitors == 0 && aliveInnocents > 0)
+                    if (aliveJackals > 0 && aliveTraitors == 0 && aliveInnocents == 0)
                     {
-                        StartPost(WinningTeam.Innocents, "All Traitors eliminated.", now);
+                        StartPost(WinningTeam.Jackal, "The Jackal eliminated every rival!", now);
                         return true;
                     }
 
-                    if (aliveInnocents == 0 && aliveTraitors > 0)
+                    if (aliveInnocents > 0 && aliveTraitors == 0 && aliveJackals == 0)
+                    {
+                        string reason = ActiveGameMode == TttGameMode.JackalHunt
+                            ? "All Traitors and the Jackal eliminated."
+                            : "All Traitors eliminated.";
+                        StartPost(WinningTeam.Innocents, reason, now);
+                        return true;
+                    }
+
+                    if (aliveTraitors > 0 && aliveInnocents == 0 && aliveJackals == 0)
                     {
                         StartPost(WinningTeam.Traitors, "All Innocents eliminated.", now);
                         return true;
                     }
 
-                    if (aliveTraitors == 0 && aliveInnocents == 0)
+                    if (aliveTraitors == 0 && aliveInnocents == 0 && aliveJackals == 0)
                     {
                         StartPost(WinningTeam.Draw, "All combatants eliminated.", now);
                         return true;
@@ -2812,7 +2981,7 @@ namespace ValheimTTT.Server
 
         private void AwardTraitorAttritionCreditIfEligible()
         {
-            if (_traitorMilestoneAwarded || _initialInnocentCount <= 0 || ActiveGameMode != TttGameMode.ClassicTtt)
+            if (_traitorMilestoneAwarded || _initialInnocentCount <= 0 || !IsClassicTttFamily(ActiveGameMode))
             {
                 return;
             }
@@ -2869,7 +3038,7 @@ namespace ValheimTTT.Server
                 return;
             }
 
-            bool hasteEnabled = Settings.HasteEnabled && ActiveGameMode == TttGameMode.ClassicTtt;
+            bool hasteEnabled = Settings.HasteEnabled && IsClassicTttFamily(ActiveGameMode);
 
             foreach (PlayerSessionState s in _sessions.Values)
             {
@@ -2887,7 +3056,7 @@ namespace ValheimTTT.Server
                     s.Role == TttRole.Traitor ||
                     !s.IsAlive ||
                     CurrentPhase != RoundPhase.Active ||
-                    ActiveGameMode != TttGameMode.ClassicTtt;
+                    !IsClassicTttFamily(ActiveGameMode);
 
                 var pkt = new RoundStatePacket
                 {
@@ -3546,7 +3715,7 @@ namespace ValheimTTT.Server
             if (_sessions.TryGetValue(steamId, out PlayerSessionState? s) &&
                 s.IsAlive &&
                 s.HasDisguiser &&
-                (s.Role == TttRole.Traitor || s.Role == TttRole.Hunter))
+                (s.Role == TttRole.Traitor || s.Role == TttRole.Hunter || s.Role == TttRole.Jackal))
             {
                 s.DisguiserActive = !s.DisguiserActive;
                 if (s.Role == TttRole.Hunter)
@@ -3731,7 +3900,7 @@ namespace ValheimTTT.Server
 
                 case CorpseTacticalAction.FlareBurn:
                 {
-                    if (s.Role != TttRole.Traitor || !s.HasFlareGun)
+                    if ((s.Role != TttRole.Traitor && s.Role != TttRole.Jackal) || !s.HasFlareGun)
                     {
                         return;
                     }
@@ -3857,6 +4026,9 @@ namespace ValheimTTT.Server
             _lastMidRoundRespawnsForTest.Clear();
             _lastShardProgressForTest.Clear();
             _grantedItemsForTest.Clear();
+            _lastSpiritEchoesForTest.Clear();
+            ClearEclipseState(broadcastIfActive: true);
+            _lastSabotageSyncForTest = new SabotageSyncPacket();
             _activeTraitorVisibleRoster = Array.Empty<ulong>();
             _activeDetectiveRoster = Array.Empty<ulong>();
             _activeRoundHasGlitch = false;
@@ -3881,6 +4053,7 @@ namespace ValheimTTT.Server
             _stateSyncAccum = 0f;
             _spectatorSyncAccum = 0f;
             _configSyncAccum = 0f;
+            _nextSpiritEchoWorldTime = 0f;
             _configSyncedOnce = false;
             _runtimeBoundVoicePortOverride = null;
             _nextCorpseUid = 0;
@@ -4390,6 +4563,16 @@ namespace ValheimTTT.Server
             Settings.EnableExtraRoles = cfg.EnableExtraRoles.Value;
             Settings.MinPlayersForExtraRole = cfg.MinPlayersForExtraRole.Value;
             Settings.ExtraRoleChance = cfg.ExtraRoleChance.Value;
+            Settings.EnableRoleJester = cfg.EnableRoleJester.Value;
+            Settings.EnableRoleGlitch = cfg.EnableRoleGlitch.Value;
+            Settings.EnableRolePhantom = cfg.EnableRolePhantom.Value;
+            Settings.EnableRoleSwapper = cfg.EnableRoleSwapper.Value;
+            Settings.EnableRoleDeputy = cfg.EnableRoleDeputy.Value;
+            Settings.EnableRoleMedium = cfg.EnableRoleMedium.Value;
+            Settings.EnableRoleJackal = cfg.EnableRoleJackal.Value;
+            Settings.EnableSabotageEvents = cfg.EnableSabotageEvents.Value;
+            Settings.EclipseDurationSeconds = cfg.EclipseDurationSeconds.Value;
+            Settings.EclipseCooldownSeconds = cfg.EclipseCooldownSeconds.Value;
             Settings.CorpseConfirmMode = cfg.ParsedCorpseConfirmMode;
             Settings.DetectiveHaloEnabled = cfg.DetectiveHaloEnabled.Value;
             Settings.DetectiveFreeArmor = cfg.DetectiveFreeArmor.Value;
@@ -4470,6 +4653,16 @@ namespace ValheimTTT.Server
                 Settings.DetectiveHaloEnabled ? "1" : "0", "|",
                 ((byte)Settings.CorpseConfirmMode).ToString(), "|",
                 Settings.EnableExtraRoles ? "1" : "0", "|",
+                Settings.EnableRoleJester ? "1" : "0", "|",
+                Settings.EnableRoleGlitch ? "1" : "0", "|",
+                Settings.EnableRolePhantom ? "1" : "0", "|",
+                Settings.EnableRoleSwapper ? "1" : "0", "|",
+                Settings.EnableRoleDeputy ? "1" : "0", "|",
+                Settings.EnableRoleMedium ? "1" : "0", "|",
+                Settings.EnableRoleJackal ? "1" : "0", "|",
+                Settings.EnableSabotageEvents ? "1" : "0", "|",
+                Settings.EclipseDurationSeconds.ToString("F2"), "|",
+                Settings.EclipseCooldownSeconds.ToString("F2"), "|",
                 Settings.StartingKarma.ToString(), "|",
                 Settings.WeaponDamageMultiplier.ToString("F3"), "|",
                 Settings.HeadshotMultiplier.ToString("F3"), "|",
@@ -5028,6 +5221,14 @@ namespace ValheimTTT.Server
             UnicastRpcBus.SendBotSyncAll(bots);
 
         [MethodImpl(MethodImplOptions.NoInlining)]
+        private static void BroadcastSabotageSyncSafe(SabotageSyncPacket pkt) =>
+            UnicastRpcBus.BroadcastSabotageSync(pkt);
+
+        [MethodImpl(MethodImplOptions.NoInlining)]
+        private static void SendSpiritEchoSafe(long peerId, IReadOnlyList<SpiritEchoEntry> entries) =>
+            UnicastRpcBus.SendSpiritEcho(peerId, entries);
+
+        [MethodImpl(MethodImplOptions.NoInlining)]
         private static IReadOnlyList<(float x, float y, float z, float yaw)>? TryGetAllArenaSpawnsSafe()
         {
             return ValheimTTT.Arena.SkyArenaManager.Instance.GetPlayerSpawns();
@@ -5217,7 +5418,7 @@ namespace ValheimTTT.Server
                 SendAssignRoleSafe(session.PeerId, rolePkt);
                 bool canSeeRealClock =
                     session.Role == TttRole.Traitor ||
-                    ActiveGameMode != TttGameMode.ClassicTtt;
+                    !IsClassicTttFamily(ActiveGameMode);
                 SendRoundStateSafe(session.PeerId, new RoundStatePacket
                 {
                     RoundId = CurrentRoundId,
@@ -5225,7 +5426,7 @@ namespace ValheimTTT.Server
                     RemainingSeconds = canSeeRealClock
                         ? Math.Max(0f, RemainingSeconds)
                         : Math.Max(0f, _baseClockRemainingSeconds),
-                    IsHaste = Settings.HasteEnabled && ActiveGameMode == TttGameMode.ClassicTtt && CurrentPhase == RoundPhase.Active,
+                    IsHaste = Settings.HasteEnabled && IsClassicTttFamily(ActiveGameMode) && CurrentPhase == RoundPhase.Active,
                     HasteAddedSeconds = canSeeRealClock ? _hasteAddedTotalSeconds : 0f,
                     LocalIsDead = false,
                     ActiveMode = ActiveGameMode,
@@ -5545,7 +5746,7 @@ namespace ValheimTTT.Server
                 return new RoleAssignmentPacket();
             }
 
-            bool isTraitor = session.Role == TttRole.Traitor && ActiveGameMode == TttGameMode.ClassicTtt;
+            bool isTraitor = session.Role == TttRole.Traitor && IsClassicTttFamily(ActiveGameMode);
             bool hideDetectives = ActiveGameMode == TttGameMode.Murder || !Settings.DetectiveHaloEnabled;
             return new RoleAssignmentPacket
             {
@@ -5661,7 +5862,7 @@ namespace ValheimTTT.Server
                 _sessions.TryGetValue(killerSteamId, out killer);
             }
 
-            if (killer != null && killer.Role == TttRole.Jester)
+            if (killer != null && killer.Role.IsZeroDamageRole())
             {
                 return false;
             }
@@ -5804,7 +6005,7 @@ namespace ValheimTTT.Server
             statusMessage = string.Empty;
             if (newRole == TttRole.None || !Enum.IsDefined(typeof(TttRole), newRole))
             {
-                statusMessage = "Invalid role. Use Innocent, Detective, Traitor, Jester, Glitch, Phantom, Infected, or Hunter.";
+                statusMessage = "Invalid role. Use Innocent, Detective, Traitor, Jester, Glitch, Phantom, Swapper, Deputy, Jackal, Medium, Infected, or Hunter.";
                 return false;
             }
 
@@ -5830,6 +6031,10 @@ namespace ValheimTTT.Server
                     target.HasBodyArmor = true;
                     target.ShadowArmor = Settings.BodyArmorValue;
                 }
+            }
+            else if (newRole == TttRole.Jackal)
+            {
+                if (target.Credits < 1) target.Credits = 1;
             }
             else if (newRole == TttRole.Hunter)
             {
@@ -5864,7 +6069,7 @@ namespace ValheimTTT.Server
                         if (s.SteamId == target.SteamId)
                         {
                             SendCreditUpdateSafe(s.PeerId, s.Credits, "admin_forcerole");
-                            if (newRole == TttRole.Detective && ActiveGameMode == TttGameMode.ClassicTtt)
+                            if (newRole == TttRole.Detective && IsClassicTttFamily(ActiveGameMode))
                             {
                                 SendGrantShopItemSafe(s.PeerId, TttShopItemIds.DnaScanner);
                                 if (Settings.DetectiveFreeArmor)
@@ -5877,7 +6082,7 @@ namespace ValheimTTT.Server
                 }
             }
 
-            if (ActiveGameMode == TttGameMode.ClassicTtt)
+            if (IsClassicTttFamily(ActiveGameMode))
             {
                 _trapController.SendButtonsToTraitors(_sessions.Values, GetWorldTime(), !CanSendNetwork);
             }
@@ -5908,6 +6113,375 @@ namespace ValheimTTT.Server
 
             statusMessage = $"Updated {target.PlayerName} credits to {updated} ({(delta >= 0 ? "+" : string.Empty)}{delta}).";
             return true;
+        }
+
+        // ------------------------------------------------------------------
+        // v3.2.0 Custom Roles Pack #2 (Swapper, Deputy, Medium) & Fenrir Eclipse
+        // ------------------------------------------------------------------
+
+        public bool TryTriggerEclipseBlackout(ulong activatorSteamId, out string error)
+        {
+            error = string.Empty;
+            if (CurrentPhase != RoundPhase.Active)
+            {
+                error = "Fenrir Eclipse can only be triggered during an active round.";
+                return false;
+            }
+
+            if (!Settings.EnableSabotageEvents)
+            {
+                error = "Sabotage events are disabled on this server.";
+                return false;
+            }
+
+            if (!_sessions.TryGetValue(activatorSteamId, out PlayerSessionState? activator) ||
+                !activator.IsAlive ||
+                activator.Role != TttRole.Traitor)
+            {
+                error = "Only a living Traitor can trigger Fenrir Eclipse.";
+                return false;
+            }
+
+            if (ActiveEclipseRemainingSeconds > 0f)
+            {
+                error = "Fenrir Eclipse is already active.";
+                return false;
+            }
+
+            float now = GetWorldTime();
+            if (now < NextEclipseAllowedAt)
+            {
+                int rem = (int)Math.Ceiling(NextEclipseAllowedAt - now);
+                error = $"Fenrir Eclipse on cooldown ({rem}s remaining).";
+                return false;
+            }
+
+            ActivateEclipseBlackoutInternal(now);
+            return true;
+        }
+
+        internal bool ForceTriggerEclipseBlackoutForAdmin(out string error)
+        {
+            error = string.Empty;
+            if (CurrentPhase != RoundPhase.Active)
+            {
+                error = "Fenrir Eclipse can only be triggered during an active round.";
+                return false;
+            }
+
+            if (!Settings.EnableSabotageEvents)
+            {
+                error = "Sabotage events are disabled on this server.";
+                return false;
+            }
+
+            if (ActiveEclipseRemainingSeconds > 0f)
+            {
+                error = "Fenrir Eclipse is already active.";
+                return false;
+            }
+
+            ActivateEclipseBlackoutInternal(GetWorldTime());
+            return true;
+        }
+
+        private void ActivateEclipseBlackoutInternal(float now)
+        {
+            ActiveEclipseRemainingSeconds = Math.Max(5f, Settings.EclipseDurationSeconds);
+            NextEclipseAllowedAt = now + ActiveEclipseRemainingSeconds + Math.Max(5f, Settings.EclipseCooldownSeconds);
+
+            var pkt = new SabotageSyncPacket
+            {
+                EclipseActive = true,
+                RemainingSeconds = ActiveEclipseRemainingSeconds,
+                TriggeredByLabel = "Fenrir Eclipse"
+            };
+            BroadcastSabotageSyncInternal(pkt);
+
+            const string eclipseChat = "FENRIR ECLIPSE! The Traitors have blotted out the sun!";
+            if (CanSendNetwork)
+            {
+                foreach (PlayerSessionState s in _sessions.Values)
+                {
+                    if (!s.IsBot && s.PeerId != 0L)
+                    {
+                        SendReceiveChatSafe(s.PeerId, ChatChannel.System, "Sabotage", 0, eclipseChat);
+                    }
+                }
+            }
+
+            string ts = FormatRoundElapsedTimestamp(now);
+            _killTimeline.Add($"{ts} {eclipseChat}");
+        }
+
+        private void ClearEclipseState(bool broadcastIfActive)
+        {
+            bool wasActive = ActiveEclipseRemainingSeconds > 0f;
+            ActiveEclipseRemainingSeconds = 0f;
+            NextEclipseAllowedAt = 0f;
+            if (broadcastIfActive && wasActive)
+            {
+                BroadcastSabotageSyncInternal(new SabotageSyncPacket
+                {
+                    EclipseActive = false,
+                    RemainingSeconds = 0f,
+                    TriggeredByLabel = string.Empty
+                });
+            }
+        }
+
+        private void BroadcastSabotageSyncInternal(SabotageSyncPacket pkt)
+        {
+            _lastSabotageSyncForTest = pkt;
+            if (CanSendNetwork)
+            {
+                BroadcastSabotageSyncSafe(pkt);
+            }
+        }
+
+        private void ExecuteSwapperSoulTrade(PlayerSessionState swapper, PlayerSessionState killer, float now)
+        {
+            TttRole inheritedRole = killer.Role;
+            int inheritedCredits = killer.Credits;
+
+            if (inheritedRole == TttRole.Medium)
+            {
+                ClearSpiritEchoesForPlayer(killer);
+            }
+
+            // Swapper survives, keeps full normalized HP, and inherits killer's role & credits.
+            swapper.IsAlive = true;
+            swapper.ShadowHp = TttConstants.NormalizedMaxHp;
+            swapper.Role = inheritedRole;
+            swapper.Credits = Math.Max(swapper.Credits, inheritedCredits);
+            if (inheritedRole == TttRole.Detective)
+            {
+                swapper.HasDnaScanner = true;
+                if (Settings.DetectiveFreeArmor)
+                {
+                    swapper.HasBodyArmor = true;
+                    swapper.ShadowArmor = Settings.BodyArmorValue;
+                }
+            }
+
+            // Killer takes the Swapper curse and dies instead with 0 RDM Karma penalty.
+            killer.Role = TttRole.Swapper;
+            killer.Credits = 0;
+
+            string ts = FormatRoundElapsedTimestamp(now);
+            _killTimeline.Add($"{ts} {killer.PlayerName} slew the Swapper {swapper.PlayerName} and traded souls!");
+
+            RebuildActiveRoleRosters();
+
+            RoleAssignmentPacket swapperRolePkt = BuildRoleAssignmentPacketForSession(swapper);
+            _lastRolePackets[swapper.SteamId] = swapperRolePkt;
+
+            var refreshPkt = new MidRoundRespawnPacket
+            {
+                X = swapper.LastX,
+                Y = swapper.LastY,
+                Z = swapper.LastZ,
+                Yaw = 0f,
+                Hp = TttConstants.NormalizedMaxHp,
+                ResetLoadout = false,
+                StarterWeaponPrefab = string.Empty,
+                NewRole = inheritedRole
+            };
+            _lastMidRoundRespawnsForTest[swapper.SteamId] = refreshPkt;
+            OnServerMidRoundRespawn?.Invoke(swapper.SteamId, refreshPkt);
+
+            if (CanSendNetwork && !swapper.IsBot && swapper.PeerId != 0L)
+            {
+                SendAssignRoleSafe(swapper.PeerId, swapperRolePkt);
+                SendMidRoundRespawnSafe(swapper.PeerId, refreshPkt);
+                SendCreditUpdateSafe(swapper.PeerId, swapper.Credits, "swapper_soul_trade");
+                SendReceiveChatSafe(
+                    swapper.PeerId,
+                    ChatChannel.System,
+                    "Swapper",
+                    0,
+                    $"{killer.PlayerName} slew you and traded souls! You are now {inheritedRole}.");
+            }
+
+            if (inheritedRole == TttRole.Detective)
+            {
+                GrantRoundItem(swapper, TttShopItemIds.DnaScanner);
+                if (Settings.DetectiveFreeArmor)
+                {
+                    GrantRoundItem(swapper, TttShopItemIds.BodyArmor);
+                }
+            }
+
+            if (CanSendNetwork && !killer.IsBot && killer.PeerId != 0L)
+            {
+                SendReceiveChatSafe(
+                    killer.PeerId,
+                    ChatChannel.System,
+                    "Swapper",
+                    0,
+                    $"You slew the Swapper {swapper.PlayerName} and traded souls!");
+            }
+
+            if (inheritedRole == TttRole.Traitor)
+            {
+                foreach (PlayerSessionState other in _sessions.Values)
+                {
+                    if (other.IsAlive && other.Role == TttRole.Traitor && other.SteamId != swapper.SteamId)
+                    {
+                        RoleAssignmentPacket traitorPkt = BuildRoleAssignmentPacketForSession(other);
+                        _lastRolePackets[other.SteamId] = traitorPkt;
+                        if (CanSendNetwork && !other.IsBot && other.PeerId != 0L)
+                        {
+                            SendAssignRoleSafe(other.PeerId, traitorPkt);
+                        }
+                    }
+                }
+
+                _trapController.SendButtonsToTraitors(_sessions.Values, now, !CanSendNetwork);
+            }
+
+            // Kill the attacker with "Swapper Curse" and killerSteamId = 0 (0 RDM Karma penalty, killer enters spectator).
+            HandlePlayerDeath(
+                killer.SteamId,
+                killerSteamId: 0UL,
+                weaponName: "Swapper Curse",
+                killDistanceMeters: 0f,
+                posX: killer.LastX,
+                posY: killer.LastY,
+                posZ: killer.LastZ);
+
+            if (inheritedRole == TttRole.Detective)
+            {
+                BroadcastTailoredRosters();
+            }
+        }
+
+        private void TryPromoteLivingDeputy(float now)
+        {
+            PlayerSessionState? chosenDeputy = null;
+            foreach (PlayerSessionState s in _sessions.Values)
+            {
+                if (s.IsAlive && s.Role == TttRole.Deputy)
+                {
+                    if (chosenDeputy == null || s.SteamId < chosenDeputy.SteamId)
+                    {
+                        chosenDeputy = s;
+                    }
+                }
+            }
+
+            if (chosenDeputy == null)
+            {
+                return;
+            }
+
+            chosenDeputy.Role = TttRole.Detective;
+            chosenDeputy.Credits += 1;
+            chosenDeputy.HasDnaScanner = true;
+            if (Settings.DetectiveFreeArmor)
+            {
+                chosenDeputy.HasBodyArmor = true;
+                chosenDeputy.ShadowArmor = Settings.BodyArmorValue;
+            }
+
+            RebuildActiveRoleRosters();
+            RoleAssignmentPacket depPkt = BuildRoleAssignmentPacketForSession(chosenDeputy);
+            _lastRolePackets[chosenDeputy.SteamId] = depPkt;
+
+            GrantRoundItem(chosenDeputy, TttShopItemIds.DnaScanner);
+            if (Settings.DetectiveFreeArmor)
+            {
+                GrantRoundItem(chosenDeputy, TttShopItemIds.BodyArmor);
+            }
+
+            if (CanSendNetwork && !chosenDeputy.IsBot && chosenDeputy.PeerId != 0L)
+            {
+                SendAssignRoleSafe(chosenDeputy.PeerId, depPkt);
+                SendCreditUpdateSafe(chosenDeputy.PeerId, chosenDeputy.Credits, "deputy_promoted");
+            }
+
+            const string announcement = "The Detective has fallen! A Deputy has stepped up to take the badge!";
+            if (CanSendNetwork)
+            {
+                foreach (PlayerSessionState s in _sessions.Values)
+                {
+                    if (!s.IsBot && s.PeerId != 0L)
+                    {
+                        SendReceiveChatSafe(s.PeerId, ChatChannel.System, "Detective", 0, announcement);
+                    }
+                }
+            }
+
+            string ts = FormatRoundElapsedTimestamp(now);
+            _killTimeline.Add($"{ts} {chosenDeputy.PlayerName} (Deputy) stepped up as the new Detective!");
+            BroadcastTailoredRosters();
+        }
+
+        private void TickSpiritEchoes()
+        {
+            const float echoRangeSq = MediumSpiritEchoRangeMeters * MediumSpiritEchoRangeMeters;
+
+            foreach (PlayerSessionState s in _sessions.Values)
+            {
+                if (!s.IsAlive || s.Role != TttRole.Medium)
+                {
+                    continue;
+                }
+
+                var entries = new List<SpiritEchoEntry>();
+                foreach (CorpseMetadata c in _corpses.Values)
+                {
+                    if (c.IsPubliclyConfirmed)
+                    {
+                        continue;
+                    }
+
+                    if (DistanceSquared(s.LastX, s.LastY, s.LastZ, c.PosX, c.PosY, c.PosZ) <= echoRangeSq)
+                    {
+                        entries.Add(new SpiritEchoEntry
+                        {
+                            CorpseUid = c.CorpseUid,
+                            X = c.PosX,
+                            Y = c.PosY,
+                            Z = c.PosZ,
+                            NearbyLivingWitnessCount = c.NearbyLivingWitnessCountAtDeath
+                        });
+                    }
+                }
+
+                entries.Sort((a, b) => a.CorpseUid.CompareTo(b.CorpseUid));
+                _lastSpiritEchoesForTest[s.SteamId] = entries;
+
+                if (CanSendNetwork && !s.IsBot && s.PeerId != 0L)
+                {
+                    SendSpiritEchoSafe(s.PeerId, entries);
+                }
+            }
+        }
+
+        private void ClearSpiritEchoesForPlayer(PlayerSessionState session)
+        {
+            if (session == null)
+            {
+                return;
+            }
+
+            _lastSpiritEchoesForTest[session.SteamId] = new List<SpiritEchoEntry>();
+            if (CanSendNetwork && !session.IsBot && session.PeerId != 0L)
+            {
+                SendSpiritEchoSafe(session.PeerId, Array.Empty<SpiritEchoEntry>());
+            }
+        }
+
+        private void ClearAllMediumSpiritEchoes()
+        {
+            foreach (PlayerSessionState s in _sessions.Values)
+            {
+                if (s.Role == TttRole.Medium)
+                {
+                    ClearSpiritEchoesForPlayer(s);
+                }
+            }
         }
     }
 }

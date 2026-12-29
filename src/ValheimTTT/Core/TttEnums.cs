@@ -12,7 +12,11 @@ namespace ValheimTTT.Core
         Glitch = 5,
         Phantom = 6,
         Infected = 7,
-        Hunter = 8
+        Hunter = 8,
+        Swapper = 9,
+        Deputy = 10,
+        Jackal = 11,
+        Medium = 12
     }
 
     public static class TttRoleExtensions
@@ -21,10 +25,18 @@ namespace ValheimTTT.Core
             role == TttRole.Innocent ||
             role == TttRole.Detective ||
             role == TttRole.Glitch ||
-            role == TttRole.Phantom;
+            role == TttRole.Phantom ||
+            role == TttRole.Deputy ||
+            role == TttRole.Medium;
 
         public static bool IsAdversaryRadioRole(this TttRole r) =>
             r == TttRole.Traitor || r == TttRole.Infected;
+
+        public static bool IsZeroDamageRole(this TttRole role) =>
+            role == TttRole.Jester || role == TttRole.Swapper;
+
+        public static bool IsNeutralOrThirdFaction(this TttRole role) =>
+            role == TttRole.Jester || role == TttRole.Swapper || role == TttRole.Jackal;
     }
 
     public enum RoundPhase : byte
@@ -45,7 +57,8 @@ namespace ValheimTTT.Core
         Infected = 5,
         Murderer = 6,
         Hunter = 7,
-        Duelist = 8
+        Duelist = 8,
+        Jackal = 9
     }
 
     public enum TttGameMode : byte
@@ -54,7 +67,8 @@ namespace ValheimTTT.Core
         Murder = 1,
         Infection = 2,
         Hunter = 3,
-        Duel = 4
+        Duel = 4,
+        JackalHunt = 5
     }
 
     [Flags]

@@ -83,9 +83,9 @@ namespace ValheimTTT.Network
         public static Func<long, bool>? IsPeerInArenaEditMode;
 
         /// <summary>
-        /// Pure-C# helper: returns true for roles that are strictly forbidden from dealing outgoing PvP damage (e.g. Jester).
+        /// Pure-C# helper: returns true for roles that are strictly forbidden from dealing outgoing PvP damage (e.g. Jester, Swapper).
         /// </summary>
-        internal static bool IsRoleBlockedFromDealingDamage(TttRole role) => role == TttRole.Jester;
+        internal static bool IsRoleBlockedFromDealingDamage(TttRole role) => TttRoleExtensions.IsZeroDamageRole(role);
 
         /// <summary>
         /// Pure-C# helper: blocks friendly fire between two Infected players in Draugr Outbreak mode.

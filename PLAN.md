@@ -524,3 +524,22 @@ Every routed RPC arriving on the server passes through a Prefix patch on `ZRoute
 - **Sky-Arena Origin `(-4096, 5600, -4096)`**: Relocated default sky-arena coordinates away from `(0, 5600, 0)` so ValheimTTT and `ValheimPropHunt` never overlap spatially, keeping the dead-player holding room offset `+9600m X, +9600m Z` from the active arena origin.
 - **World Activation & Dormancy**: `WorldActivationMode.TttWorldNamesOnly`, `/ttt disable`, and a dormant-safe OS microphone lifecycle ensure zero interference and zero microphone capture outside TTT sessions.
 - **Anti-Cheat & Headless Guards**: Hardened `TTT_FireBombDeploy`, `TTT_DiscombobulatorBlast`, `HasRangedWeapon` firewall checks, `TTT_FrostCryoHit` LOS/proximity checks, zero-leak Traitor-only `TTT_Decoy` sync, `GUIManager.IsHeadless()` guards across all `ZNet.IsDedicated()` checks, and expanded `Mono.Cecil` convention-named Harmony patch auditing with zero reflection-loaded game assemblies in tests.
+
+---
+
+## v3.2.0 Architecture & Expansion Summary
+
+### Custom Roles Pack #2 (12 Total Roles & Individual Toggles)
+- Added 4 server-authoritative roles with full zero-leak isolation and individual `[Roles]` + `[F6]` Host Menu toggles (plus individual toggles `EnableRoleJester`, `EnableRoleGlitch`, `EnableRolePhantom` for Pack #1):
+  - **Swapper** (`EnableRoleSwapper`, default `true` when `EnableExtraRoles` is on): `0` outgoing damage; on player-inflicted lethal damage, swaps role and life onto the Swapper while killing the attacker (`0` RDM penalty); environmental/self deaths kill normally.
+  - **Deputy** (`EnableRoleDeputy`, default `true`): Innocent-team backup auto-promoted to Detective (`+1` credit, free `TTT_DnaScanner`, public badge announcement) when the Detective dies.
+  - **Jackal** (`EnableRoleJackal`, default `false`; enabled in `Chaos` preset & guaranteed in `JackalHunt`): Independent 3rd faction starting with `1` credit (`+1` per 2 kills), curated 7-item shop (`BodyArmor`, `Radar`, `Teleporter`, `AssassinDagger`, `SilencedBow`, `FlareGun`, `Disguiser`), and `WinningTeam.Jackal` victory when sole faction standing.
+  - **Medium** (`EnableRoleMedium`, default `true`): Innocent-team seer receiving unicast `[SPIRIT ECHO]` HUD markers every `10s` for unconfirmed corpses within `22m` and witness counts (living players within `14m` at time of death) on corpse inspection.
+
+### 6th Game Mode (`JackalHunt`) & Environmental Sabotage (`TTT_EclipseBlackout`)
+- **`JackalHunt` (*Three-Way Jackal Hunt*)**: Guarantees a 3-faction round (Jackal vs. Traitors vs. Innocents/Detective), integrated into `[F6]`, `/ttt mode jackalhunt`, and Post-Round Mode Vote.
+- **`TTT_EclipseBlackout` (*Fenrir Eclipse Blackout*)**: 19th shop item (`1` credit, Traitor-only, max `1`/round) plunging the sky arena into a `20s` dark eclipse with thunder and pulsing HUD banner/vignette (`60s` global cooldown). Tunable via `[Combat]` (`EnableSabotageEvents`, default `true` / off in `CompetitiveHardcore`; `EclipseDurationSeconds = 20`; `EclipseCooldownSeconds = 60`), `ShopOverridesCsv`, and `[F6]`.
+
+### 2 New Built-In Sky Arenas (6 Total) & Release Verification
+- Embedded **`AshlandsCitadel`** (`76×64m`, 4 Traitor traps + `citadel_tester`) and **`MistlandsSanctum`** (`74×62m`, 5 Traitor traps + `sanctum_tester`) alongside `FjordKeep`, `MeadhallVillage`, `DvergrExcavation`, and `DrakkarSkyFleet`.
+- **Verification**: `0` build warnings/errors + `ILRepack` merge and **`3802 / 3802`** xUnit + Valheim 1.0 `Mono.Cecil` + zero-reflection + zero-leak ZDO audit tests passing.

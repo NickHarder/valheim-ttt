@@ -29,6 +29,17 @@ namespace ValheimTTT.Config
 
         public static bool HasServerSnapshot { get; private set; }
 
+        public static bool EnableRoleJester => Current.EnableRoleJester;
+        public static bool EnableRoleGlitch => Current.EnableRoleGlitch;
+        public static bool EnableRolePhantom => Current.EnableRolePhantom;
+        public static bool EnableRoleSwapper => Current.EnableRoleSwapper;
+        public static bool EnableRoleDeputy => Current.EnableRoleDeputy;
+        public static bool EnableRoleMedium => Current.EnableRoleMedium;
+        public static bool EnableRoleJackal => Current.EnableRoleJackal;
+        public static bool EnableSabotageEvents => Current.EnableSabotageEvents;
+        public static float EclipseDurationSeconds => Current.EclipseDurationSeconds;
+        public static float EclipseCooldownSeconds => Current.EclipseCooldownSeconds;
+
         public static event Action<TttConfigSnapshotPacket>? OnEffectiveConfigChanged;
 
         public static void ApplyServerSnapshot(TttConfigSnapshotPacket snapshot)
@@ -51,15 +62,20 @@ namespace ValheimTTT.Config
             OnEffectiveConfigChanged?.Invoke(normalized);
         }
 
+        public static TttConfigSnapshotPacket BuildSnapshotFromLocalConfig(uint revision = 0)
+        {
+            return TttConfig.Instance != null
+                ? TttConfig.Instance.BuildSnapshot(revision)
+                : CreateDefaultSnapshot();
+        }
+
         public static void RefreshFromLocalConfig()
         {
             TttConfigSnapshotPacket next;
             lock (SyncLock)
             {
                 uint nextRev = _current.Revision + 1;
-                next = TttConfig.Instance != null
-                    ? TttConfig.Instance.BuildSnapshot(nextRev)
-                    : CreateDefaultSnapshot();
+                next = BuildSnapshotFromLocalConfig(nextRev);
                 _current = next;
                 _shopOverridesById = BuildOverrideLookup(next.ShopOverrides);
                 HasServerSnapshot = false;
@@ -156,7 +172,17 @@ namespace ValheimTTT.Config
                 ActiveGameMode = src.ActiveGameMode,
                 ActiveMutator = src.ActiveMutator,
                 ActiveArenaName = string.IsNullOrWhiteSpace(src.ActiveArenaName) ? "FjordKeep" : src.ActiveArenaName.Trim(),
-                BotCount = src.BotCount < 0 ? 0 : src.BotCount
+                BotCount = src.BotCount < 0 ? 0 : src.BotCount,
+                EnableRoleJester = src.EnableRoleJester,
+                EnableRoleGlitch = src.EnableRoleGlitch,
+                EnableRolePhantom = src.EnableRolePhantom,
+                EnableRoleSwapper = src.EnableRoleSwapper,
+                EnableRoleDeputy = src.EnableRoleDeputy,
+                EnableRoleMedium = src.EnableRoleMedium,
+                EnableRoleJackal = src.EnableRoleJackal,
+                EnableSabotageEvents = src.EnableSabotageEvents,
+                EclipseDurationSeconds = src.EclipseDurationSeconds,
+                EclipseCooldownSeconds = src.EclipseCooldownSeconds
             };
         }
 

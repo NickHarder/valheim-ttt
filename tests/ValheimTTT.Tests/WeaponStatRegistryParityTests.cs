@@ -58,13 +58,22 @@ namespace ValheimTTT.Tests
             Assert.Equal(WeaponCategory.ShopWeapon, frost.Category);
             Assert.True(WeaponStatRegistry.TryGet(TttShopItemIds.DnaScanner, out WeaponStatProfile dnaScanner));
             Assert.Equal(WeaponCategory.ShopGadget, dnaScanner.Category);
+            Assert.True(WeaponStatRegistry.TryGet(TttShopItemIds.EclipseBlackout, out WeaponStatProfile eclipseProfile));
+            Assert.Equal(WeaponCategory.ShopGadget, eclipseProfile.Category);
+            Assert.True(eclipseProfile.ZeroAllDamage);
 
-            // Shop catalog replaced TTT_DnaScanner with TTT_FrostCrossbow for Detectives while keeping DNA Scanner free.
+            // Shop catalog replaced TTT_DnaScanner with TTT_FrostCrossbow for Detectives while keeping DNA Scanner free,
+            // and v3.2.0 added TTT_EclipseBlackout as the 19th shop item (Traitor-only Fenrir Eclipse blackout sabotage).
             var catalog = VikingArsenalFactory.GetShopCatalog();
+            Assert.Equal(19, catalog.Count);
             ShopItemDef? frostShopDef = catalog.FirstOrDefault(i => i.ItemId == TttShopItemIds.FrostCrossbow);
             Assert.NotNull(frostShopDef);
             Assert.Equal(ShopRoleRestriction.DetectiveOnly, frostShopDef!.Restriction);
             Assert.DoesNotContain(catalog, i => i.ItemId == TttShopItemIds.DnaScanner);
+
+            ShopItemDef? eclipseShopDef = catalog.FirstOrDefault(i => i.ItemId == TttShopItemIds.EclipseBlackout);
+            Assert.NotNull(eclipseShopDef);
+            Assert.Equal(ShopRoleRestriction.TraitorOnly, eclipseShopDef!.Restriction);
 
             // Mode weapons registered cleanly
             Assert.True(WeaponStatRegistry.TryGet(TttWeaponIds.DraugrClaws, out _));

@@ -169,6 +169,36 @@ namespace ValheimTTT.Combat
             return Mathf.Clamp(mult, 1.0f, 3.0f);
         }
 
+        private static bool IsAttackerZeroDamageRole(Character? attacker)
+        {
+            if (!(attacker is Player attackerPlayer))
+            {
+                return false;
+            }
+
+            if (ZNet.instance != null && ZNet.instance.IsServer())
+            {
+                long ownerPeerId = (!ZNet.instance.IsDedicated() &&
+                                    !GUIManager.IsHeadless() &&
+                                    attackerPlayer == Player.m_localPlayer &&
+                                    ZRoutedRpc.instance != null)
+                    ? ZRoutedRpc.instance.GetServerPeerID()
+                    : attackerPlayer.GetOwner();
+
+                if (RoundStateMachine.Instance.TryGetSessionByPeer(ownerPeerId, out PlayerSessionState session))
+                {
+                    return session.Role.IsZeroDamageRole();
+                }
+            }
+
+            if (attackerPlayer == Player.m_localPlayer)
+            {
+                return TttHudOverlay.LocalRole.IsZeroDamageRole();
+            }
+
+            return false;
+        }
+
         private static void RecordServerAttackerEquippedWeapon(Character? owner, ItemDrop.ItemData? weapon)
         {
             if (ZNet.instance == null || !ZNet.instance.IsServer() || !(owner is Player attackerPlayer))
@@ -508,6 +538,24 @@ namespace ValheimTTT.Combat
                     return;
                 }
 
+                // Zero-damage roles (Jester, Swapper) cannot deal outgoing PvP/bot damage or trigger hitmarkers/gadgets.
+                if (IsAttackerZeroDamageRole(__instance.m_owner))
+                {
+                    Character? hitChar = collider.GetComponentInParent<Character>();
+                    TttBotAvatar? hitBot = collider.GetComponentInParent<TttBotAvatar>();
+                    if ((hitChar is Player p && p != __instance.m_owner) || (hitBot != null && hitBot.BotSteamId != 0UL))
+                    {
+                        __state = new HitState
+                        {
+                            Modified = true,
+                            Headshot = false,
+                            OriginalDamage = __instance.m_damage
+                        };
+                        __instance.m_damage = default;
+                        return;
+                    }
+                }
+
                 bool isGoldenShot = VikingArsenalFactory.IsItemMatch(
                     __instance.m_weapon,
                     TttShopItemIds.GoldenCrossbow,
@@ -686,7 +734,7 @@ namespace ValheimTTT.Combat
         [HarmonyPatch(typeof(Character), nameof(Character.Damage), new[] { typeof(HitData) })]
         public static class CharacterDamageHeadshotAndBackstabPatch
         {
-            private static void Prefix(Character __instance, HitData hit)
+            private static bool Prefix(Character __instance, HitData hit)
             {
                 if (!IsEnabled ||
                     !VitalsNormalizationPatches.IsRoundCombatAllowed() ||
@@ -694,7 +742,16 @@ namespace ValheimTTT.Combat
                     hit == null ||
                     !(__instance is Player victimPlayer))
                 {
-                    return;
+                    return true;
+                }
+
+                Character? attacker = hit.GetAttacker();
+                if (attacker is Player zeroDmgAttacker &&
+                    zeroDmgAttacker != victimPlayer &&
+                    IsAttackerZeroDamageRole(zeroDmgAttacker))
+                {
+                    hit.m_damage = default;
+                    return false;
                 }
 
                 // Propagate ranged headshot flag across RPC_Damage so victim's HitData.ApplyArmor skips BodyArmor reduction.
@@ -704,10 +761,9 @@ namespace ValheimTTT.Combat
                     hit.m_ranged = true;
                 }
 
-                Character? attacker = hit.GetAttacker();
                 if (!(attacker is Player attackerPlayer) || attackerPlayer == victimPlayer)
                 {
-                    return;
+                    return true;
                 }
 
                 bool victimDodged = victimPlayer.InDodge() || victimPlayer.IsDodgeInvincible();
@@ -719,7 +775,7 @@ namespace ValheimTTT.Combat
                 {
                     if (victimDodged)
                     {
-                        return;
+                        return true;
                     }
 
                     Vector3 victimFwd = victimPlayer.transform.forward;
@@ -748,13 +804,15 @@ namespace ValheimTTT.Combat
                         ConsumeSingleUseWeapon(attackerPlayer, weapon);
                     }
 
-                    return;
+                    return true;
                 }
 
                 if (!hit.m_ranged && !victimDodged && attackerPlayer == Player.m_localPlayer)
                 {
                     TttHudOverlay.NotifyHitmarker(isHeadshot: false);
                 }
+
+                return true;
             }
         }
     }

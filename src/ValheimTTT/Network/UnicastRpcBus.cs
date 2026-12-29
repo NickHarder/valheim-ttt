@@ -55,6 +55,8 @@ namespace ValheimTTT.Network
         public static event Action<IReadOnlyList<BotSyncEntry>>? OnBotSyncReceived;
         public static event Action<QuickCalloutPacket>? OnQuickCalloutReceived;
         public static event Action<string>? OnStripWeaponReceived;
+        public static event Action<SabotageSyncPacket>? OnSabotageSyncReceived;
+        public static event Action<IReadOnlyList<SpiritEchoEntry>>? OnSpiritEchoReceived;
 
         // Server-side events (sender SteamID64 resolved server-side from sender peer ID)
         public static event Action<ulong, int, bool>? OnServerSearchCorpse;
@@ -142,6 +144,8 @@ namespace ValheimTTT.Network
             rpc.Register<ZPackage>(TttRpcNames.BotSync, HandleClientBotSync);
             rpc.Register<ZPackage>(TttRpcNames.ReceiveQuickCallout, HandleClientQuickCallout);
             rpc.Register<ZPackage>(TttRpcNames.StripWeapon, HandleClientStripWeapon);
+            rpc.Register<ZPackage>(TttRpcNames.SabotageSync, HandleClientSabotageSync);
+            rpc.Register<ZPackage>(TttRpcNames.SpiritEcho, HandleClientSpiritEcho);
 
             if (_roundSummaryRpc == null)
             {
@@ -332,6 +336,7 @@ namespace ValheimTTT.Network
             pkg.Write(hasDna);
             pkg.Write(hasDna ? Math.Max(0f, dnaRemainingSec) : 0f);
             pkg.Write(meta.LastWords ?? string.Empty);
+            pkg.Write(meta.NearbyLivingWitnessCountAtDeath);
             SendToPeer(peerId, TttRpcNames.OpenCorpseUI, pkg);
         }
 
@@ -1040,6 +1045,51 @@ namespace ValheimTTT.Network
             SendToPeer(peerId, TttRpcNames.StripWeapon, pkg);
         }
 
+        public static void SendSabotageSync(long peerId, SabotageSyncPacket pkt)
+        {
+            if (pkt == null)
+            {
+                return;
+            }
+
+            var pkg = new ZPackage();
+            pkg.Write(pkt.EclipseActive);
+            pkg.Write(pkt.RemainingSeconds);
+            pkg.Write(pkt.TriggeredByLabel ?? string.Empty);
+            SendToPeer(peerId, TttRpcNames.SabotageSync, pkg);
+        }
+
+        public static void BroadcastSabotageSync(SabotageSyncPacket pkt)
+        {
+            if (pkt == null)
+            {
+                return;
+            }
+
+            SendSabotageSync(ZRoutedRpc.Everybody, pkt);
+        }
+
+        /// <summary>
+        /// Strictly unicast to individual Medium peers ONLY — never broadcast to other roles.
+        /// </summary>
+        public static void SendSpiritEcho(long peerId, IReadOnlyList<SpiritEchoEntry> entries)
+        {
+            var pkg = new ZPackage();
+            int count = ClampCount(entries?.Count ?? 0);
+            pkg.Write(count);
+            for (int i = 0; i < count; i++)
+            {
+                SpiritEchoEntry e = entries![i];
+                pkg.Write(e.CorpseUid);
+                pkg.Write(e.X);
+                pkg.Write(e.Y);
+                pkg.Write(e.Z);
+                pkg.Write(e.NearbyLivingWitnessCount);
+            }
+
+            SendToPeer(peerId, TttRpcNames.SpiritEcho, pkg);
+        }
+
         // ------------------------------------------------------------------
         // Client -> Server Typed Senders
         // ------------------------------------------------------------------
@@ -1403,6 +1453,7 @@ namespace ValheimTTT.Network
                 bool hasDna = pkg.ReadBool();
                 float dnaRemainingSec = pkg.ReadSingle();
                 string lastWords = ClampString(pkg.ReadString());
+                int nearbyWitnesses = pkg.GetPos() < pkg.Size() ? pkg.ReadInt() : -1;
 
                 var meta = new CorpseMetadata
                 {
@@ -1412,7 +1463,8 @@ namespace ValheimTTT.Network
                     WeaponName = weaponName,
                     TimeSinceDeathSeconds = timeSinceDeath,
                     LastWords = lastWords,
-                    IsPubliclyConfirmed = isPublicConfirm
+                    IsPubliclyConfirmed = isPublicConfirm,
+                    NearbyLivingWitnessCountAtDeath = nearbyWitnesses
                 };
 
                 OnOpenCorpseUiReceived?.Invoke(meta, isPublicConfirm, hasDna, dnaRemainingSec);
@@ -2095,6 +2147,73 @@ namespace ValheimTTT.Network
             {
                 string prefabName = ClampString(pkg.ReadString());
                 OnStripWeaponReceived?.Invoke(prefabName);
+            }
+            catch (Exception)
+            {
+                // Malformed packet dropped safely.
+            }
+        }
+
+        private static void HandleClientSabotageSync(long sender, ZPackage pkg)
+        {
+            if (!IsFromServer(sender)) return;
+            if (pkg == null) return;
+
+            try
+            {
+                bool eclipseActive = pkg.ReadBool();
+                float remainingSeconds = pkg.ReadSingle();
+                string triggeredByLabel = ClampString(pkg.ReadString());
+                if (!IsValidCoordinate(remainingSeconds))
+                {
+                    return;
+                }
+
+                OnSabotageSyncReceived?.Invoke(new SabotageSyncPacket
+                {
+                    EclipseActive = eclipseActive,
+                    RemainingSeconds = remainingSeconds,
+                    TriggeredByLabel = triggeredByLabel
+                });
+            }
+            catch (Exception)
+            {
+                // Malformed packet dropped safely.
+            }
+        }
+
+        private static void HandleClientSpiritEcho(long sender, ZPackage pkg)
+        {
+            if (!IsFromServer(sender)) return;
+            if (pkg == null) return;
+
+            try
+            {
+                int count = ClampCount(pkg.ReadInt());
+                var entries = new List<SpiritEchoEntry>(count);
+                for (int i = 0; i < count; i++)
+                {
+                    int corpseUid = pkg.ReadInt();
+                    float x = pkg.ReadSingle();
+                    float y = pkg.ReadSingle();
+                    float z = pkg.ReadSingle();
+                    int witnessCount = pkg.ReadInt();
+                    if (!IsValidCoordinate(x) || !IsValidCoordinate(y) || !IsValidCoordinate(z))
+                    {
+                        continue;
+                    }
+
+                    entries.Add(new SpiritEchoEntry
+                    {
+                        CorpseUid = corpseUid,
+                        X = x,
+                        Y = y,
+                        Z = z,
+                        NearbyLivingWitnessCount = witnessCount
+                    });
+                }
+
+                OnSpiritEchoReceived?.Invoke(entries);
             }
             catch (Exception)
             {
@@ -2823,6 +2942,18 @@ namespace ValheimTTT.Network
                 writer.Write((ushort)snapshot.ActiveMutator);
                 writer.Write(snapshot.ActiveArenaName ?? "FjordKeep");
                 writer.Write(snapshot.BotCount);
+
+                // Trailing v3.2 fields: per-role toggles & sabotage config
+                writer.Write(snapshot.EnableRoleJester);
+                writer.Write(snapshot.EnableRoleGlitch);
+                writer.Write(snapshot.EnableRolePhantom);
+                writer.Write(snapshot.EnableRoleSwapper);
+                writer.Write(snapshot.EnableRoleDeputy);
+                writer.Write(snapshot.EnableRoleMedium);
+                writer.Write(snapshot.EnableRoleJackal);
+                writer.Write(snapshot.EnableSabotageEvents);
+                writer.Write(snapshot.EclipseDurationSeconds);
+                writer.Write(snapshot.EclipseCooldownSeconds);
             }
 
             return stream.ToArray();
@@ -2915,6 +3046,64 @@ namespace ValheimTTT.Network
             if (stream.Position + 4 <= stream.Length)
             {
                 snapshot.BotCount = reader.ReadInt32();
+            }
+
+            if (stream.Position < stream.Length)
+            {
+                snapshot.EnableRoleJester = reader.ReadBoolean();
+            }
+
+            if (stream.Position < stream.Length)
+            {
+                snapshot.EnableRoleGlitch = reader.ReadBoolean();
+            }
+
+            if (stream.Position < stream.Length)
+            {
+                snapshot.EnableRolePhantom = reader.ReadBoolean();
+            }
+
+            if (stream.Position < stream.Length)
+            {
+                snapshot.EnableRoleSwapper = reader.ReadBoolean();
+            }
+
+            if (stream.Position < stream.Length)
+            {
+                snapshot.EnableRoleDeputy = reader.ReadBoolean();
+            }
+
+            if (stream.Position < stream.Length)
+            {
+                snapshot.EnableRoleMedium = reader.ReadBoolean();
+            }
+
+            if (stream.Position < stream.Length)
+            {
+                snapshot.EnableRoleJackal = reader.ReadBoolean();
+            }
+
+            if (stream.Position < stream.Length)
+            {
+                snapshot.EnableSabotageEvents = reader.ReadBoolean();
+            }
+
+            if (stream.Position + 4 <= stream.Length)
+            {
+                float eclipseDuration = reader.ReadSingle();
+                if (IsValidCoordinate(eclipseDuration))
+                {
+                    snapshot.EclipseDurationSeconds = eclipseDuration;
+                }
+            }
+
+            if (stream.Position + 4 <= stream.Length)
+            {
+                float eclipseCooldown = reader.ReadSingle();
+                if (IsValidCoordinate(eclipseCooldown))
+                {
+                    snapshot.EclipseCooldownSeconds = eclipseCooldown;
+                }
             }
 
             return snapshot;

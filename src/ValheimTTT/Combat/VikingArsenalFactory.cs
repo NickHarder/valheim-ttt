@@ -19,7 +19,7 @@ namespace ValheimTTT.Combat
 
         private static readonly List<ShopItemDef> ShopCatalog = new List<ShopItemDef>
         {
-            // Traitor Shop (13 available: 10 TraitorOnly + 3 TraitorOrDetective)
+            // Traitor Shop (14 available: 11 TraitorOnly + 3 TraitorOrDetective)
             new ShopItemDef
             {
                 ItemId = TttShopItemIds.AssassinDagger,
@@ -162,6 +162,17 @@ namespace ValheimTTT.Combat
                 Restriction = ShopRoleRestriction.TraitorOnly,
                 MaxPerRound = 1,
                 IsPassiveFlag = false
+            },
+            new ShopItemDef
+            {
+                ItemId = TttShopItemIds.EclipseBlackout,
+                DisplayName = "Fenrir Eclipse Blackout",
+                Description = "Plunge the arena into a 20s dark eclipse with thunder (Traitor-only, 60s global cooldown).",
+                PrefabName = TttShopItemIds.EclipseBlackout,
+                CreditCost = 1,
+                Restriction = ShopRoleRestriction.TraitorOnly,
+                MaxPerRound = 1,
+                IsPassiveFlag = true
             },
             // Detective Shop (8 available: 5 DetectiveOnly + 3 TraitorOrDetective)
             // Note: TTT_DnaScanner is registered in WeaponStatRegistry and granted FREE to Detectives at StartActive.

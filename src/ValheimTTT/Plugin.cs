@@ -106,6 +106,8 @@ namespace ValheimTTT
                 BuyMenuModal.Close();
                 ScoreboardModal.Reset();
                 TttQuickCalloutWheel.Reset();
+                ShopTransactionService.ResetClientSabotageEffects();
+                TttHudOverlay.ResetSabotageAndSpiritUi();
                 if (!GUIManager.IsHeadless() && Player.m_localPlayer != null)
                 {
                     HoldingRoomManager.RestoreAndSaveLocalPlayer(Player.m_localPlayer);

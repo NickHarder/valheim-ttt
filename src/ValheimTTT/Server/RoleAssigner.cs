@@ -40,12 +40,35 @@ namespace ValheimTTT.Server
             return (traitors, detectives);
         }
 
-        private static readonly TttRole[] ExtraRolePool =
+        private static readonly TttRole[] DefaultExtraRolePool =
         {
             TttRole.Jester,
             TttRole.Glitch,
-            TttRole.Phantom
+            TttRole.Phantom,
+            TttRole.Swapper,
+            TttRole.Deputy,
+            TttRole.Medium
         };
+
+        public static List<TttRole> BuildEnabledExtraRolePool(
+            bool enableJester = true,
+            bool enableGlitch = true,
+            bool enablePhantom = true,
+            bool enableSwapper = true,
+            bool enableDeputy = true,
+            bool enableMedium = true,
+            bool enableJackal = false)
+        {
+            var pool = new List<TttRole>(7);
+            if (enableJester) pool.Add(TttRole.Jester);
+            if (enableGlitch) pool.Add(TttRole.Glitch);
+            if (enablePhantom) pool.Add(TttRole.Phantom);
+            if (enableSwapper) pool.Add(TttRole.Swapper);
+            if (enableDeputy) pool.Add(TttRole.Deputy);
+            if (enableMedium) pool.Add(TttRole.Medium);
+            if (enableJackal) pool.Add(TttRole.Jackal);
+            return pool;
+        }
 
         public static Dictionary<ulong, TttRole> AssignRoles(
             IReadOnlyList<PlayerSessionState> players,
@@ -59,7 +82,8 @@ namespace ValheimTTT.Server
             float extraRoleChance = 1.0f,
             TttRole? forcedExtraRoleForTest = null,
             TttGameMode gameMode = TttGameMode.ClassicTtt,
-            RoundMutator mutators = RoundMutator.None)
+            RoundMutator mutators = RoundMutator.None,
+            IReadOnlyCollection<TttRole>? enabledExtraRoles = null)
         {
             var result = new Dictionary<ulong, TttRole>();
             if (players == null || players.Count == 0)
@@ -149,6 +173,73 @@ namespace ValheimTTT.Server
                 return result;
             }
 
+            if (gameMode == TttGameMode.JackalHunt)
+            {
+                if (pool.Count > 0)
+                {
+                    int jackalIndex = PickWeightedIndex(
+                        pool,
+                        p => 1.0 / (1.0 + Math.Max(0, p.RecentTraitorCount) * 2.0),
+                        nextDouble);
+
+                    PlayerSessionState jackal = pool[jackalIndex];
+                    result[jackal.SteamId] = TttRole.Jackal;
+                    pool.RemoveAt(jackalIndex);
+                }
+
+                if (totalPlayerCount <= 1)
+                {
+                    return result;
+                }
+
+                if (totalPlayerCount == 2 || totalPlayerCount == 3)
+                {
+                    if (pool.Count > 0)
+                    {
+                        int traitorIndex = PickWeightedIndex(
+                            pool,
+                            p => 1.0 / (1.0 + Math.Max(0, p.RecentTraitorCount) * 2.0),
+                            nextDouble);
+
+                        PlayerSessionState traitor = pool[traitorIndex];
+                        result[traitor.SteamId] = TttRole.Traitor;
+                        pool.RemoveAt(traitorIndex);
+                    }
+
+                    return result;
+                }
+
+                // totalPlayerCount >= 4: 1 Jackal, >=1 Traitor leaving >=2 slots for Innocent/Detective, optional Detective.
+                (int jhTraitors, int jhDetectives) = ComputeRoleCounts(
+                    totalPlayerCount,
+                    traitorRatio,
+                    detectiveRatio,
+                    minPlayersForDetective);
+
+                int maxTraitors = Math.Max(1, totalPlayerCount - 3);
+                int clampedTraitors = Math.Max(1, Math.Min(jhTraitors, maxTraitors));
+
+                for (int t = 0; t < clampedTraitors && pool.Count > 0; t++)
+                {
+                    int chosenIndex = PickWeightedIndex(
+                        pool,
+                        p => 1.0 / (1.0 + Math.Max(0, p.RecentTraitorCount) * 2.0),
+                        nextDouble);
+
+                    PlayerSessionState chosen = pool[chosenIndex];
+                    result[chosen.SteamId] = TttRole.Traitor;
+                    pool.RemoveAt(chosenIndex);
+                }
+
+                if (totalPlayerCount >= minPlayersForDetective && jhDetectives > 0 && pool.Count > 0)
+                {
+                    int clampedDetectives = Math.Min(jhDetectives, pool.Count);
+                    AssignDetectivesFromPool(pool, result, clampedDetectives, minDetectiveKarma, nextDouble);
+                }
+
+                return result;
+            }
+
             // ClassicTtt (supports DoubleTraitorsParanoia mutator)
             bool doubleTraitorsParanoia = (mutators & RoundMutator.DoubleTraitorsParanoia) != 0;
             float effectiveTraitorRatio = doubleTraitorsParanoia
@@ -209,7 +300,7 @@ namespace ValheimTTT.Server
                 }
             }
 
-            // 4. Optional Extra Wild-Card Role (Jester, Glitch, or Phantom):
+            // 4. Optional Extra Wild-Card Role (Jester, Glitch, Phantom, Swapper, Deputy, Medium, Jackal):
             // replaces exactly 1 Innocent slot when enabled, playerCount >= minPlayersForExtraRole, and roll <= chance.
             if (enableExtraRoles && totalPlayerCount >= Math.Max(1, minPlayersForExtraRole))
             {
@@ -219,26 +310,35 @@ namespace ValheimTTT.Server
                     var innocentCandidates = CollectInnocentCandidates(pool, result);
                     if (innocentCandidates.Count > 0)
                     {
-                        double roll = ClampUnit(nextDouble());
-                        if (roll <= clampedChance)
-                        {
-                            TttRole chosenExtraRole;
-                            if (forcedExtraRoleForTest.HasValue && IsExtraRole(forcedExtraRoleForTest.Value))
-                            {
-                                chosenExtraRole = forcedExtraRoleForTest.Value;
-                            }
-                            else
-                            {
-                                double roleSample = ClampUnit(nextDouble());
-                                int roleIdx = Math.Min(ExtraRolePool.Length - 1, (int)(roleSample * ExtraRolePool.Length));
-                                chosenExtraRole = ExtraRolePool[roleIdx];
-                            }
+                        bool hasDetective = HasAssignedRole(result, TttRole.Detective);
+                        bool hasForcedRole = forcedExtraRoleForTest.HasValue && IsExtraRole(forcedExtraRoleForTest.Value);
+                        List<TttRole> candidateExtraRoles = BuildActiveExtraRoleCandidates(enabledExtraRoles, hasDetective);
 
-                            double playerSample = ClampUnit(nextDouble());
-                            int candidateIdx = Math.Min(
-                                innocentCandidates.Count - 1,
-                                (int)(playerSample * innocentCandidates.Count));
-                            result[innocentCandidates[candidateIdx]] = chosenExtraRole;
+                        if (hasForcedRole || candidateExtraRoles.Count > 0)
+                        {
+                            double roll = ClampUnit(nextDouble());
+                            if (roll <= clampedChance)
+                            {
+                                TttRole chosenExtraRole;
+                                if (hasForcedRole)
+                                {
+                                    chosenExtraRole = forcedExtraRoleForTest!.Value;
+                                }
+                                else
+                                {
+                                    double roleSample = ClampUnit(nextDouble());
+                                    int roleIdx = Math.Min(
+                                        candidateExtraRoles.Count - 1,
+                                        (int)(roleSample * candidateExtraRoles.Count));
+                                    chosenExtraRole = candidateExtraRoles[roleIdx];
+                                }
+
+                                double playerSample = ClampUnit(nextDouble());
+                                int candidateIdx = Math.Min(
+                                    innocentCandidates.Count - 1,
+                                    (int)(playerSample * innocentCandidates.Count));
+                                result[innocentCandidates[candidateIdx]] = chosenExtraRole;
+                            }
                         }
                     }
                 }
@@ -314,8 +414,70 @@ namespace ValheimTTT.Server
             return innocentCandidates;
         }
 
-        private static bool IsExtraRole(TttRole role) =>
-            role == TttRole.Jester || role == TttRole.Glitch || role == TttRole.Phantom;
+        private static bool HasAssignedRole(Dictionary<ulong, TttRole> result, TttRole role)
+        {
+            foreach (TttRole assigned in result.Values)
+            {
+                if (assigned == role)
+                {
+                    return true;
+                }
+            }
+
+            return false;
+        }
+
+        private static List<TttRole> BuildActiveExtraRoleCandidates(
+            IReadOnlyCollection<TttRole>? enabledExtraRoles,
+            bool hasDetective)
+        {
+            var candidates = new List<TttRole>(7);
+            if (enabledExtraRoles != null)
+            {
+                var seen = new HashSet<TttRole>();
+                foreach (TttRole role in enabledExtraRoles)
+                {
+                    if (!IsExtraRole(role))
+                    {
+                        continue;
+                    }
+
+                    if (role == TttRole.Deputy && !hasDetective)
+                    {
+                        continue;
+                    }
+
+                    if (seen.Add(role))
+                    {
+                        candidates.Add(role);
+                    }
+                }
+
+                return candidates;
+            }
+
+            for (int i = 0; i < DefaultExtraRolePool.Length; i++)
+            {
+                TttRole role = DefaultExtraRolePool[i];
+                if (role == TttRole.Deputy && !hasDetective)
+                {
+                    continue;
+                }
+
+                candidates.Add(role);
+            }
+
+            return candidates;
+        }
+
+        public static bool IsExtraRole(TttRole role) =>
+            role == TttRole.Jester ||
+            role == TttRole.Glitch ||
+            role == TttRole.Phantom ||
+            role == TttRole.Swapper ||
+            role == TttRole.Deputy ||
+            role == TttRole.Medium ||
+            role == TttRole.Jackal;
 
         private static double ClampUnit(double sample)
         {

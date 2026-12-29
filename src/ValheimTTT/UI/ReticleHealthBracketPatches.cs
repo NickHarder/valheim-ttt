@@ -226,6 +226,13 @@ namespace ValheimTTT.UI
                     DetectiveIds.Add(pkt.DetectiveSteamIds[i]);
                 }
             }
+
+            // Immediately refresh Detective halos on mid-round promotions (e.g. Deputy -> Detective) or role swaps.
+            _nextDetectiveHaloCheckTime = 0f;
+            if (DetectiveIds.Count == 0 && DetectiveHalos.Count > 0)
+            {
+                ClearAllDetectiveHalos();
+            }
         }
 
         private static void OnRoundStateReceived(RoundStatePacket pkt)
@@ -1353,6 +1360,10 @@ namespace ValheimTTT.UI
 
                         if (resolved)
                         {
+                            // Strict zero-leak nameplate policy: only Fellow Traitors (to Traitors),
+                            // publicly confirmed Detectives (including promoted Deputies), and Infected
+                            // receive role tags. Secret roles (Deputy, Swapper, Jackal, Medium, Jester,
+                            // Glitch to non-Traitors, Phantom) are never leaked on enemy nameplates.
                             if (_localRole == TttRole.Traitor && FellowTraitorIds.Contains(steamId))
                             {
                                 desiredName = DisguisedSteamIds.Contains(steamId)

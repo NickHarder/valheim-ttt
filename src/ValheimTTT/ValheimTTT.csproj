@@ -6,7 +6,7 @@
     <TargetFramework>net48</TargetFramework>
     <AssemblyName>ValheimTTT</AssemblyName>
     <RootNamespace>ValheimTTT</RootNamespace>
-    <Version>3.1.0</Version>
+    <Version>3.2.0</Version>
     <LangVersion>latest</LangVersion>
     <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
     <Nullable>enable</Nullable>
@@ -89,6 +89,10 @@
     <EmbeddedResource Include="Arena/DefaultArenas/DvergrExcavation.entities.json" />
     <EmbeddedResource Include="Arena/DefaultArenas/DrakkarSkyFleet.blueprint" />
     <EmbeddedResource Include="Arena/DefaultArenas/DrakkarSkyFleet.entities.json" />
+    <EmbeddedResource Include="Arena/DefaultArenas/AshlandsCitadel.blueprint" />
+    <EmbeddedResource Include="Arena/DefaultArenas/AshlandsCitadel.entities.json" />
+    <EmbeddedResource Include="Arena/DefaultArenas/MistlandsSanctum.blueprint" />
+    <EmbeddedResource Include="Arena/DefaultArenas/MistlandsSanctum.entities.json" />
   </ItemGroup>
 
   <Import Project="Sdk.targets" Sdk="Microsoft.NET.Sdk" />
