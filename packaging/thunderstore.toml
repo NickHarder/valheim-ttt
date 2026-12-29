@@ -4,8 +4,8 @@ schemaVersion = "0.0.1"
 [package]
 namespace = "nharder"
 name = "ValheimTTT"
-versionNumber = "3.2.0"
-description = "Valheim 1.0 TTT with 6 modes, 7 configurable custom roles (incl. Swapper, Deputy, Jackal, Medium), Eclipse sabotage, 6 sky arenas, networked bots, F6 wizard, and 3D Opus voice."
+versionNumber = "3.3.0"
+description = "Valheim 1.0 TTT with 6 modes, 12 roles, 22 shop items (Ward Stone, Venom Mead, Odin Raven Scout, Eclipse), 8 mutators, 6 sky arenas, smooth bots, F6 wizard, and 3D Opus voice."
 websiteUrl = "https://github.com/NickHarder/valheim-ttt"
 containsNsfwContent = false
 

@@ -48,6 +48,19 @@ namespace ValheimTTT.Spectator
         private static float _arenaCenterZ;
         private static bool _eventsWired;
 
+        // Odin's Raven Scout Mode (6s tethered aerial flight leaving local body frozen in place)
+        private const float RavenDefaultSpeed = 16f;
+        private const float RavenBoostSpeed = 24f;
+        private static Vector3 _ravenAnchorPos;
+        private static float _ravenMaxRadius = 32f;
+        private static Vector3 _ravenPos;
+        private static float _ravenYaw;
+        private static float _ravenPitch;
+        private static float _ravenEndTime;
+
+        public static bool IsRavenScouting { get; private set; }
+        public static float RavenScoutRemainingSeconds { get; private set; }
+
         public static void WireEvents()
         {
             if (_eventsWired)
@@ -57,6 +70,26 @@ namespace ValheimTTT.Spectator
 
             _eventsWired = true;
             UnicastRpcBus.OnArenaSyncReceived += HandleArenaSyncReceived;
+            UnicastRpcBus.OnRavenScoutSyncReceived += HandleRavenScoutSyncReceived;
+        }
+
+        private static void HandleRavenScoutSyncReceived(
+            bool active,
+            float anchorX,
+            float anchorY,
+            float anchorZ,
+            float durationSeconds)
+        {
+            if (active)
+            {
+                EnterRavenScoutMode(
+                    new Vector3(anchorX, anchorY, anchorZ),
+                    durationSeconds > 0.1f ? durationSeconds : 6.0f);
+            }
+            else
+            {
+                ExitRavenScoutMode();
+            }
         }
 
         public static void SetArenaCenter(float x, float y, float z)
@@ -91,8 +124,142 @@ namespace ValheimTTT.Spectator
             SetArenaCenter(pkt.CenterX, pkt.ElevationY, pkt.CenterZ);
         }
 
+        public static void EnterRavenScoutMode(Vector3 anchorPos, float durationSeconds = 6.0f, float maxRadiusMeters = 32.0f)
+        {
+            if (SilentDeathPatches.IsLocalPlayerSpectating || SilentDeathPatches.IsLocalDeathPending)
+            {
+                return;
+            }
+
+            WireEvents();
+
+            float safeDuration = Mathf.Clamp(durationSeconds, 1.0f, 30.0f);
+            float safeRadius = Mathf.Clamp(maxRadiusMeters, 4.0f, 80.0f);
+
+            _ravenAnchorPos = anchorPos;
+            _ravenMaxRadius = safeRadius;
+            _ravenPos = anchorPos + new Vector3(0f, 2.2f, 0f);
+            RavenScoutRemainingSeconds = safeDuration;
+            _ravenEndTime = Time.unscaledTime + safeDuration;
+            IsRavenScouting = true;
+
+            if (GameCamera.instance != null)
+            {
+                Vector3 euler = GameCamera.instance.transform.eulerAngles;
+                _ravenYaw = euler.y;
+                _ravenPitch = NormalizePitch(euler.x);
+            }
+            else if (Player.m_localPlayer != null)
+            {
+                _ravenYaw = Player.m_localPlayer.transform.eulerAngles.y;
+                _ravenPitch = 12f;
+            }
+            else
+            {
+                _ravenYaw = 0f;
+                _ravenPitch = 12f;
+            }
+
+            if (!IsUiBlockingCameraInput())
+            {
+                Cursor.lockState = CursorLockMode.Locked;
+                Cursor.visible = false;
+            }
+
+            Player? local = Player.m_localPlayer;
+            if (local != null)
+            {
+                FirstPersonEnforcerPatches.ApplyFirstPersonHeadCulling(local.GetVisEquipment(), shadowsOnly: false);
+            }
+
+            TttHudOverlay.NotifyToast($"Odin's Raven Flight ({safeDuration:0}s) — WASD/Space/Ctrl fly, RMB/Esc recall", 2.5f);
+        }
+
+        public static void ExitRavenScoutMode()
+        {
+            bool wasScouting = IsRavenScouting;
+            IsRavenScouting = false;
+            RavenScoutRemainingSeconds = 0f;
+            _ravenEndTime = 0f;
+
+            if (wasScouting)
+            {
+                Player? local = Player.m_localPlayer;
+                if (local != null && !local.IsDead() && !SilentDeathPatches.IsLocalPlayerSpectating)
+                {
+                    FirstPersonEnforcerPatches.ApplyFirstPersonHeadCulling(local.GetVisEquipment(), shadowsOnly: true);
+                }
+            }
+        }
+
+        private static void StepRavenScout(float dt)
+        {
+            Player? local = Player.m_localPlayer;
+            if (local == null ||
+                local.IsDead() ||
+                SilentDeathPatches.IsLocalPlayerSpectating ||
+                SilentDeathPatches.IsLocalDeathPending ||
+                TttHudOverlay.CurrentRoundState.Phase != RoundPhase.Active)
+            {
+                ExitRavenScoutMode();
+                return;
+            }
+
+            RavenScoutRemainingSeconds = Mathf.Max(0f, _ravenEndTime - Time.unscaledTime);
+            if (RavenScoutRemainingSeconds <= 0f)
+            {
+                ExitRavenScoutMode();
+                return;
+            }
+
+            if (Input.GetKeyDown(KeyCode.Escape))
+            {
+                AnonymityHudPatches.MarkEscapeConsumed();
+                ExitRavenScoutMode();
+                return;
+            }
+
+            if (!IsUiBlockingCameraInput())
+            {
+                if (Input.GetMouseButtonDown(1))
+                {
+                    ExitRavenScoutMode();
+                    return;
+                }
+
+                _ravenYaw += Input.GetAxis("Mouse X") * MouseSensitivity;
+                _ravenPitch = Mathf.Clamp(_ravenPitch - Input.GetAxis("Mouse Y") * MouseSensitivity, -89f, 89f);
+
+                Quaternion rot = Quaternion.Euler(_ravenPitch, _ravenYaw, 0f);
+                Vector3 move = Vector3.zero;
+                if (Input.GetKey(KeyCode.W)) move += rot * Vector3.forward;
+                if (Input.GetKey(KeyCode.S)) move -= rot * Vector3.forward;
+                if (Input.GetKey(KeyCode.D)) move += rot * Vector3.right;
+                if (Input.GetKey(KeyCode.A)) move -= rot * Vector3.right;
+                if (Input.GetKey(KeyCode.Space)) move += Vector3.up;
+                if (Input.GetKey(KeyCode.LeftControl)) move += Vector3.down;
+
+                if (move.sqrMagnitude > 1f)
+                {
+                    move.Normalize();
+                }
+
+                float speed = Input.GetKey(KeyCode.LeftShift) ? RavenBoostSpeed : RavenDefaultSpeed;
+                _ravenPos += move * (speed * dt);
+            }
+
+            // Clamp strictly within maxRadiusMeters sphere around the player's anchor position.
+            Vector3 offset = _ravenPos - _ravenAnchorPos;
+            float maxSq = _ravenMaxRadius * _ravenMaxRadius;
+            if (offset.sqrMagnitude > maxSq)
+            {
+                _ravenPos = _ravenAnchorPos + offset.normalized * _ravenMaxRadius;
+            }
+        }
+
         public static void EnterSpectator(Vector3 deathPos)
         {
+            ExitRavenScoutMode();
             WireEvents();
 
             SilentDeathPatches.IsLocalPlayerSpectating = true;
@@ -142,6 +309,7 @@ namespace ValheimTTT.Spectator
 
         public static void ExitSpectator()
         {
+            ExitRavenScoutMode();
             SilentDeathPatches.IsLocalPlayerSpectating = false;
             SilentDeathPatches.ResetLocalDeathLatch();
             FirstPersonEnforcerPatches.IsSpectating = false;
@@ -541,6 +709,25 @@ namespace ValheimTTT.Spectator
             }
         }
 
+        [HarmonyPatch(typeof(Player), nameof(Player.TakeInput))]
+        public static class PlayerTakeInputRavenScoutPatch
+        {
+            [HarmonyPrefix]
+            private static bool Prefix(Player __instance, ref bool __result)
+            {
+                if (SilentDeathPatches.IsTttSessionActive
+                    && IsRavenScouting
+                    && !SilentDeathPatches.IsLocalPlayerSpectating
+                    && __instance == Player.m_localPlayer)
+                {
+                    __result = false;
+                    return false;
+                }
+
+                return true;
+            }
+        }
+
         [HarmonyPatch(typeof(GameCamera), nameof(GameCamera.UpdateCamera))]
         [HarmonyPriority(Priority.High)]
         public static class GameCameraUpdateCameraSpectatorPatch
@@ -548,22 +735,41 @@ namespace ValheimTTT.Spectator
             [HarmonyPrefix]
             private static bool Prefix(GameCamera __instance, float dt)
             {
-                if (!SilentDeathPatches.IsTttSessionActive || !SilentDeathPatches.IsLocalPlayerSpectating)
+                if (!SilentDeathPatches.IsTttSessionActive)
                 {
                     return true;
                 }
 
-                StepDrone(dt);
-
-                if (__instance != null)
+                if (SilentDeathPatches.IsLocalPlayerSpectating)
                 {
-                    Quaternion rot = Quaternion.Euler(_pitch, _yaw, 0f);
-                    __instance.transform.position = _dronePos;
-                    __instance.transform.rotation = rot;
-                    __instance.UpdateListner();
+                    StepDrone(dt);
+
+                    if (__instance != null)
+                    {
+                        Quaternion rot = Quaternion.Euler(_pitch, _yaw, 0f);
+                        __instance.transform.position = _dronePos;
+                        __instance.transform.rotation = rot;
+                        __instance.UpdateListner();
+                    }
+
+                    return false;
                 }
 
-                return false;
+                if (IsRavenScouting)
+                {
+                    StepRavenScout(dt);
+
+                    if (IsRavenScouting && __instance != null)
+                    {
+                        Quaternion rot = Quaternion.Euler(_ravenPitch, _ravenYaw, 0f);
+                        __instance.transform.position = _ravenPos;
+                        __instance.transform.rotation = rot;
+                        __instance.UpdateListner();
+                        return false;
+                    }
+                }
+
+                return true;
             }
         }
 
@@ -575,14 +781,37 @@ namespace ValheimTTT.Spectator
             [HarmonyPrefix]
             private static bool Prefix(ref Vector3 pos, ref Quaternion rot)
             {
-                if (!SilentDeathPatches.IsTttSessionActive || !SilentDeathPatches.IsLocalPlayerSpectating)
+                if (!SilentDeathPatches.IsTttSessionActive)
                 {
                     return true;
                 }
 
-                pos = _dronePos;
-                rot = Quaternion.Euler(_pitch, _yaw, 0f);
-                return false;
+                if (SilentDeathPatches.IsLocalPlayerSpectating)
+                {
+                    pos = _dronePos;
+                    rot = Quaternion.Euler(_pitch, _yaw, 0f);
+                    return false;
+                }
+
+                if (IsRavenScouting)
+                {
+                    pos = _ravenPos;
+                    rot = Quaternion.Euler(_ravenPitch, _ravenYaw, 0f);
+                    return false;
+                }
+
+                return true;
+            }
+
+            [HarmonyPostfix]
+            [HarmonyPriority(Priority.Last)]
+            private static void Postfix(ref Vector3 pos, ref Quaternion rot)
+            {
+                if (SilentDeathPatches.IsTttSessionActive && IsRavenScouting && !SilentDeathPatches.IsLocalPlayerSpectating)
+                {
+                    pos = _ravenPos;
+                    rot = Quaternion.Euler(_ravenPitch, _ravenYaw, 0f);
+                }
             }
         }
     }

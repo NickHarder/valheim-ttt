@@ -19,8 +19,10 @@ namespace ValheimTTT.UI
 
         private static readonly List<ScoreboardPlayerView> ExplicitRows = new List<ScoreboardPlayerView>();
         private static readonly List<string> ExplicitSafeNames = new List<string>();
+        private static readonly List<string> ExplicitKarmaLabels = new List<string>();
         private static readonly List<ScoreboardPlayerView> _displayRowsScratch = new List<ScoreboardPlayerView>(32);
         private static readonly Dictionary<string, string> _sanitizedNameCache = new Dictionary<string, string>(StringComparer.Ordinal);
+        private static readonly Dictionary<int, string> _karmaLabelCache = new Dictionary<int, string>(64);
         private static readonly Dictionary<string, TttRole> ConfirmedRolesByName = new Dictionary<string, TttRole>(StringComparer.Ordinal);
         private static readonly HashSet<ulong> FellowTraitors = new HashSet<ulong>();
         private static readonly HashSet<ulong> KnownDetectives = new HashSet<ulong>();
@@ -49,7 +51,13 @@ namespace ValheimTTT.UI
         private static string _cachedNextArenaLine = string.Empty;
         private static string _cachedVoteHeader = string.Empty;
         private static string[] _cachedVoteArenas = Array.Empty<string>();
+        private static string[] _cachedMapVoteButtonLabels = Array.Empty<string>();
         private static string[] _cachedModeVoteLabels = Array.Empty<string>();
+        private static string[] _cachedModeVoteButtonLabels = Array.Empty<string>();
+        private static string _lastHostKeyLabel = string.Empty;
+        private static string _cachedHostSetupButtonLabel = "Host Setup (F6)";
+        private static RoundPhase _lastLiveHeaderPhase = (RoundPhase)255;
+        private static string _cachedLiveHeaderLine = string.Empty;
 
         private Vector2 _postScrollPos;
         private Vector2 _timelineScrollPos;
@@ -131,8 +139,10 @@ namespace ValheimTTT.UI
 
             ExplicitRows.Clear();
             ExplicitSafeNames.Clear();
+            ExplicitKarmaLabels.Clear();
             _displayRowsScratch.Clear();
             _sanitizedNameCache.Clear();
+            _karmaLabelCache.Clear();
             ConfirmedRolesByName.Clear();
             FellowTraitors.Clear();
             KnownDetectives.Clear();
@@ -141,9 +151,15 @@ namespace ValheimTTT.UI
             _lastLiveMetaMutators = (RoundMutator)ushort.MaxValue;
             _lastLiveMetaPreset = string.Empty;
             _cachedLiveMetaLine = string.Empty;
+            _lastLiveHeaderPhase = (RoundPhase)255;
+            _cachedLiveHeaderLine = string.Empty;
+            _lastHostKeyLabel = string.Empty;
+            _cachedHostSetupButtonLabel = "Host Setup (F6)";
             _cachedVoteHeader = string.Empty;
             _cachedVoteArenas = Array.Empty<string>();
+            _cachedMapVoteButtonLabels = Array.Empty<string>();
             _cachedModeVoteLabels = Array.Empty<string>();
+            _cachedModeVoteButtonLabels = Array.Empty<string>();
 
             ReleasePostInputBlockIfNeeded();
         }
@@ -164,6 +180,7 @@ namespace ValheimTTT.UI
         {
             ExplicitRows.Clear();
             ExplicitSafeNames.Clear();
+            ExplicitKarmaLabels.Clear();
             if (rows == null)
             {
                 return;
@@ -176,8 +193,38 @@ namespace ValheimTTT.UI
                 {
                     ExplicitRows.Add(row);
                     ExplicitSafeNames.Add(GetSanitizedNameCached(row.Name));
+                    ExplicitKarmaLabels.Add(GetCachedKarmaLabel(row.Karma));
                 }
             }
+        }
+
+        private static string GetCachedKarmaLabel(int karma)
+        {
+            if (_karmaLabelCache.TryGetValue(karma, out string? cached))
+            {
+                return cached;
+            }
+
+            if (_karmaLabelCache.Count >= 128)
+            {
+                _karmaLabelCache.Clear();
+            }
+
+            string formatted = karma.ToString();
+            _karmaLabelCache[karma] = formatted;
+            return formatted;
+        }
+
+        private static string GetCachedHostSetupButtonLabel()
+        {
+            string hostKey = TttConfig.Instance?.HostMenuKeyLabel ?? "F6";
+            if (!string.Equals(_lastHostKeyLabel, hostKey, StringComparison.Ordinal))
+            {
+                _lastHostKeyLabel = hostKey;
+                _cachedHostSetupButtonLabel = $"Host Setup ({hostKey})";
+            }
+
+            return _cachedHostSetupButtonLabel;
         }
 
         private static string GetSanitizedNameCached(string? rawName)
@@ -205,6 +252,7 @@ namespace ValheimTTT.UI
             {
                 _cachedVoteHeader = string.Empty;
                 _cachedVoteArenas = Array.Empty<string>();
+                _cachedMapVoteButtonLabels = Array.Empty<string>();
                 return;
             }
 
@@ -216,6 +264,54 @@ namespace ValheimTTT.UI
             for (int i = 0; i < pkt.CandidateArenas.Length; i++)
             {
                 _cachedVoteArenas[i] = TttTextSanitizer.SanitizeRichText(pkt.CandidateArenas[i], 36);
+            }
+
+            RebuildMapVoteButtonLabels();
+        }
+
+        private static void RebuildMapVoteButtonLabels()
+        {
+            if (_mapVoteState == null || _cachedVoteArenas.Length == 0)
+            {
+                _cachedMapVoteButtonLabels = Array.Empty<string>();
+                return;
+            }
+
+            if (_cachedMapVoteButtonLabels.Length != _cachedVoteArenas.Length)
+            {
+                _cachedMapVoteButtonLabels = new string[_cachedVoteArenas.Length];
+            }
+
+            for (int i = 0; i < _cachedVoteArenas.Length; i++)
+            {
+                int votes = _mapVoteState.VoteCounts != null && i < _mapVoteState.VoteCounts.Length
+                    ? _mapVoteState.VoteCounts[i]
+                    : 0;
+                string marker = _localVotedArenaIndex == i ? " ✓" : string.Empty;
+                _cachedMapVoteButtonLabels[i] = $"[{i + 1}] {_cachedVoteArenas[i]} ({votes}){marker}";
+            }
+        }
+
+        private static void RebuildModeVoteButtonLabels(RoundSummaryData? summary)
+        {
+            if (summary == null || _cachedModeVoteLabels.Length == 0)
+            {
+                _cachedModeVoteButtonLabels = Array.Empty<string>();
+                return;
+            }
+
+            if (_cachedModeVoteButtonLabels.Length != _cachedModeVoteLabels.Length)
+            {
+                _cachedModeVoteButtonLabels = new string[_cachedModeVoteLabels.Length];
+            }
+
+            for (int i = 0; i < _cachedModeVoteLabels.Length; i++)
+            {
+                int votes = summary.ModeVoteTallies != null && i < summary.ModeVoteTallies.Length
+                    ? summary.ModeVoteTallies[i]
+                    : 0;
+                string marker = _localVotedModeIndex == i ? " ✓" : string.Empty;
+                _cachedModeVoteButtonLabels[i] = $"{_cachedModeVoteLabels[i]} ({votes}){marker}";
             }
         }
 
@@ -271,13 +367,16 @@ namespace ValheimTTT.UI
                 _localVotedModeIndex = -1;
                 ExplicitRows.Clear();
                 ExplicitSafeNames.Clear();
+                ExplicitKarmaLabels.Clear();
                 ConfirmedRolesByName.Clear();
                 FellowTraitors.Clear();
                 KnownDetectives.Clear();
                 ClearCachedSummary();
                 _cachedVoteHeader = string.Empty;
                 _cachedVoteArenas = Array.Empty<string>();
+                _cachedMapVoteButtonLabels = Array.Empty<string>();
                 _cachedModeVoteLabels = Array.Empty<string>();
+                _cachedModeVoteButtonLabels = Array.Empty<string>();
             }
         }
 
@@ -298,6 +397,7 @@ namespace ValheimTTT.UI
             _cachedTimelineLines.Clear();
             _cachedNextArenaLine = string.Empty;
             _cachedModeVoteLabels = Array.Empty<string>();
+            _cachedModeVoteButtonLabels = Array.Empty<string>();
         }
 
         private static void CacheSummaryStrings(RoundSummaryData? summary)
@@ -387,10 +487,12 @@ namespace ValheimTTT.UI
                 {
                     _cachedModeVoteLabels[i] = FormatModeVoteCandidateLabel(summary.ModeVoteCandidates[i]);
                 }
+                RebuildModeVoteButtonLabels(summary);
             }
             else
             {
                 _cachedModeVoteLabels = Array.Empty<string>();
+                _cachedModeVoteButtonLabels = Array.Empty<string>();
             }
 
             if (!string.IsNullOrEmpty(summary.NextArenaName))
@@ -609,12 +711,14 @@ namespace ValheimTTT.UI
         private static void CastVote(int index)
         {
             _localVotedArenaIndex = index;
+            RebuildMapVoteButtonLabels();
             UnicastRpcBus.SendCastMapVote(index);
         }
 
         private static void CastModeVote(int index)
         {
             _localVotedModeIndex = index;
+            RebuildModeVoteButtonLabels(_summary);
             UnicastRpcBus.SendModeVoteToServer(index);
         }
 
@@ -709,11 +813,16 @@ namespace ValheimTTT.UI
 
         private void RenderLiveScoreboard()
         {
-            string hostKey = (TttConfig.Instance?.HostMenuKeyCode ?? KeyCode.F6).ToString();
+            if (_lastLiveHeaderPhase != _phase || string.IsNullOrEmpty(_cachedLiveHeaderLine))
+            {
+                _lastLiveHeaderPhase = _phase;
+                _cachedLiveHeaderLine = $"<b>ValheimTTT Scoreboard</b>   —   <color=#FFD24C>{_phase}</color>";
+            }
+
             GUILayout.BeginHorizontal();
             GUILayout.Space(150f);
-            GUILayout.Label($"<b>ValheimTTT Scoreboard</b>   —   <color=#FFD24C>{_phase}</color>", _headerStyle, GUILayout.ExpandWidth(true));
-            if (GUILayout.Button($"Host Setup ({hostKey})", GUILayout.Width(150f), GUILayout.Height(28f)))
+            GUILayout.Label(_cachedLiveHeaderLine, _headerStyle, GUILayout.ExpandWidth(true));
+            if (GUILayout.Button(GetCachedHostSetupButtonLabel(), GUILayout.Width(150f), GUILayout.Height(28f)))
             {
                 TttHostMenuModal.Open(0);
             }
@@ -741,7 +850,9 @@ namespace ValheimTTT.UI
             GUILayout.EndHorizontal();
 
             IReadOnlyList<ScoreboardPlayerView> rows = BuildDisplayRows();
-            bool useExplicitSafeNames = ReferenceEquals(rows, ExplicitRows) && ExplicitSafeNames.Count == rows.Count;
+            bool useExplicitCaches = ReferenceEquals(rows, ExplicitRows) &&
+                                     ExplicitSafeNames.Count == rows.Count &&
+                                     ExplicitKarmaLabels.Count == rows.Count;
             for (int i = 0; i < rows.Count; i++)
             {
                 ScoreboardPlayerView row = rows[i];
@@ -756,24 +867,24 @@ namespace ValheimTTT.UI
                 };
 
                 string roleLabel = FormatVisibleRole(row);
-                string safeName = useExplicitSafeNames ? ExplicitSafeNames[i] : GetSanitizedNameCached(row.Name);
+                string safeName = useExplicitCaches ? ExplicitSafeNames[i] : GetSanitizedNameCached(row.Name);
+                string karmaLabel = useExplicitCaches ? ExplicitKarmaLabels[i] : GetCachedKarmaLabel(row.Karma);
 
                 GUILayout.BeginHorizontal();
                 GUILayout.Label(safeName, _rowStyle, GUILayout.Width(280f));
                 GUILayout.Label(statusLabel, _rowStyle, GUILayout.Width(130f));
                 GUILayout.Label(roleLabel, _rowStyle, GUILayout.Width(150f));
-                GUILayout.Label(row.Karma.ToString(), _rowStyle, GUILayout.Width(90f));
+                GUILayout.Label(karmaLabel, _rowStyle, GUILayout.Width(90f));
                 GUILayout.EndHorizontal();
             }
         }
 
         private void RenderPostSummary(RoundSummaryData summary)
         {
-            string hostKey = (TttConfig.Instance?.HostMenuKeyCode ?? KeyCode.F6).ToString();
             GUILayout.BeginHorizontal();
             GUILayout.Space(150f);
             GUILayout.Label(_cachedSummaryHeader, _headerStyle, GUILayout.ExpandWidth(true));
-            if (GUILayout.Button($"Host Setup ({hostKey})", GUILayout.Width(150f), GUILayout.Height(28f)))
+            if (GUILayout.Button(GetCachedHostSetupButtonLabel(), GUILayout.Width(150f), GUILayout.Height(28f)))
             {
                 TttHostMenuModal.Open(0);
             }
@@ -862,18 +973,13 @@ namespace ValheimTTT.UI
                     GUILayout.BeginVertical(_cardStyle, GUILayout.ExpandWidth(true));
                     GUILayout.Label(_cachedVoteHeader, _colHeaderStyle);
                     int perRow = hasModeVote ? 2 : 4;
-                    for (int rowStart = 0; rowStart < _cachedVoteArenas.Length; rowStart += perRow)
+                    for (int rowStart = 0; rowStart < _cachedMapVoteButtonLabels.Length; rowStart += perRow)
                     {
                         GUILayout.BeginHorizontal();
-                        int rowEnd = Math.Min(rowStart + perRow, _cachedVoteArenas.Length);
+                        int rowEnd = Math.Min(rowStart + perRow, _cachedMapVoteButtonLabels.Length);
                         for (int i = rowStart; i < rowEnd; i++)
                         {
-                            string arena = _cachedVoteArenas[i];
-                            int votes = _mapVoteState!.VoteCounts != null && i < _mapVoteState.VoteCounts.Length
-                                ? _mapVoteState.VoteCounts[i]
-                                : 0;
-                            string marker = _localVotedArenaIndex == i ? " ✓" : string.Empty;
-                            if (GUILayout.Button($"[{i + 1}] {arena} ({votes}){marker}", GUILayout.Height(30f)))
+                            if (GUILayout.Button(_cachedMapVoteButtonLabels[i], GUILayout.Height(30f)))
                             {
                                 CastVote(i);
                             }
@@ -888,18 +994,13 @@ namespace ValheimTTT.UI
                     GUILayout.BeginVertical(_cardStyle, GUILayout.ExpandWidth(true));
                     GUILayout.Label("<b>Vote Next Game Mode:</b>", _colHeaderStyle);
                     int perRow = hasMapVote ? 2 : 4;
-                    for (int rowStart = 0; rowStart < _cachedModeVoteLabels.Length; rowStart += perRow)
+                    for (int rowStart = 0; rowStart < _cachedModeVoteButtonLabels.Length; rowStart += perRow)
                     {
                         GUILayout.BeginHorizontal();
-                        int rowEnd = Math.Min(rowStart + perRow, _cachedModeVoteLabels.Length);
+                        int rowEnd = Math.Min(rowStart + perRow, _cachedModeVoteButtonLabels.Length);
                         for (int i = rowStart; i < rowEnd; i++)
                         {
-                            string modeLabel = _cachedModeVoteLabels[i];
-                            int votes = summary.ModeVoteTallies != null && i < summary.ModeVoteTallies.Length
-                                ? summary.ModeVoteTallies[i]
-                                : 0;
-                            string marker = _localVotedModeIndex == i ? " ✓" : string.Empty;
-                            if (GUILayout.Button($"{modeLabel} ({votes}){marker}", GUILayout.Height(30f)))
+                            if (GUILayout.Button(_cachedModeVoteButtonLabels[i], GUILayout.Height(30f)))
                             {
                                 CastModeVote(i);
                             }

@@ -568,7 +568,7 @@ namespace ValheimTTT.Tests
         public void ShopTransactionService_IsItemAvailableForRole_EnforcesJackalCuratedSevenItemsAndTraitorEclipseBlackout()
         {
             IReadOnlyList<ShopItemDef> catalog = VikingArsenalFactory.GetShopCatalog();
-            Assert.Equal(19, catalog.Count);
+            Assert.Equal(22, catalog.Count);
 
             var expectedJackalItems = new HashSet<string>(StringComparer.Ordinal)
             {
@@ -578,7 +578,8 @@ namespace ValheimTTT.Tests
                 TttShopItemIds.AssassinDagger,
                 TttShopItemIds.SilencedBow,
                 TttShopItemIds.FlareGun,
-                TttShopItemIds.Disguiser
+                TttShopItemIds.Disguiser,
+                TttShopItemIds.OdinRavenHorn
             };
 
             List<string> actualJackalItems = catalog
@@ -586,7 +587,7 @@ namespace ValheimTTT.Tests
                 .Select(item => item.ItemId)
                 .ToList();
 
-            Assert.Equal(7, actualJackalItems.Count);
+            Assert.Equal(8, actualJackalItems.Count);
             foreach (string expectedId in expectedJackalItems)
             {
                 Assert.Contains(expectedId, actualJackalItems);

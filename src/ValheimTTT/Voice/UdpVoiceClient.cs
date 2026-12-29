@@ -61,6 +61,8 @@ namespace ValheimTTT.Voice
         private readonly Dictionary<uint, long> _proxyLastActiveTicks = new Dictionary<uint, long>();
         private readonly List<uint> _idleRemovalScratch = new List<uint>();
         private readonly object _lifecycleLock = new object();
+        private readonly byte[] _txScratch = new byte[2048];
+        private readonly object _txLock = new object();
 
         private int _rxBufferPoolCount;
         private UdpClient? _udp;
@@ -261,25 +263,32 @@ namespace ValheimTTT.Voice
             }
 
             int clampedLen = length > opusFrame.Length ? opusFrame.Length : length;
-            byte[] packet = new byte[UdpVoiceServer.HeaderSize + clampedLen];
-            packet[0] = UdpVoiceServer.MagicByte0;
-            packet[1] = UdpVoiceServer.MagicByte1;
-            packet[2] = UdpVoiceServer.PacketTypeVoice;
-            packet[3] = (byte)channel;
-            UdpVoiceServer.WriteUInt64LE(packet, 4, token);
-            UdpVoiceServer.WriteUInt32LE(packet, 12, speakerId);
-            UdpVoiceServer.WriteUInt32LE(packet, 16, seq);
-            packet[20] = endOfTransmission ? UdpVoiceServer.FlagEndOfTransmission : (byte)0;
-            Buffer.BlockCopy(opusFrame, 0, packet, UdpVoiceServer.HeaderSize, clampedLen);
-
-            try
+            int totalLen = UdpVoiceServer.HeaderSize + clampedLen;
+            if (totalLen > _txScratch.Length)
             {
-                _ = udp.SendAsync(packet, packet.Length)
-                    .ContinueWith(ObserveFaultedSend, TaskContinuationOptions.OnlyOnFaulted);
+                return;
             }
-            catch
+
+            lock (_txLock)
             {
-                // Socket closing during disconnect/round transition.
+                _txScratch[0] = UdpVoiceServer.MagicByte0;
+                _txScratch[1] = UdpVoiceServer.MagicByte1;
+                _txScratch[2] = UdpVoiceServer.PacketTypeVoice;
+                _txScratch[3] = (byte)channel;
+                UdpVoiceServer.WriteUInt64LE(_txScratch, 4, token);
+                UdpVoiceServer.WriteUInt32LE(_txScratch, 12, speakerId);
+                UdpVoiceServer.WriteUInt32LE(_txScratch, 16, seq);
+                _txScratch[20] = endOfTransmission ? UdpVoiceServer.FlagEndOfTransmission : (byte)0;
+                Buffer.BlockCopy(opusFrame, 0, _txScratch, UdpVoiceServer.HeaderSize, clampedLen);
+
+                try
+                {
+                    udp.Client.Send(_txScratch, totalLen, SocketFlags.None);
+                }
+                catch
+                {
+                    // Socket closing during disconnect/round transition.
+                }
             }
         }
 

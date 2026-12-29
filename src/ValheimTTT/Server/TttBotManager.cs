@@ -23,6 +23,10 @@ namespace ValheimTTT.Server
 
         private readonly List<(float X, float Y, float Z)> _nodes = new List<(float, float, float)>();
         private readonly List<List<int>> _adjacency = new List<List<int>>();
+        private float[] _dist = Array.Empty<float>();
+        private int[] _prev = Array.Empty<int>();
+        private bool[] _visited = Array.Empty<bool>();
+        private readonly List<int> _pathScratch = new List<int>(16);
 
         public int NodeCount => _nodes.Count;
 
@@ -164,29 +168,34 @@ namespace ValheimTTT.Server
 
         public List<int> FindPath(int startIndex, int goalIndex)
         {
-            var path = new List<int>();
+            _pathScratch.Clear();
             int n = _nodes.Count;
             if (n == 0 || startIndex < 0 || startIndex >= n || goalIndex < 0 || goalIndex >= n)
             {
-                return path;
+                return _pathScratch;
             }
 
             if (startIndex == goalIndex)
             {
-                path.Add(goalIndex);
-                return path;
+                _pathScratch.Add(goalIndex);
+                return _pathScratch;
             }
 
-            float[] dist = new float[n];
-            int[] prev = new int[n];
-            bool[] visited = new bool[n];
+            if (_dist.Length < n)
+            {
+                _dist = new float[n];
+                _prev = new int[n];
+                _visited = new bool[n];
+            }
+
             for (int i = 0; i < n; i++)
             {
-                dist[i] = float.MaxValue;
-                prev[i] = -1;
+                _dist[i] = float.MaxValue;
+                _prev[i] = -1;
+                _visited[i] = false;
             }
 
-            dist[startIndex] = 0f;
+            _dist[startIndex] = 0f;
 
             for (int iter = 0; iter < n; iter++)
             {
@@ -194,9 +203,9 @@ namespace ValheimTTT.Server
                 float bestD = float.MaxValue;
                 for (int i = 0; i < n; i++)
                 {
-                    if (!visited[i] && dist[i] < bestD)
+                    if (!_visited[i] && _dist[i] < bestD)
                     {
-                        bestD = dist[i];
+                        bestD = _dist[i];
                         u = i;
                     }
                 }
@@ -206,12 +215,12 @@ namespace ValheimTTT.Server
                     break;
                 }
 
-                visited[u] = true;
+                _visited[u] = true;
                 List<int> neighbors = _adjacency[u];
                 for (int k = 0; k < neighbors.Count; k++)
                 {
                     int v = neighbors[k];
-                    if (visited[v])
+                    if (_visited[v])
                     {
                         continue;
                     }
@@ -219,29 +228,29 @@ namespace ValheimTTT.Server
                     float dx = _nodes[u].X - _nodes[v].X;
                     float dy = _nodes[u].Y - _nodes[v].Y;
                     float dz = _nodes[u].Z - _nodes[v].Z;
-                    float alt = dist[u] + (float)Math.Sqrt(dx * dx + dy * dy + dz * dz);
-                    if (alt < dist[v])
+                    float alt = _dist[u] + (float)Math.Sqrt(dx * dx + dy * dy + dz * dz);
+                    if (alt < _dist[v])
                     {
-                        dist[v] = alt;
-                        prev[v] = u;
+                        _dist[v] = alt;
+                        _prev[v] = u;
                     }
                 }
             }
 
-            if (prev[goalIndex] < 0)
+            if (_prev[goalIndex] < 0)
             {
-                return path;
+                return _pathScratch;
             }
 
             int cur = goalIndex;
             while (cur >= 0 && cur != startIndex)
             {
-                path.Add(cur);
-                cur = prev[cur];
+                _pathScratch.Add(cur);
+                cur = _prev[cur];
             }
 
-            path.Reverse();
-            return path;
+            _pathScratch.Reverse();
+            return _pathScratch;
         }
     }
 
@@ -256,13 +265,19 @@ namespace ValheimTTT.Server
     {
         public const ulong BotSteamIdPrefix = 0xB070_0000_0000_0000UL;
         public const int MaxBots = 15;
+        public const int MaxDraugrThralls = 4;
         public const float BotSyncIntervalSeconds = 1.0f / 15.0f;
         public const float CorpseInspectRangeMeters = 6.0f;
         public const float TraitorWitnessRangeMeters = 16.0f;
         public const float WitnessSightRangeMeters = 18.0f;
         public const float CryoSlowMoveSpeedMultiplier = 0.50f;
+        private const ulong DraugrThrallMask = 0x0000_D000_0000_0000UL;
         private const long BotPeerIdBase = -0x00B0_7000L;
+        private const long DraugrThrallPeerIdBase = -0x00D0_7000L;
         private const float DefaultMoveSpeed = 3.2f;
+        private const float DraugrThrallMoveSpeed = 3.8f;
+        private const float DraugrThrallMaxHp = 75f;
+        private const float DraugrThrallAggroRangeMeters = 45.0f;
         private const float WaypointArrivalRadius = 0.45f;
         private const float TesterPauseSeconds = 4.0f;
         private const float RegularWaypointPauseSeconds = 1.0f;
@@ -320,9 +335,15 @@ namespace ValheimTTT.Server
             public readonly List<int> PathQueue = new List<int>();
             public ulong WitnessedHostileSteamId;
             public float WitnessedHostileExpireTime;
+            public byte AttackPulse;
+            public byte HurtPulse;
+            public bool IsDraugrThrall;
         }
 
         public static TttBotManager Instance { get; } = new TttBotManager();
+
+        private static readonly HashSet<ulong> _clientSyncSeenScratch = new HashSet<ulong>();
+        private static readonly List<ulong> _clientSyncStaleScratch = new List<ulong>(16);
 
         private readonly Dictionary<ulong, BotAgentState> _bots = new Dictionary<ulong, BotAgentState>();
         private readonly List<ulong> _botOrder = new List<ulong>();
@@ -331,12 +352,31 @@ namespace ValheimTTT.Server
         private readonly List<(float x, float y, float z)> _waypointScratch = new List<(float, float, float)>(32);
         private readonly BotWaypointGraph _waypointGraph = new BotWaypointGraph();
         private float _botSyncAccum;
+        private int _nextDraugrThrallSeq;
         private bool _rpcSubscribed;
 
         public int ActiveBotCount => _bots.Count;
+        public int ActiveDraugrThrallCount
+        {
+            get
+            {
+                int count = 0;
+                foreach (BotAgentState b in _bots.Values)
+                {
+                    if (b.IsDraugrThrall)
+                    {
+                        count++;
+                    }
+                }
+                return count;
+            }
+        }
         public BotWaypointGraph WaypointGraph => _waypointGraph;
         public Func<IReadOnlyList<(float x, float y, float z)>>? MurderShardPositionsProvider { get; set; }
         public event Action<ulong, float, float, float>? OnBotCrossedShardPosition;
+
+        public static bool IsDraugrThrallSteamId(ulong steamId) =>
+            (steamId & 0xFFFF_F000_0000_0000UL) == (BotSteamIdPrefix | DraugrThrallMask);
 
         public void Register()
         {
@@ -416,17 +456,95 @@ namespace ValheimTTT.Server
 
                 if (canSpawnUnityAvatars)
                 {
-                    SpawnOrUpdateAvatarSafe(agent, active: true);
+                    SpawnOrUpdateAvatarSafe(agent, fsm, active: true);
                 }
             }
 
             _botSyncAccum = 0f;
-            if (fsm.CanSendNetwork)
+            if (fsm.CanSendNetwork && HasRemotePeersSafe())
             {
                 SendBotSyncAllSafe(BuildBotSyncEntries(fsm));
             }
 
             return clamped;
+        }
+
+        public bool SpawnDraugrThrallFromCorpse(int corpseUid, float x, float y, float z, RoundStateMachine? ownerFsm = null)
+        {
+            _ = corpseUid;
+            RoundStateMachine fsm = ownerFsm ?? RoundStateMachine.Instance;
+            if (ActiveDraugrThrallCount >= MaxDraugrThralls)
+            {
+                return false;
+            }
+
+            if (float.IsNaN(x) || float.IsNaN(y) || float.IsNaN(z) ||
+                float.IsInfinity(x) || float.IsInfinity(y) || float.IsInfinity(z))
+            {
+                return false;
+            }
+
+            if (!fsm.SuppressNetworkCalls)
+            {
+                Register();
+            }
+
+            int seq = ++_nextDraugrThrallSeq;
+            ulong steamId = BotSteamIdPrefix | DraugrThrallMask | (uint)seq;
+            long peerId = DraugrThrallPeerIdBase - seq;
+            string name = $"Draugr Thrall #{seq}";
+
+            var agent = new BotAgentState
+            {
+                Index = MaxBots + seq,
+                SteamId = steamId,
+                PeerId = peerId,
+                Name = name,
+                PosX = x,
+                PosY = y,
+                PosZ = z,
+                Yaw = (seq * 73) % 360,
+                TargetX = x,
+                TargetY = y,
+                TargetZ = z,
+                MoveSpeed = DraugrThrallMoveSpeed,
+                WaitTimer = 0f,
+                AttackCooldown = 0.5f,
+                IsDraugrThrall = true
+            };
+
+            _bots[steamId] = agent;
+            _botOrder.Add(steamId);
+            PlayerSessionState session = fsm.RegisterBotSession(steamId, peerId, name, x, y, z);
+            session.Role = TttRole.None;
+            session.IsAlive = true;
+            session.ShadowHp = DraugrThrallMaxHp;
+            session.LastX = x;
+            session.LastY = y;
+            session.LastZ = z;
+            session.LastSafeArenaX = x;
+            session.LastSafeArenaY = y;
+            session.LastSafeArenaZ = z;
+
+            if (!fsm.SuppressNetworkCalls && CanSpawnUnityAvatarsSafe())
+            {
+                SpawnOrUpdateAvatarSafe(agent, fsm, active: true);
+            }
+
+            if (fsm.CanSendNetwork && HasRemotePeersSafe())
+            {
+                SendBotSyncAllSafe(BuildBotSyncEntries(fsm));
+            }
+
+            return true;
+        }
+
+        public void OnBotDamaged(ulong botSteamId)
+        {
+            if (_bots.TryGetValue(botSteamId, out BotAgentState? agent))
+            {
+                agent.HurtPulse = unchecked((byte)(agent.HurtPulse + 1));
+            }
         }
 
         public int ClearBots(RoundStateMachine? ownerFsm = null)
@@ -450,9 +568,10 @@ namespace ValheimTTT.Server
 
             _bots.Clear();
             _botOrder.Clear();
+            _nextDraugrThrallSeq = 0;
             _botSyncAccum = 0f;
 
-            if (removed > 0 && fsm.CanSendNetwork)
+            if (removed > 0 && fsm.CanSendNetwork && HasRemotePeersSafe())
             {
                 SendBotSyncAllSafe(Array.Empty<BotSyncEntry>());
             }
@@ -474,6 +593,7 @@ namespace ValheimTTT.Server
             ClearClientBotProxies();
             _bots.Clear();
             _botOrder.Clear();
+            _nextDraugrThrallSeq = 0;
             _botSyncAccum = 0f;
         }
 
@@ -496,7 +616,7 @@ namespace ValheimTTT.Server
             }
 
             RoundStateMachine fsm = RoundStateMachine.Instance;
-            if (fsm.CanSendNetwork)
+            if (fsm.CanSendNetwork && HasRemotePeersSafe())
             {
                 SendBotSyncAllSafe(BuildBotSyncEntries(fsm));
             }
@@ -515,13 +635,13 @@ namespace ValheimTTT.Server
             agent.WaitTimer = 0.5f;
             agent.PathQueue.Clear();
 
+            RoundStateMachine fsm = RoundStateMachine.Instance;
             if (RoundStateMachine.IsValheimAssemblyAvailable() && CanSpawnUnityAvatarsSafe())
             {
-                SpawnOrUpdateAvatarSafe(agent, active: true);
+                SpawnOrUpdateAvatarSafe(agent, fsm, active: true);
             }
 
-            RoundStateMachine fsm = RoundStateMachine.Instance;
-            if (fsm.CanSendNetwork)
+            if (fsm.CanSendNetwork && HasRemotePeersSafe())
             {
                 SendBotSyncAllSafe(BuildBotSyncEntries(fsm));
             }
@@ -529,12 +649,18 @@ namespace ValheimTTT.Server
 
         public void OnRoundResetToLiving(RoundStateMachine? ownerFsm = null)
         {
+            RoundStateMachine fsm = ownerFsm ?? RoundStateMachine.Instance;
+            bool removedAnyThrall = RemoveAllDraugrThralls(fsm);
+
             if (_bots.Count == 0)
             {
+                if (removedAnyThrall && fsm.CanSendNetwork && HasRemotePeersSafe())
+                {
+                    SendBotSyncAllSafe(Array.Empty<BotSyncEntry>());
+                }
                 return;
             }
 
-            RoundStateMachine fsm = ownerFsm ?? RoundStateMachine.Instance;
             List<(float x, float y, float z)> waypoints = CollectWaypoints(fsm, customWaypoints: null);
             _waypointGraph.Build(waypoints);
             bool canUseUnity = !fsm.SuppressNetworkCalls && CanSpawnUnityAvatarsSafe();
@@ -572,15 +698,43 @@ namespace ValheimTTT.Server
 
                 if (canUseUnity)
                 {
-                    SpawnOrUpdateAvatarSafe(agent, active: true);
+                    SpawnOrUpdateAvatarSafe(agent, fsm, active: true);
                 }
             }
 
             _botSyncAccum = 0f;
-            if (fsm.CanSendNetwork)
+            if (fsm.CanSendNetwork && HasRemotePeersSafe())
             {
                 SendBotSyncAllSafe(BuildBotSyncEntries(fsm));
             }
+        }
+
+        private bool RemoveAllDraugrThralls(RoundStateMachine fsm)
+        {
+            bool removedAny = false;
+            for (int i = _botOrder.Count - 1; i >= 0; i--)
+            {
+                ulong sid = _botOrder[i];
+                if (_bots.TryGetValue(sid, out BotAgentState? agent) && agent.IsDraugrThrall)
+                {
+                    if (_avatars.ContainsKey(sid) && RoundStateMachine.IsValheimAssemblyAvailable())
+                    {
+                        DestroyAvatarSafe(sid);
+                    }
+                    else
+                    {
+                        _avatars.Remove(sid);
+                    }
+
+                    _bots.Remove(sid);
+                    _botOrder.RemoveAt(i);
+                    fsm.RemoveBotSession(sid);
+                    removedAny = true;
+                }
+            }
+
+            _nextDraugrThrallSeq = 0;
+            return removedAny;
         }
 
         public bool ApplyCryoSlowToBot(ulong botSteamId, float durationSeconds)
@@ -687,8 +841,13 @@ namespace ValheimTTT.Server
                     Yaw = agent.Yaw,
                     IsMoving = isAlive && agent.WaitTimer <= 0.001f,
                     IsAlive = isAlive,
-                    WeaponPrefab = BotWeaponPrefabs[(agent.Index - 1) % BotWeaponPrefabs.Length],
-                    IsCryoSlowed = isCryoSlowed
+                    WeaponPrefab = agent.IsDraugrThrall
+                        ? TttWeaponIds.DraugrClaws
+                        : BotWeaponPrefabs[Math.Max(0, agent.Index - 1) % BotWeaponPrefabs.Length],
+                    IsCryoSlowed = isCryoSlowed,
+                    AttackPulse = agent.AttackPulse,
+                    HurtPulse = agent.HurtPulse,
+                    IsDraugrThrall = agent.IsDraugrThrall
                 });
             }
 
@@ -870,9 +1029,17 @@ namespace ValheimTTT.Server
             // Apply Karma damage scaling, Karma RDM/kill ledger recording, armor mitigation, ShadowHP, and Corpse+DNA.
             bool applied = fsm.ApplyAuthoritativeBotDamage(pkt.BotSteamId, damage, attackerSteamId, weaponName, ignoreArmor);
 
-            if (applied && !fsm.SuppressNetworkCalls && RoundStateMachine.IsValheimAssemblyAvailable())
+            if (applied)
             {
-                TriggerAvatarHitFlashSafe(pkt.BotSteamId);
+                if (!ReferenceEquals(this, Instance) && _bots.TryGetValue(pkt.BotSteamId, out BotAgentState? damagedAgent))
+                {
+                    damagedAgent.HurtPulse = unchecked((byte)(damagedAgent.HurtPulse + 1));
+                }
+
+                if (!fsm.SuppressNetworkCalls && RoundStateMachine.IsValheimAssemblyAvailable())
+                {
+                    TriggerAvatarHitFlashSafe(pkt.BotSteamId);
+                }
             }
 
             return applied;
@@ -992,13 +1159,15 @@ namespace ValheimTTT.Server
                 // Innocent-team bots (Innocent, Detective, Glitch, Phantom, Deputy, Medium) inspect corpses and detect nearby attacks.
                 bool isClassicFamily = fsm.ActiveGameMode == TttGameMode.ClassicTtt ||
                                        fsm.ActiveGameMode == TttGameMode.JackalHunt;
-                if (isActivePhase && isClassicFamily && session.Role.IsInnocentTeam())
+                if (!agent.IsDraugrThrall && isActivePhase && isClassicFamily && session.Role.IsInnocentTeam())
                 {
                     TryInspectNearbyCorpse(fsm, session, agent);
                     RefreshWitnessedHostile(fsm, session, agent, now);
                 }
 
-                float baseSpeed = fsm.Settings.BotMoveSpeed > 0f ? fsm.Settings.BotMoveSpeed : agent.MoveSpeed;
+                float baseSpeed = agent.IsDraugrThrall
+                    ? agent.MoveSpeed
+                    : (fsm.Settings.BotMoveSpeed > 0f ? fsm.Settings.BotMoveSpeed : agent.MoveSpeed);
                 float speedMult = 1.0f;
                 if (session.Role == TttRole.Infected)
                 {
@@ -1015,15 +1184,19 @@ namespace ValheimTTT.Server
                 float effectiveSpeed = baseSpeed * speedMult;
 
                 bool pursuedCombatTarget = false;
-                bool hasWitnessedHostile = agent.WitnessedHostileSteamId != 0UL && now <= agent.WitnessedHostileExpireTime;
-                if (isActivePhase && (ShouldBotEngageCombat(fsm, session) || hasWitnessedHostile))
+                bool hasWitnessedHostile = !agent.IsDraugrThrall &&
+                                           agent.WitnessedHostileSteamId != 0UL &&
+                                           now <= agent.WitnessedHostileExpireTime;
+                if (isActivePhase && (agent.IsDraugrThrall || ShouldBotEngageCombat(fsm, session) || hasWitnessedHostile))
                 {
-                    PlayerSessionState? hostile = FindSocialDeductionCombatTarget(
-                        fsm,
-                        session,
-                        agent,
-                        now,
-                        CombatAggroRangeMeters);
+                    PlayerSessionState? hostile = agent.IsDraugrThrall
+                        ? FindNearestDraugrThrallTarget(fsm, session.SteamId, agent.PosX, agent.PosY, agent.PosZ, DraugrThrallAggroRangeMeters)
+                        : FindSocialDeductionCombatTarget(
+                            fsm,
+                            session,
+                            agent,
+                            now,
+                            CombatAggroRangeMeters);
                     if (hostile != null)
                     {
                         pursuedCombatTarget = true;
@@ -1063,13 +1236,21 @@ namespace ValheimTTT.Server
                         if (postDistSq <= CombatMeleeRangeMeters * CombatMeleeRangeMeters && agent.AttackCooldown <= 0f)
                         {
                             agent.AttackCooldown = CombatMeleeCooldownSeconds;
-                            (string weaponName, float baseDmg) = ResolveBotMeleeWeapon(fsm.ActiveGameMode, session.Role);
-                            bool ignoreArmor = fsm.ActiveGameMode == TttGameMode.Murder && session.Role == TttRole.Traitor;
+                            agent.AttackPulse = unchecked((byte)(agent.AttackPulse + 1));
+                            (string weaponName, float baseDmg) = agent.IsDraugrThrall
+                                ? ("Draugr Claws", 26f)
+                                : ResolveBotMeleeWeapon(fsm.ActiveGameMode, session.Role);
+                            bool ignoreArmor = !agent.IsDraugrThrall &&
+                                               fsm.ActiveGameMode == TttGameMode.Murder &&
+                                               session.Role == TttRole.Traitor;
                             float scaledDmg = ignoreArmor
                                 ? baseDmg
                                 : baseDmg * Math.Max(0.25f, fsm.Settings.WeaponDamageMultiplier);
-                            RecordWitnessedAttack(session.SteamId, hostile.SteamId, hostile.LastX, hostile.LastY, hostile.LastZ, fsm);
-                            fsm.ApplyServerHazardDamage(hostile.SteamId, scaledDmg, session.SteamId, weaponName, ignoreArmor);
+                            if (!agent.IsDraugrThrall)
+                            {
+                                RecordWitnessedAttack(session.SteamId, hostile.SteamId, hostile.LastX, hostile.LastY, hostile.LastZ, fsm);
+                            }
+                            fsm.ApplyServerHazardDamage(hostile.SteamId, scaledDmg, agent.IsDraugrThrall ? 0UL : session.SteamId, weaponName, ignoreArmor);
                         }
                     }
                 }
@@ -1165,11 +1346,11 @@ namespace ValheimTTT.Server
 
                 if (canSyncUnity)
                 {
-                    SpawnOrUpdateAvatarSafe(agent, active: true);
+                    SpawnOrUpdateAvatarSafe(agent, fsm, active: true);
                 }
             }
 
-            if (fsm.CanSendNetwork)
+            if (fsm.CanSendNetwork && HasRemotePeersSafe())
             {
                 _botSyncAccum += clampedDt;
                 if (_botSyncAccum >= BotSyncIntervalSeconds)
@@ -1178,6 +1359,40 @@ namespace ValheimTTT.Server
                     SendBotSyncAllSafe(BuildBotSyncEntries(fsm));
                 }
             }
+        }
+
+        private static PlayerSessionState? FindNearestDraugrThrallTarget(
+            RoundStateMachine fsm,
+            ulong thrallSteamId,
+            float bx,
+            float by,
+            float bz,
+            float maxRangeMeters)
+        {
+            float bestDistSq = maxRangeMeters * maxRangeMeters;
+            PlayerSessionState? best = null;
+
+            foreach (PlayerSessionState candidate in fsm.Sessions.Values)
+            {
+                if (!candidate.IsAlive ||
+                    candidate.SteamId == thrallSteamId ||
+                    IsDraugrThrallSteamId(candidate.SteamId))
+                {
+                    continue;
+                }
+
+                float dx = candidate.LastX - bx;
+                float dy = candidate.LastY - by;
+                float dz = candidate.LastZ - bz;
+                float distSq = dx * dx + dy * dy + dz * dz;
+                if (distSq <= bestDistSq)
+                {
+                    bestDistSq = distSq;
+                    best = candidate;
+                }
+            }
+
+            return best;
         }
 
         private static void TryInspectNearbyCorpse(RoundStateMachine fsm, PlayerSessionState botSession, BotAgentState agent)
@@ -1594,6 +1809,19 @@ namespace ValheimTTT.Server
         }
 
         [MethodImpl(MethodImplOptions.NoInlining)]
+        private static bool HasRemotePeersSafe()
+        {
+            ZNet? znet = ZNet.instance;
+            if (znet == null)
+            {
+                return false;
+            }
+
+            List<ZNetPeer>? peers = znet.GetPeers();
+            return peers != null && peers.Count > 0;
+        }
+
+        [MethodImpl(MethodImplOptions.NoInlining)]
         private static void SendBotSyncAllSafe(IReadOnlyList<BotSyncEntry> entries)
         {
             UnicastRpcBus.SendBotSyncAll(entries);
@@ -1685,7 +1913,7 @@ namespace ValheimTTT.Server
                 return;
             }
 
-            var seen = new HashSet<ulong>();
+            _clientSyncSeenScratch.Clear();
             for (int i = 0; i < entries.Count; i++)
             {
                 BotSyncEntry e = entries[i];
@@ -1694,7 +1922,7 @@ namespace ValheimTTT.Server
                     continue;
                 }
 
-                seen.Add(e.SteamId);
+                _clientSyncSeenScratch.Add(e.SteamId);
                 TttBotAvatar? avatar = null;
                 if (_clientProxyAvatars.TryGetValue(e.SteamId, out object? existingObj))
                 {
@@ -1726,22 +1954,32 @@ namespace ValheimTTT.Server
 
                 if (e.IsAlive)
                 {
-                    avatar.SyncTransform(e.PosX, e.PosY, e.PosZ, e.Yaw, e.IsMoving);
+                    avatar.SyncTransform(
+                        e.PosX,
+                        e.PosY,
+                        e.PosZ,
+                        e.Yaw,
+                        e.IsMoving,
+                        e.IsCryoSlowed,
+                        e.AttackPulse,
+                        e.HurtPulse,
+                        e.IsDraugrThrall);
                 }
             }
 
-            var stale = new List<ulong>();
+            _clientSyncStaleScratch.Clear();
             foreach (ulong sid in _clientProxyAvatars.Keys)
             {
-                if (!seen.Contains(sid))
+                if (!_clientSyncSeenScratch.Contains(sid))
                 {
-                    stale.Add(sid);
+                    _clientSyncStaleScratch.Add(sid);
                 }
             }
 
-            for (int i = 0; i < stale.Count; i++)
+            for (int i = 0; i < _clientSyncStaleScratch.Count; i++)
             {
-                if (_clientProxyAvatars.TryGetValue(stale[i], out object? obj) &&
+                ulong staleSid = _clientSyncStaleScratch[i];
+                if (_clientProxyAvatars.TryGetValue(staleSid, out object? obj) &&
                     obj is TttBotAvatar avatar &&
                     avatar != null &&
                     avatar.gameObject != null)
@@ -1749,7 +1987,7 @@ namespace ValheimTTT.Server
                     UnityEngine.Object.Destroy(avatar.gameObject);
                 }
 
-                _clientProxyAvatars.Remove(stale[i]);
+                _clientProxyAvatars.Remove(staleSid);
             }
         }
 
@@ -1768,7 +2006,7 @@ namespace ValheimTTT.Server
         }
 
         [MethodImpl(MethodImplOptions.NoInlining)]
-        private void SpawnOrUpdateAvatarSafe(BotAgentState agent, bool active)
+        private void SpawnOrUpdateAvatarSafe(BotAgentState agent, RoundStateMachine fsm, bool active)
         {
             TttBotAvatar? avatar = null;
             if (_avatars.TryGetValue(agent.SteamId, out object? existingObj))
@@ -1787,7 +2025,9 @@ namespace ValheimTTT.Server
                 var go = new GameObject($"TTT_BotAvatar_{agent.Index}_{agent.Name}");
                 UnityEngine.Object.DontDestroyOnLoad(go);
                 avatar = go.AddComponent<TttBotAvatar>();
-                string weaponPrefab = BotWeaponPrefabs[(agent.Index - 1) % BotWeaponPrefabs.Length];
+                string weaponPrefab = agent.IsDraugrThrall
+                    ? TttWeaponIds.DraugrClaws
+                    : BotWeaponPrefabs[Math.Max(0, agent.Index - 1) % BotWeaponPrefabs.Length];
                 avatar.Initialize(agent.SteamId, agent.Name, agent.Index, weaponPrefab);
                 _avatars[agent.SteamId] = avatar;
             }
@@ -1800,8 +2040,33 @@ namespace ValheimTTT.Server
             if (active)
             {
                 bool isMoving = agent.WaitTimer <= 0.001f;
-                avatar.SyncTransform(agent.PosX, agent.PosY, agent.PosZ, agent.Yaw, isMoving);
+                float now = GetCurrentWorldTime(fsm);
+                bool isCryoSlowed = fsm.TryGetSession(agent.SteamId, out PlayerSessionState s) && s.CryoSlowUntil > now;
+                avatar.SyncTransform(
+                    agent.PosX,
+                    agent.PosY,
+                    agent.PosZ,
+                    agent.Yaw,
+                    isMoving,
+                    isCryoSlowed,
+                    agent.AttackPulse,
+                    agent.HurtPulse,
+                    agent.IsDraugrThrall);
             }
+        }
+
+        [MethodImpl(MethodImplOptions.NoInlining)]
+        private void DestroyAvatarSafe(ulong botSteamId)
+        {
+            if (_avatars.TryGetValue(botSteamId, out object? obj) &&
+                obj is TttBotAvatar avatar &&
+                avatar != null &&
+                avatar.gameObject != null)
+            {
+                UnityEngine.Object.Destroy(avatar.gameObject);
+            }
+
+            _avatars.Remove(botSteamId);
         }
 
         [MethodImpl(MethodImplOptions.NoInlining)]
@@ -1835,28 +2100,63 @@ namespace ValheimTTT.Server
     /// </summary>
     public sealed class TttBotAvatar : MonoBehaviour, IDestructible, Hoverable
     {
+        public static readonly List<TttBotAvatar> ActiveAvatars = new List<TttBotAvatar>();
+
+        private const float AttackSwingDurationSeconds = 0.32f;
+        private const float FlinchDurationSeconds = 0.18f;
+
         private static Material? _skinMat;
         private static Material? _ironMat;
         private static Material? _leatherMat;
         private static Material? _hitFlashMat;
+        private static Material? _cryoMat;
+        private static Material? _draugrMat;
         private static Material[]? _tunicPalette;
 
         private ulong _botSteamId;
         private string _botName = "Bot";
+        private Transform? _torsoTransform;
         private Transform? _leftLeg;
         private Transform? _rightLeg;
         private Transform? _leftArm;
         private Transform? _rightArm;
         private Renderer? _torsoRenderer;
+        private Renderer? _leftArmRenderer;
+        private Renderer? _rightArmRenderer;
         private Material? _baseTunicMat;
+        private Vector3 _targetPos;
+        private float _targetYaw;
+        private bool _hasTargetTransform;
+        private bool _hasGroundedSample;
+        private Vector3 _lastRawSyncPos;
+        private float _lastGroundedY;
         private float _walkCycle;
         private float _hitFlashTimer;
+        private float _attackSwingTimer;
+        private float _flinchTimer;
+        private byte _lastAttackPulse;
+        private byte _lastHurtPulse;
         private bool _isMoving;
+        private bool _isCryoSlowed;
+        private bool _isDraugrThrall;
         private bool _isClientProxy;
 
         public ulong BotSteamId => _botSteamId;
         public string BotName => _botName;
         public bool IsClientProxy => _isClientProxy;
+
+        private void OnEnable()
+        {
+            if (!ActiveAvatars.Contains(this))
+            {
+                ActiveAvatars.Add(this);
+            }
+        }
+
+        private void OnDisable()
+        {
+            ActiveAvatars.Remove(this);
+        }
 
         public void Initialize(ulong botSteamId, string botName, int botIndex, string weaponPrefabName, bool isClientProxy = false)
         {
@@ -1879,56 +2179,172 @@ namespace ValheimTTT.Server
             BuildVikingVisuals(botIndex, weaponPrefabName, charLayer);
         }
 
-        public void SyncTransform(float x, float y, float z, float yaw, bool isMoving)
+        public void SyncTransform(
+            float x,
+            float y,
+            float z,
+            float yaw,
+            bool isMoving,
+            bool isCryoSlowed = false,
+            byte attackPulse = 0,
+            byte hurtPulse = 0,
+            bool isDraugrThrall = false)
         {
             _isMoving = isMoving;
+            _isCryoSlowed = isCryoSlowed;
+            _isDraugrThrall = isDraugrThrall;
 
-            // Snap to arena floor below if solid geometry exists nearby so boots stay planted cleanly.
-            Vector3 desired = new Vector3(x, y, z);
-            if (Physics.Raycast(desired + Vector3.up * 1.4f, Vector3.down, out RaycastHit hit, 3.0f, Physics.DefaultRaycastLayers, QueryTriggerInteraction.Ignore))
+            if (_hasTargetTransform)
             {
-                desired.y = hit.point.y;
+                if (attackPulse != _lastAttackPulse)
+                {
+                    _attackSwingTimer = AttackSwingDurationSeconds;
+                }
+
+                if (hurtPulse != _lastHurtPulse)
+                {
+                    TriggerHitFlash();
+                    _flinchTimer = FlinchDurationSeconds;
+                }
             }
 
-            transform.position = desired;
-            transform.rotation = Quaternion.Euler(0f, yaw, 0f);
+            _lastAttackPulse = attackPulse;
+            _lastHurtPulse = hurtPulse;
+
+            // Skip downward Physics.Raycast when (x, y, z) moved < 0.01m.
+            Vector3 raw = new Vector3(x, y, z);
+            if (!_hasGroundedSample || (raw - _lastRawSyncPos).sqrMagnitude >= 0.0001f)
+            {
+                if (Physics.Raycast(raw + Vector3.up * 1.4f, Vector3.down, out RaycastHit hit, 3.0f, Physics.DefaultRaycastLayers, QueryTriggerInteraction.Ignore))
+                {
+                    _lastGroundedY = hit.point.y;
+                }
+                else
+                {
+                    _lastGroundedY = y;
+                }
+
+                _lastRawSyncPos = raw;
+                _hasGroundedSample = true;
+            }
+
+            _targetPos = new Vector3(x, _lastGroundedY, z);
+            _targetYaw = yaw;
+
+            if (!_hasTargetTransform)
+            {
+                transform.position = _targetPos;
+                transform.rotation = Quaternion.Euler(0f, yaw, 0f);
+                _hasTargetTransform = true;
+            }
+
+            if (_hitFlashTimer <= 0f)
+            {
+                ApplyCurrentTunicMaterial();
+            }
         }
 
         private void Update()
         {
+            float dt = Time.deltaTime;
+
+            if (_hasTargetTransform)
+            {
+                Vector3 delta = _targetPos - transform.position;
+                if (delta.sqrMagnitude > 36f)
+                {
+                    transform.position = _targetPos;
+                }
+                else
+                {
+                    float posLerp = 1f - Mathf.Exp(-14f * dt);
+                    transform.position = Vector3.Lerp(transform.position, _targetPos, posLerp);
+                }
+
+                Quaternion targetRot = Quaternion.Euler(0f, _targetYaw, 0f);
+                float rotLerp = 1f - Mathf.Exp(-16f * dt);
+                transform.rotation = Quaternion.Slerp(transform.rotation, targetRot, rotLerp);
+            }
+
+            float walkCadence = _isCryoSlowed ? 3.75f : 7.5f;
+            float swing = 0f;
             if (_isMoving)
             {
-                _walkCycle += Time.deltaTime * 7.5f;
-                float swing = Mathf.Sin(_walkCycle) * 26f;
+                _walkCycle += dt * walkCadence;
+                swing = Mathf.Sin(_walkCycle) * 26f;
                 if (_leftLeg != null) _leftLeg.localRotation = Quaternion.Euler(swing, 0f, 0f);
                 if (_rightLeg != null) _rightLeg.localRotation = Quaternion.Euler(-swing, 0f, 0f);
                 if (_leftArm != null) _leftArm.localRotation = Quaternion.Euler(-swing * 0.65f, 0f, 0f);
-                if (_rightArm != null) _rightArm.localRotation = Quaternion.Euler(swing * 0.35f - 20f, 0f, 0f);
             }
             else
             {
                 if (_leftLeg != null) _leftLeg.localRotation = Quaternion.identity;
                 if (_rightLeg != null) _rightLeg.localRotation = Quaternion.identity;
                 if (_leftArm != null) _leftArm.localRotation = Quaternion.identity;
-                if (_rightArm != null) _rightArm.localRotation = Quaternion.Euler(-20f, 0f, 0f);
+            }
+
+            if (_attackSwingTimer > 0f)
+            {
+                _attackSwingTimer = Mathf.Max(0f, _attackSwingTimer - dt);
+                float progress = 1f - (_attackSwingTimer / AttackSwingDurationSeconds);
+                float chopPitch = -20f - Mathf.Sin(progress * Mathf.PI) * 95f;
+                if (_rightArm != null) _rightArm.localRotation = Quaternion.Euler(chopPitch, 0f, 0f);
+            }
+            else if (_rightArm != null)
+            {
+                _rightArm.localRotation = _isMoving
+                    ? Quaternion.Euler(swing * 0.35f - 20f, 0f, 0f)
+                    : Quaternion.Euler(-20f, 0f, 0f);
+            }
+
+            if (_flinchTimer > 0f)
+            {
+                _flinchTimer = Mathf.Max(0f, _flinchTimer - dt);
+                float flinchFactor = _flinchTimer / FlinchDurationSeconds;
+                if (_torsoTransform != null)
+                {
+                    _torsoTransform.localRotation = Quaternion.Euler(-18f * flinchFactor, 0f, 0f);
+                }
+            }
+            else if (_torsoTransform != null)
+            {
+                _torsoTransform.localRotation = Quaternion.identity;
             }
 
             if (_hitFlashTimer > 0f)
             {
-                _hitFlashTimer -= Time.deltaTime;
-                if (_hitFlashTimer <= 0f && _torsoRenderer != null && _baseTunicMat != null)
+                _hitFlashTimer -= dt;
+                if (_hitFlashTimer <= 0f)
                 {
-                    _torsoRenderer.sharedMaterial = _baseTunicMat;
+                    ApplyCurrentTunicMaterial();
                 }
             }
         }
 
+        private void ApplyCurrentTunicMaterial()
+        {
+            Material? target = _isCryoSlowed && _cryoMat != null
+                ? _cryoMat
+                : (_isDraugrThrall && _draugrMat != null ? _draugrMat : _baseTunicMat);
+            if (target == null)
+            {
+                return;
+            }
+
+            if (_torsoRenderer != null) _torsoRenderer.sharedMaterial = target;
+            if (_leftArmRenderer != null) _leftArmRenderer.sharedMaterial = target;
+            if (_rightArmRenderer != null) _rightArmRenderer.sharedMaterial = target;
+        }
+
         public void TriggerHitFlash()
         {
-            if (_torsoRenderer != null && _hitFlashMat != null)
+            if (_hitFlashMat != null)
             {
-                _torsoRenderer.sharedMaterial = _hitFlashMat;
+                if (_torsoRenderer != null) _torsoRenderer.sharedMaterial = _hitFlashMat;
+                if (_leftArmRenderer != null) _leftArmRenderer.sharedMaterial = _hitFlashMat;
+                if (_rightArmRenderer != null) _rightArmRenderer.sharedMaterial = _hitFlashMat;
                 _hitFlashTimer = 0.16f;
+                _flinchTimer = FlinchDurationSeconds;
             }
         }
 
@@ -2089,6 +2505,7 @@ namespace ValheimTTT.Server
 
             // Torso
             GameObject torso = CreateVisualPart("Torso", PrimitiveType.Capsule, new Vector3(0f, 1.05f, 0f), new Vector3(0.46f, 0.42f, 0.30f), tunicMat, charLayer);
+            _torsoTransform = torso.transform;
             _torsoRenderer = torso.GetComponent<Renderer>();
 
             // Head + Viking iron helmet
@@ -2106,6 +2523,8 @@ namespace ValheimTTT.Server
             GameObject rightArm = CreateVisualPart("RightArm", PrimitiveType.Cylinder, new Vector3(0.31f, 1.08f, 0f), new Vector3(0.12f, 0.34f, 0.12f), tunicMat, charLayer);
             _leftArm = leftArm.transform;
             _rightArm = rightArm.transform;
+            _leftArmRenderer = leftArm.GetComponent<Renderer>();
+            _rightArmRenderer = rightArm.GetComponent<Renderer>();
 
             // Attach visible held TTT weapon prop to right hand (stripped of ZNetView/ItemDrop/physics)
             AttachHeldWeaponProp(rightArm.transform, weaponPrefabName);
@@ -2158,11 +2577,22 @@ namespace ValheimTTT.Server
                 return;
             }
 
-            GameObject prop = Instantiate(prefab, handParent);
+            Transform? attachChild = prefab.transform.Find("attach");
+            GameObject sourceObj = attachChild != null ? attachChild.gameObject : prefab;
+            GameObject prop = Instantiate(sourceObj, handParent);
             prop.name = $"HeldProp_{weaponPrefabName}";
-            prop.transform.localPosition = new Vector3(0f, -0.35f, 0.28f);
-            prop.transform.localRotation = Quaternion.Euler(75f, 0f, 0f);
-            prop.transform.localScale = Vector3.one * 0.85f;
+            if (attachChild != null)
+            {
+                prop.transform.localPosition = new Vector3(0f, -0.34f, 0.14f);
+                prop.transform.localRotation = Quaternion.Euler(85f, 0f, 0f);
+                prop.transform.localScale = Vector3.one * 0.90f;
+            }
+            else
+            {
+                prop.transform.localPosition = new Vector3(0f, -0.35f, 0.28f);
+                prop.transform.localRotation = Quaternion.Euler(75f, 0f, 0f);
+                prop.transform.localScale = Vector3.one * 0.85f;
+            }
 
             // Strip all gameplay, network, and physics components immediately so prop is purely visual.
             StripComponentAll<ZNetView>(prop);
@@ -2197,6 +2627,8 @@ namespace ValheimTTT.Server
             _ironMat = CreateMat(shader, new Color(0.55f, 0.58f, 0.62f, 1f));
             _leatherMat = CreateMat(shader, new Color(0.32f, 0.22f, 0.14f, 1f));
             _hitFlashMat = CreateMat(shader, new Color(0.95f, 0.2f, 0.2f, 1f));
+            _cryoMat = CreateMat(shader, new Color(0.32f, 0.85f, 0.98f, 1f));
+            _draugrMat = CreateMat(shader, new Color(0.18f, 0.56f, 0.28f, 1f));
             _tunicPalette = new[]
             {
                 CreateMat(shader, new Color(0.26f, 0.38f, 0.52f, 1f)),

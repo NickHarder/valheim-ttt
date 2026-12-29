@@ -39,6 +39,7 @@ namespace ValheimTTT.Config
         public static bool EnableSabotageEvents => Current.EnableSabotageEvents;
         public static float EclipseDurationSeconds => Current.EclipseDurationSeconds;
         public static float EclipseCooldownSeconds => Current.EclipseCooldownSeconds;
+        public static bool EnableMeadHallFeast => Current.EnableMeadHallFeast;
 
         public static event Action<TttConfigSnapshotPacket>? OnEffectiveConfigChanged;
 
@@ -182,7 +183,8 @@ namespace ValheimTTT.Config
                 EnableRoleJackal = src.EnableRoleJackal,
                 EnableSabotageEvents = src.EnableSabotageEvents,
                 EclipseDurationSeconds = src.EclipseDurationSeconds,
-                EclipseCooldownSeconds = src.EclipseCooldownSeconds
+                EclipseCooldownSeconds = src.EclipseCooldownSeconds,
+                EnableMeadHallFeast = src.EnableMeadHallFeast
             };
         }
 

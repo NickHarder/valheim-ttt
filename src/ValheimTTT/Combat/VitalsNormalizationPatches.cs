@@ -312,6 +312,27 @@ namespace ValheimTTT.Combat
             }
         }
 
+        [HarmonyPatch(typeof(Player), nameof(Player.UseStamina), new[] { typeof(float) })]
+        public static class PlayerUseStaminaMutatorPatch
+        {
+            private static bool Prefix(Player __instance, ref float v)
+            {
+                if (!ShouldApplyLocalMutatorPhysics(__instance) || v <= 0f)
+                {
+                    return true;
+                }
+
+                GetActiveMutatorsAndRole(out RoundMutator mutators, out _);
+                if ((mutators & RoundMutator.ForsakenEikthyrRush) != 0)
+                {
+                    v = 0f;
+                    return false;
+                }
+
+                return true;
+            }
+        }
+
         [HarmonyPatch(typeof(Player), nameof(Player.FixedUpdate))]
         public static class PlayerFixedUpdateLowGravityPatch
         {

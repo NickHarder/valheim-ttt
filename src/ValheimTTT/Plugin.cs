@@ -32,6 +32,9 @@ namespace ValheimTTT
         private const float VoiceServerSyncIntervalSeconds = 0.08f;
         private const float RiggedDropTickIntervalSeconds = 0.20f;
         private const float VoiceReachabilityPollIntervalSeconds = 0.50f;
+        private const float ClientChatRateLimitSeconds = 0.25f;
+
+        private static readonly Dictionary<ulong, float> _lastClientChatTimeBySteamId = new Dictionary<ulong, float>();
 
         private readonly Dictionary<uint, ulong> _speakerToSteamId = new Dictionary<uint, ulong>();
         private readonly Dictionary<uint, Player> _speakerPlayerCache = new Dictionary<uint, Player>();
@@ -106,8 +109,10 @@ namespace ValheimTTT
                 BuyMenuModal.Close();
                 ScoreboardModal.Reset();
                 TttQuickCalloutWheel.Reset();
+                ShopTransactionService.CloseDefuseModalSafe();
                 ShopTransactionService.ResetClientSabotageEffects();
                 TttHudOverlay.ResetSabotageAndSpiritUi();
+                SpectatorDronePatches.ExitRavenScoutMode();
                 if (!GUIManager.IsHeadless() && Player.m_localPlayer != null)
                 {
                     HoldingRoomManager.RestoreAndSaveLocalPlayer(Player.m_localPlayer);
@@ -653,6 +658,15 @@ namespace ValheimTTT
                 return;
             }
 
+            float now = Time.realtimeSinceStartup;
+            if (_lastClientChatTimeBySteamId.TryGetValue(senderSteamId, out float lastChat) &&
+                (now - lastChat) < ClientChatRateLimitSeconds)
+            {
+                return;
+            }
+
+            _lastClientChatTimeBySteamId[senderSteamId] = now;
+
             string clean = TttTextSanitizer.SanitizeRichText(message, 240);
             if (string.IsNullOrEmpty(clean))
             {
@@ -858,6 +872,8 @@ namespace ValheimTTT
         {
             CorpseInspectModal.Hide();
             BuyMenuModal.Close();
+            ShopTransactionService.CloseDefuseModalSafe();
+            SpectatorDronePatches.ExitRavenScoutMode();
             SpectatorDronePatches.EnterSpectator(new Vector3(deathX, deathY, deathZ));
             float arenaX = holdX - TttConstants.HoldingRoomOffsetX;
             float arenaZ = holdZ - TttConstants.HoldingRoomOffsetZ;
@@ -1351,8 +1367,11 @@ namespace ValheimTTT
             TttCorpseComponent.ResetLocalTacticalState();
             SilentDeathPatches.ResetLocalDeathLatch();
             HoldingRoomManager.ResetOnShutdown();
+            SpectatorDronePatches.ExitRavenScoutMode();
             SpectatorDronePatches.ExitSpectator();
             CorpseInspectModal.Hide();
+            ShopTransactionService.CloseDefuseModalSafe();
+            _lastClientChatTimeBySteamId.Clear();
             CorpseInspectModal.LocalPlayerRole = TttRole.None;
             BuyMenuModal.Reset();
             ScoreboardModal.Reset();

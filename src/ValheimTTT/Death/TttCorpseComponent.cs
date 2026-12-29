@@ -38,7 +38,7 @@ namespace ValheimTTT.Death
         /// </summary>
         public static readonly HashSet<int> TraitorKnownTrappedCorpses = new HashSet<int>();
 
-        private static readonly List<TttCorpseComponent> ActiveCorpses = new List<TttCorpseComponent>();
+        internal static readonly List<TttCorpseComponent> ActiveCorpses = new List<TttCorpseComponent>();
         private static TttCorpseTacticalManager? _tacticalManager;
         private static bool _eventsWired;
 
@@ -88,6 +88,133 @@ namespace ValheimTTT.Death
             TraitorKnownTrappedCorpses.Clear();
             LocalCarryingBaggedCorpse = false;
             _tacticalManager?.ResetState();
+        }
+
+        public static void WakeCorpsesNear(Vector3 pos, float radius)
+        {
+            if (radius <= 0f || ActiveCorpses.Count == 0)
+            {
+                return;
+            }
+
+            float radiusSq = radius * radius;
+            for (int i = ActiveCorpses.Count - 1; i >= 0; i--)
+            {
+                TttCorpseComponent? corpse = ActiveCorpses[i];
+                if (corpse == null)
+                {
+                    ActiveCorpses.RemoveAt(i);
+                    continue;
+                }
+
+                if ((corpse.transform.position - pos).sqrMagnitude <= radiusSq)
+                {
+                    corpse.WakeRagdollForFall();
+                }
+            }
+        }
+
+        private void WakeRagdollForFall()
+        {
+            _bodiesPutToSleep = false;
+            _spawnTime = Time.time;
+
+            if (_cachedRigidbodies != null)
+            {
+                for (int i = 0; i < _cachedRigidbodies.Length; i++)
+                {
+                    Rigidbody rb = _cachedRigidbodies[i];
+                    if (rb != null)
+                    {
+                        rb.isKinematic = false;
+                        rb.useGravity = true;
+                        rb.WakeUp();
+                    }
+                }
+            }
+        }
+
+        private Rigidbody? FindPelvisRigidbody()
+        {
+            if (_cachedRigidbodies == null || _cachedRigidbodies.Length == 0)
+            {
+                return null;
+            }
+
+            Rigidbody? first = null;
+            for (int i = 0; i < _cachedRigidbodies.Length; i++)
+            {
+                Rigidbody rb = _cachedRigidbodies[i];
+                if (rb == null)
+                {
+                    continue;
+                }
+
+                if (first == null)
+                {
+                    first = rb;
+                }
+
+                string boneName = rb.name;
+                if (!string.IsNullOrEmpty(boneName) &&
+                    (boneName.IndexOf("Hip", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                     boneName.IndexOf("Pelvis", StringComparison.OrdinalIgnoreCase) >= 0))
+                {
+                    return rb;
+                }
+            }
+
+            return first;
+        }
+
+        private void SettleRagdollBodies()
+        {
+            _bodiesPutToSleep = true;
+            if (_cachedRigidbodies == null || _cachedRigidbodies.Length == 0)
+            {
+                return;
+            }
+
+            Rigidbody? pelvisRb = FindPelvisRigidbody();
+            Vector3 pelvisPosBeforeLock = pelvisRb != null ? pelvisRb.position : transform.position;
+
+            for (int i = 0; i < _cachedRigidbodies.Length; i++)
+            {
+                Rigidbody rb = _cachedRigidbodies[i];
+                if (rb != null)
+                {
+                    rb.linearVelocity = Vector3.zero;
+                    rb.angularVelocity = Vector3.zero;
+                    rb.isKinematic = true;
+                    rb.Sleep();
+                }
+            }
+
+            if (pelvisRb != null)
+            {
+                Vector3 offset = pelvisPosBeforeLock - transform.position;
+                if (offset.sqrMagnitude > 1.2f * 1.2f)
+                {
+                    Vector3 targetPos = transform.position + Vector3.up * 0.15f;
+                    Vector3 correction = targetPos - pelvisPosBeforeLock;
+                    int childCount = transform.childCount;
+                    if (childCount > 0)
+                    {
+                        for (int i = 0; i < childCount; i++)
+                        {
+                            Transform child = transform.GetChild(i);
+                            if (child != null)
+                            {
+                                child.position += correction;
+                            }
+                        }
+                    }
+                    else
+                    {
+                        pelvisRb.position = targetPos;
+                    }
+                }
+            }
         }
 
         public static TttCorpseComponent? FindByCorpseUid(int corpseUid)
@@ -378,21 +505,7 @@ namespace ValheimTTT.Death
             }
             if (!_bodiesPutToSleep && Time.time - _spawnTime >= RagdollSleepDelaySeconds)
             {
-                _bodiesPutToSleep = true;
-                if (_cachedRigidbodies != null)
-                {
-                    for (int i = 0; i < _cachedRigidbodies.Length; i++)
-                    {
-                        Rigidbody rb = _cachedRigidbodies[i];
-                        if (rb != null)
-                        {
-                            rb.linearVelocity = Vector3.zero;
-                            rb.angularVelocity = Vector3.zero;
-                            rb.isKinematic = true;
-                            rb.Sleep();
-                        }
-                    }
-                }
+                SettleRagdollBodies();
             }
 
             // Sync authoritative server-side [H] drag position updates onto remote clients.

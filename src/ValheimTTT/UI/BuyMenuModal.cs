@@ -403,6 +403,7 @@ namespace ValheimTTT.UI
             }
 
             bool sabotageEventsEnabled = TttEffectiveConfig.Current.EnableSabotageEvents;
+            bool meadHallFeastEnabled = TttEffectiveConfig.Current.EnableMeadHallFeast;
 
             for (int i = 0; i < catalog.Count; i++)
             {
@@ -421,6 +422,10 @@ namespace ValheimTTT.UI
                 bool disabledBySabotageSetting =
                     string.Equals(item.ItemId, TttShopItemIds.EclipseBlackout, StringComparison.Ordinal) &&
                     !sabotageEventsEnabled;
+                bool disabledByMeadHallSetting =
+                    string.Equals(item.ItemId, TttShopItemIds.PoisonedMead, StringComparison.Ordinal) &&
+                    !meadHallFeastEnabled;
+                bool disabledByServerSetting = disabledBySabotageSetting || disabledByMeadHallSetting;
 
                 int effectiveCost = (hasOverride && overrideEntry.CreditCost >= 0) ? overrideEntry.CreditCost : item.CreditCost;
                 int effectiveMax = (hasOverride && overrideEntry.MaxPerRound >= 0) ? overrideEntry.MaxPerRound : item.MaxPerRound;
@@ -429,7 +434,7 @@ namespace ValheimTTT.UI
                 bool atLimit = effectiveMax > 0 && bought >= effectiveMax;
                 bool canAfford = _credits >= effectiveCost;
                 bool blockedByInventory = !item.IsPassiveFlag && !hasFreeSlot;
-                bool canBuy = !disabledBySabotageSetting && canAfford && !atLimit && !blockedByInventory;
+                bool canBuy = !disabledByServerSetting && canAfford && !atLimit && !blockedByInventory;
 
                 GameObject row = new GameObject($"ShopRow_{item.ItemId}", typeof(RectTransform), typeof(Image), typeof(Button), typeof(LayoutElement));
                 row.transform.SetParent(_listContainer, false);
@@ -460,24 +465,26 @@ namespace ValheimTTT.UI
                 tmp.richText = true;
                 tmp.alignment = TextAlignmentOptions.MidlineLeft;
 
-                string costBadge = disabledBySabotageSetting
+                string costBadge = disabledByServerSetting
                     ? "<color=#888888>[DISABLED]</color>"
                     : atLimit
                         ? (effectiveMax == 1 ? "<color=#888888>[OWNED]</color>" : $"<color=#888888>[LIMIT {bought}/{effectiveMax}]</color>")
                         : canAfford
                             ? $"<color=#FFD24C>[{effectiveCost} CR]</color>"
                             : $"<color=#888888>[{effectiveCost} CR]</color>";
-                string stockSuffix = (!disabledBySabotageSetting && !atLimit && effectiveMax > 1)
+                string stockSuffix = (!disabledByServerSetting && !atLimit && effectiveMax > 1)
                     ? $" <color=#99AABB>({bought}/{effectiveMax})</color>"
                     : string.Empty;
-                string invFullBadge = !disabledBySabotageSetting && blockedByInventory && !atLimit
+                string invFullBadge = !disabledByServerSetting && blockedByInventory && !atLimit
                     ? " <color=#FF4444><b>[INVENTORY FULL — Drop an item first]</b></color>"
                     : string.Empty;
                 string titleColor = canBuy ? "#FFFFFF" : "#888888";
                 string descColor = canBuy ? "#CCCCCC" : "#777777";
                 string liveDesc = disabledBySabotageSetting
                     ? "Sabotage Events are disabled in server config."
-                    : BuildLiveItemDescription(item);
+                    : disabledByMeadHallSetting
+                        ? "Mead Hall Feast is disabled in server config."
+                        : BuildLiveItemDescription(item);
                 tmp.text = $"{costBadge} <color={titleColor}><b>{item.DisplayName}</b></color>{stockSuffix}{invFullBadge}\n<size=12><color={descColor}>{liveDesc}</color></size>";
 
                 _itemRows.Add(row);
@@ -528,8 +535,8 @@ namespace ValheimTTT.UI
             int radarSec = Mathf.RoundToInt(cfg.RadarIntervalSeconds > 0f ? cfg.RadarIntervalSeconds : TttConstants.RadarIntervalSeconds);
             int c4Min = Mathf.RoundToInt(Mathf.Clamp(cfg.C4FuseMinSeconds, 15f, 90f));
             int c4Max = Mathf.RoundToInt(Mathf.Clamp(Mathf.Max(c4Min, cfg.C4FuseMaxSeconds), c4Min, 120f));
-            string disgKey = (TttConfig.Instance?.DisguiserKeyCode ?? KeyCode.B).ToString();
-            string bagKey = (TttConfig.Instance?.CorpseBagKeyCode ?? KeyCode.J).ToString();
+            string disgKey = TttConfig.Instance?.DisguiserKeyLabel ?? "B";
+            string bagKey = TttConfig.Instance?.CorpseBagKeyLabel ?? "J";
 
             switch (item.ItemId)
             {

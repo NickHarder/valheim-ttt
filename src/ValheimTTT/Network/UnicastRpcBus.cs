@@ -57,6 +57,8 @@ namespace ValheimTTT.Network
         public static event Action<string>? OnStripWeaponReceived;
         public static event Action<SabotageSyncPacket>? OnSabotageSyncReceived;
         public static event Action<IReadOnlyList<SpiritEchoEntry>>? OnSpiritEchoReceived;
+        public static event Action<WardPingPacket>? OnWardPingReceived;
+        public static event Action<bool, float, float, float, float>? OnRavenScoutSyncReceived;
 
         // Server-side events (sender SteamID64 resolved server-side from sender peer ID)
         public static event Action<ulong, int, bool>? OnServerSearchCorpse;
@@ -146,6 +148,8 @@ namespace ValheimTTT.Network
             rpc.Register<ZPackage>(TttRpcNames.StripWeapon, HandleClientStripWeapon);
             rpc.Register<ZPackage>(TttRpcNames.SabotageSync, HandleClientSabotageSync);
             rpc.Register<ZPackage>(TttRpcNames.SpiritEcho, HandleClientSpiritEcho);
+            rpc.Register<ZPackage>(TttRpcNames.WardPing, HandleClientWardPing);
+            rpc.Register<ZPackage>(TttRpcNames.RavenScoutSync, HandleClientRavenScoutSync);
 
             if (_roundSummaryRpc == null)
             {
@@ -991,6 +995,9 @@ namespace ValheimTTT.Network
                 pkg.Write(b.IsAlive);
                 pkg.Write(b.WeaponPrefab ?? string.Empty);
                 pkg.Write(b.IsCryoSlowed);
+                pkg.Write(b.AttackPulse);
+                pkg.Write(b.HurtPulse);
+                pkg.Write(b.IsDraugrThrall);
             }
 
             SendToPeer(peerId, TttRpcNames.BotSync, pkg);
@@ -1056,6 +1063,8 @@ namespace ValheimTTT.Network
             pkg.Write(pkt.EclipseActive);
             pkg.Write(pkt.RemainingSeconds);
             pkg.Write(pkt.TriggeredByLabel ?? string.Empty);
+            pkg.Write(pkt.CinderStormActive);
+            pkg.Write(pkt.CinderStormRemainingSeconds);
             SendToPeer(peerId, TttRpcNames.SabotageSync, pkg);
         }
 
@@ -1088,6 +1097,39 @@ namespace ValheimTTT.Network
             }
 
             SendToPeer(peerId, TttRpcNames.SpiritEcho, pkg);
+        }
+
+        public static void SendWardPing(long peerId, WardPingPacket pkt)
+        {
+            if (pkt == null)
+            {
+                return;
+            }
+
+            var pkg = new ZPackage();
+            pkg.Write(pkt.WardUid);
+            pkg.Write(pkt.X);
+            pkg.Write(pkt.Y);
+            pkg.Write(pkt.Z);
+            pkg.Write(pkt.Reason ?? string.Empty);
+            SendToPeer(peerId, TttRpcNames.WardPing, pkg);
+        }
+
+        public static void SendRavenScoutSync(
+            long peerId,
+            bool active,
+            float anchorX,
+            float anchorY,
+            float anchorZ,
+            float durationSeconds)
+        {
+            var pkg = new ZPackage();
+            pkg.Write(active);
+            pkg.Write(anchorX);
+            pkg.Write(anchorY);
+            pkg.Write(anchorZ);
+            pkg.Write(durationSeconds);
+            SendToPeer(peerId, TttRpcNames.RavenScoutSync, pkg);
         }
 
         // ------------------------------------------------------------------
@@ -2068,6 +2110,9 @@ namespace ValheimTTT.Network
                     bool isAlive = pkg.ReadBool();
                     string weaponPrefab = ClampString(pkg.ReadString());
                     bool isCryoSlowed = pkg.ReadBool();
+                    byte attackPulse = pkg.GetPos() < pkg.Size() ? pkg.ReadByte() : (byte)0;
+                    byte hurtPulse = pkg.GetPos() < pkg.Size() ? pkg.ReadByte() : (byte)0;
+                    bool isDraugrThrall = pkg.GetPos() < pkg.Size() && pkg.ReadBool();
                     if (!IsValidCoordinate(posX) || !IsValidCoordinate(posY) ||
                         !IsValidCoordinate(posZ) || !IsValidCoordinate(yaw))
                     {
@@ -2086,7 +2131,10 @@ namespace ValheimTTT.Network
                         IsMoving = isMoving,
                         IsAlive = isAlive,
                         WeaponPrefab = weaponPrefab,
-                        IsCryoSlowed = isCryoSlowed
+                        IsCryoSlowed = isCryoSlowed,
+                        AttackPulse = attackPulse,
+                        HurtPulse = hurtPulse,
+                        IsDraugrThrall = isDraugrThrall
                     });
                 }
 
@@ -2164,7 +2212,9 @@ namespace ValheimTTT.Network
                 bool eclipseActive = pkg.ReadBool();
                 float remainingSeconds = pkg.ReadSingle();
                 string triggeredByLabel = ClampString(pkg.ReadString());
-                if (!IsValidCoordinate(remainingSeconds))
+                bool cinderStormActive = pkg.GetPos() < pkg.Size() && pkg.ReadBool();
+                float cinderStormRemainingSeconds = pkg.GetPos() < pkg.Size() ? pkg.ReadSingle() : 0f;
+                if (!IsValidCoordinate(remainingSeconds) || !IsValidCoordinate(cinderStormRemainingSeconds))
                 {
                     return;
                 }
@@ -2173,7 +2223,9 @@ namespace ValheimTTT.Network
                 {
                     EclipseActive = eclipseActive,
                     RemainingSeconds = remainingSeconds,
-                    TriggeredByLabel = triggeredByLabel
+                    TriggeredByLabel = triggeredByLabel,
+                    CinderStormActive = cinderStormActive,
+                    CinderStormRemainingSeconds = cinderStormRemainingSeconds
                 });
             }
             catch (Exception)
@@ -2214,6 +2266,64 @@ namespace ValheimTTT.Network
                 }
 
                 OnSpiritEchoReceived?.Invoke(entries);
+            }
+            catch (Exception)
+            {
+                // Malformed packet dropped safely.
+            }
+        }
+
+        private static void HandleClientWardPing(long sender, ZPackage pkg)
+        {
+            if (!IsFromServer(sender)) return;
+            if (pkg == null) return;
+
+            try
+            {
+                int wardUid = pkg.ReadInt();
+                float x = pkg.ReadSingle();
+                float y = pkg.ReadSingle();
+                float z = pkg.ReadSingle();
+                string reason = pkg.GetPos() < pkg.Size() ? ClampString(pkg.ReadString()) : string.Empty;
+                if (!IsValidCoordinate(x) || !IsValidCoordinate(y) || !IsValidCoordinate(z))
+                {
+                    return;
+                }
+
+                OnWardPingReceived?.Invoke(new WardPingPacket
+                {
+                    WardUid = wardUid,
+                    X = x,
+                    Y = y,
+                    Z = z,
+                    Reason = reason
+                });
+            }
+            catch (Exception)
+            {
+                // Malformed packet dropped safely.
+            }
+        }
+
+        private static void HandleClientRavenScoutSync(long sender, ZPackage pkg)
+        {
+            if (!IsFromServer(sender)) return;
+            if (pkg == null) return;
+
+            try
+            {
+                bool active = pkg.ReadBool();
+                float anchorX = pkg.ReadSingle();
+                float anchorY = pkg.ReadSingle();
+                float anchorZ = pkg.ReadSingle();
+                float durationSeconds = pkg.ReadSingle();
+                if (!IsValidCoordinate(anchorX) || !IsValidCoordinate(anchorY) ||
+                    !IsValidCoordinate(anchorZ) || !IsValidCoordinate(durationSeconds))
+                {
+                    return;
+                }
+
+                OnRavenScoutSyncReceived?.Invoke(active, anchorX, anchorY, anchorZ, durationSeconds);
             }
             catch (Exception)
             {
@@ -2279,7 +2389,8 @@ namespace ValheimTTT.Network
 
         private static void HandleServerSearchCorpse(long sender, ZPackage pkg)
         {
-            if (!TryAuthenticateServerSender(sender, out ulong steamId) || pkg == null) return;
+            if (pkg == null || pkg.Size() > 4096) return;
+            if (!TryAuthenticateServerSender(sender, out ulong steamId)) return;
 
             try
             {
@@ -2295,7 +2406,8 @@ namespace ValheimTTT.Network
 
         private static void HandleServerSampleDna(long sender, ZPackage pkg)
         {
-            if (!TryAuthenticateServerSender(sender, out ulong steamId) || pkg == null) return;
+            if (pkg == null || pkg.Size() > 4096) return;
+            if (!TryAuthenticateServerSender(sender, out ulong steamId)) return;
 
             try
             {
@@ -2310,7 +2422,8 @@ namespace ValheimTTT.Network
 
         private static void HandleServerShopPurchase(long sender, ZPackage pkg)
         {
-            if (!TryAuthenticateServerSender(sender, out ulong steamId) || pkg == null) return;
+            if (pkg == null || pkg.Size() > 4096) return;
+            if (!TryAuthenticateServerSender(sender, out ulong steamId)) return;
 
             try
             {
@@ -2325,7 +2438,8 @@ namespace ValheimTTT.Network
 
         private static void HandleServerActivateTraitorButton(long sender, ZPackage pkg)
         {
-            if (!TryAuthenticateServerSender(sender, out ulong steamId) || pkg == null) return;
+            if (pkg == null || pkg.Size() > 4096) return;
+            if (!TryAuthenticateServerSender(sender, out ulong steamId)) return;
 
             try
             {
@@ -2340,7 +2454,8 @@ namespace ValheimTTT.Network
 
         private static void HandleServerClientChat(long sender, ZPackage pkg)
         {
-            if (!TryAuthenticateServerSender(sender, out ulong steamId) || pkg == null) return;
+            if (pkg == null || pkg.Size() > 4096) return;
+            if (!TryAuthenticateServerSender(sender, out ulong steamId)) return;
 
             try
             {
@@ -2356,7 +2471,8 @@ namespace ValheimTTT.Network
 
         private static void HandleServerActivateTester(long sender, ZPackage pkg)
         {
-            if (!TryAuthenticateServerSender(sender, out ulong steamId) || pkg == null) return;
+            if (pkg == null || pkg.Size() > 4096) return;
+            if (!TryAuthenticateServerSender(sender, out ulong steamId)) return;
 
             try
             {
@@ -2371,6 +2487,7 @@ namespace ValheimTTT.Network
 
         private static void HandleServerToggleDisguiser(long sender, ZPackage pkg)
         {
+            if (pkg == null || pkg.Size() > 4096) return;
             if (!TryAuthenticateServerSender(sender, out ulong steamId)) return;
 
             try
@@ -2385,7 +2502,8 @@ namespace ValheimTTT.Network
 
         private static void HandleServerDefuseC4(long sender, ZPackage pkg)
         {
-            if (!TryAuthenticateServerSender(sender, out ulong steamId) || pkg == null) return;
+            if (pkg == null || pkg.Size() > 4096) return;
+            if (!TryAuthenticateServerSender(sender, out ulong steamId)) return;
 
             try
             {
@@ -2409,7 +2527,8 @@ namespace ValheimTTT.Network
 
         private static void HandleServerHealStationUse(long sender, ZPackage pkg)
         {
-            if (!TryAuthenticateServerSender(sender, out ulong steamId) || pkg == null) return;
+            if (pkg == null || pkg.Size() > 4096) return;
+            if (!TryAuthenticateServerSender(sender, out ulong steamId)) return;
 
             try
             {
@@ -2424,7 +2543,8 @@ namespace ValheimTTT.Network
 
         private static void HandleServerDeployShopObject(long sender, ZPackage pkg)
         {
-            if (!TryAuthenticateServerSender(sender, out ulong steamId) || pkg == null) return;
+            if (pkg == null || pkg.Size() > 4096) return;
+            if (!TryAuthenticateServerSender(sender, out ulong steamId)) return;
 
             try
             {
@@ -2447,7 +2567,8 @@ namespace ValheimTTT.Network
 
         private static void HandleServerCastMapVote(long sender, ZPackage pkg)
         {
-            if (!TryAuthenticateServerSender(sender, out ulong steamId) || pkg == null) return;
+            if (pkg == null || pkg.Size() > 4096) return;
+            if (!TryAuthenticateServerSender(sender, out ulong steamId)) return;
 
             try
             {
@@ -2462,7 +2583,8 @@ namespace ValheimTTT.Network
 
         private static void HandleServerClientReportDeath(long sender, ZPackage pkg)
         {
-            if (!TryAuthenticateServerSender(sender, out ulong steamId) || pkg == null) return;
+            if (pkg == null || pkg.Size() > 4096) return;
+            if (!TryAuthenticateServerSender(sender, out ulong steamId)) return;
 
             try
             {
@@ -2477,7 +2599,8 @@ namespace ValheimTTT.Network
 
         private static void HandleServerCorpseTactical(long sender, ZPackage pkg)
         {
-            if (!TryAuthenticateServerSender(sender, out ulong steamId) || pkg == null) return;
+            if (pkg == null || pkg.Size() > 4096) return;
+            if (!TryAuthenticateServerSender(sender, out ulong steamId)) return;
 
             try
             {
@@ -2507,12 +2630,13 @@ namespace ValheimTTT.Network
 
         private static void HandleServerSpecialGadget(long sender, ZPackage pkg)
         {
-            if (!TryAuthenticateServerSender(sender, out ulong steamId) || pkg == null) return;
+            if (pkg == null || pkg.Size() > 4096) return;
+            if (!TryAuthenticateServerSender(sender, out ulong steamId)) return;
 
             try
             {
                 byte rawEvt = pkg.ReadByte();
-                if (rawEvt > (byte)SpecialGadgetEvent.TeleporterWarp)
+                if (rawEvt > (byte)SpecialGadgetEvent.DrinkBanquetMead)
                 {
                     return;
                 }
@@ -2537,7 +2661,8 @@ namespace ValheimTTT.Network
 
         private static void HandleServerFireBombDeploy(long sender, ZPackage pkg)
         {
-            if (!TryAuthenticateServerSender(sender, out ulong steamId) || pkg == null) return;
+            if (pkg == null || pkg.Size() > 4096) return;
+            if (!TryAuthenticateServerSender(sender, out ulong steamId)) return;
 
             try
             {
@@ -2559,7 +2684,8 @@ namespace ValheimTTT.Network
 
         private static void HandleServerAdminCommand(long sender, ZPackage pkg)
         {
-            if (!TryAuthenticateServerSender(sender, out ulong steamId) || pkg == null) return;
+            if (pkg == null || pkg.Size() > 4096) return;
+            if (!TryAuthenticateServerSender(sender, out ulong steamId)) return;
 
             try
             {
@@ -2591,7 +2717,8 @@ namespace ValheimTTT.Network
 
         private static void HandleServerMisfirePickupClaim(long sender, ZPackage pkg)
         {
-            if (!TryAuthenticateServerSender(sender, out ulong steamId) || pkg == null) return;
+            if (pkg == null || pkg.Size() > 4096) return;
+            if (!TryAuthenticateServerSender(sender, out ulong steamId)) return;
 
             try
             {
@@ -2607,7 +2734,8 @@ namespace ValheimTTT.Network
 
         private static void HandleServerBotHit(long sender, ZPackage pkg)
         {
-            if (!TryAuthenticateServerSender(sender, out ulong steamId) || pkg == null) return;
+            if (pkg == null || pkg.Size() > 4096) return;
+            if (!TryAuthenticateServerSender(sender, out ulong steamId)) return;
 
             try
             {
@@ -2657,7 +2785,8 @@ namespace ValheimTTT.Network
 
         private static void HandleServerQuickCallout(long sender, ZPackage pkg)
         {
-            if (!TryAuthenticateServerSender(sender, out ulong steamId) || pkg == null) return;
+            if (pkg == null || pkg.Size() > 4096) return;
+            if (!TryAuthenticateServerSender(sender, out ulong steamId)) return;
 
             try
             {
@@ -2674,7 +2803,8 @@ namespace ValheimTTT.Network
 
         private static void HandleServerModeVote(long sender, ZPackage pkg)
         {
-            if (!TryAuthenticateServerSender(sender, out ulong steamId) || pkg == null) return;
+            if (pkg == null || pkg.Size() > 4096) return;
+            if (!TryAuthenticateServerSender(sender, out ulong steamId)) return;
 
             try
             {
@@ -2689,7 +2819,8 @@ namespace ValheimTTT.Network
 
         private static void HandleServerWeaponPickup(long sender, ZPackage pkg)
         {
-            if (!TryAuthenticateServerSender(sender, out ulong steamId) || pkg == null) return;
+            if (pkg == null || pkg.Size() > 4096) return;
+            if (!TryAuthenticateServerSender(sender, out ulong steamId)) return;
 
             try
             {
@@ -2791,7 +2922,26 @@ namespace ValheimTTT.Network
             using var inStream = new MemoryStream(compressed);
             using var gzip = new GZipStream(inStream, CompressionMode.Decompress);
             using var rawStream = new MemoryStream();
-            gzip.CopyTo(rawStream);
+            const int maxDecompressedBytes = 262144;
+            byte[] buffer = new byte[4096];
+            int totalRead = 0;
+            int bytesRead;
+            while ((bytesRead = gzip.Read(buffer, 0, buffer.Length)) > 0)
+            {
+                totalRead += bytesRead;
+                if (totalRead > maxDecompressedBytes)
+                {
+                    return summary;
+                }
+
+                rawStream.Write(buffer, 0, bytesRead);
+            }
+
+            if (rawStream.Length == 0)
+            {
+                return summary;
+            }
+
             rawStream.Position = 0;
 
             using var reader = new BinaryReader(rawStream, Encoding.UTF8);
@@ -2954,6 +3104,9 @@ namespace ValheimTTT.Network
                 writer.Write(snapshot.EnableSabotageEvents);
                 writer.Write(snapshot.EclipseDurationSeconds);
                 writer.Write(snapshot.EclipseCooldownSeconds);
+
+                // Trailing v3.3 fields: Mead Hall Feast toggle
+                writer.Write(snapshot.EnableMeadHallFeast);
             }
 
             return stream.ToArray();
@@ -3104,6 +3257,11 @@ namespace ValheimTTT.Network
                 {
                     snapshot.EclipseCooldownSeconds = eclipseCooldown;
                 }
+            }
+
+            if (stream.Position < stream.Length)
+            {
+                snapshot.EnableMeadHallFeast = reader.ReadBoolean();
             }
 
             return snapshot;

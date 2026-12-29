@@ -29,11 +29,14 @@ namespace ValheimTTT.Server
         };
 
         public const string RandomOptionLabel = "Random";
+        public const float VoteCooldownSeconds = 0.25f;
         private const int MaxExplicitCandidates = 3;
 
         private readonly List<string> _pool = new List<string>(DefaultBuiltInArenas);
         private readonly Dictionary<ulong, int> _votes = new Dictionary<ulong, int>();
         private readonly Dictionary<ulong, int> _modeVotes = new Dictionary<ulong, int>();
+        private readonly Dictionary<ulong, float> _lastMapVoteTimeBySteamId = new Dictionary<ulong, float>();
+        private readonly Dictionary<ulong, float> _lastModeVoteTimeBySteamId = new Dictionary<ulong, float>();
         private TttGameMode[] _modeVoteCandidates = Array.Empty<TttGameMode>();
 
         public IReadOnlyList<string> Pool => _pool;
@@ -130,6 +133,7 @@ namespace ValheimTTT.Server
             {
                 IsVoteOpen = false;
                 _votes.Clear();
+                _lastMapVoteTimeBySteamId.Clear();
                 CandidateArenas = Array.Empty<string>();
                 if (!preserveProgress)
                 {
@@ -191,6 +195,7 @@ namespace ValheimTTT.Server
         public void StartModeVote(string? allowedModesCsv, TttGameMode currentMode)
         {
             _modeVotes.Clear();
+            _lastModeVoteTimeBySteamId.Clear();
             List<TttGameMode> allowed = ParseAllowedGameModes(allowedModesCsv);
             if (allowed.Count >= 2)
             {
@@ -205,7 +210,7 @@ namespace ValheimTTT.Server
             }
         }
 
-        public bool CastModeVote(ulong steamId, int optionIndex)
+        public bool CastModeVote(ulong steamId, int optionIndex, float nowWorldTime = -1f)
         {
             if (steamId == 0UL ||
                 !IsModeVoteOpen ||
@@ -215,7 +220,24 @@ namespace ValheimTTT.Server
                 return false;
             }
 
+            if (_modeVotes.TryGetValue(steamId, out int existingOption) && existingOption == optionIndex)
+            {
+                return false;
+            }
+
+            if (nowWorldTime >= 0f &&
+                _lastModeVoteTimeBySteamId.TryGetValue(steamId, out float lastVoteTime) &&
+                (nowWorldTime - lastVoteTime) < VoteCooldownSeconds)
+            {
+                return false;
+            }
+
             _modeVotes[steamId] = optionIndex;
+            if (nowWorldTime >= 0f)
+            {
+                _lastModeVoteTimeBySteamId[steamId] = nowWorldTime;
+            }
+
             return true;
         }
 
@@ -313,6 +335,7 @@ namespace ValheimTTT.Server
         {
             IsModeVoteOpen = false;
             _modeVotes.Clear();
+            _lastModeVoteTimeBySteamId.Clear();
             _modeVoteCandidates = Array.Empty<TttGameMode>();
         }
 
@@ -438,6 +461,7 @@ namespace ValheimTTT.Server
         {
             RoundsPlayedOnCurrentArena++;
             _votes.Clear();
+            _lastMapVoteTimeBySteamId.Clear();
             LastWinningArena = string.Empty;
 
             if (RoundsPlayedOnCurrentArena >= RoundsPerArena && EnableMapVote && _pool.Count >= 2)
@@ -454,7 +478,12 @@ namespace ValheimTTT.Server
             return GetCurrentState();
         }
 
-        public bool TryCastVote(ulong steamId, int optionIndex, out MapVoteStatePacket updatedState)
+        public bool TryCastVote(ulong steamId, int optionIndex, float nowWorldTime = -1f)
+        {
+            return TryCastVote(steamId, optionIndex, out _, nowWorldTime);
+        }
+
+        public bool TryCastVote(ulong steamId, int optionIndex, out MapVoteStatePacket updatedState, float nowWorldTime = -1f)
         {
             if (steamId == 0UL ||
                 !IsVoteOpen ||
@@ -465,7 +494,26 @@ namespace ValheimTTT.Server
                 return false;
             }
 
+            if (_votes.TryGetValue(steamId, out int existingOption) && existingOption == optionIndex)
+            {
+                updatedState = GetCurrentState();
+                return false;
+            }
+
+            if (nowWorldTime >= 0f &&
+                _lastMapVoteTimeBySteamId.TryGetValue(steamId, out float lastVoteTime) &&
+                (nowWorldTime - lastVoteTime) < VoteCooldownSeconds)
+            {
+                updatedState = GetCurrentState();
+                return false;
+            }
+
             _votes[steamId] = optionIndex;
+            if (nowWorldTime >= 0f)
+            {
+                _lastMapVoteTimeBySteamId[steamId] = nowWorldTime;
+            }
+
             updatedState = GetCurrentState();
             return true;
         }
@@ -510,6 +558,7 @@ namespace ValheimTTT.Server
 
                 IsVoteOpen = false;
                 _votes.Clear();
+                _lastMapVoteTimeBySteamId.Clear();
                 CandidateArenas = Array.Empty<string>();
                 LastWinningArena = chosen;
                 RoundsPlayedOnCurrentArena = 0;
@@ -572,6 +621,7 @@ namespace ValheimTTT.Server
         {
             IsVoteOpen = false;
             _votes.Clear();
+            _lastMapVoteTimeBySteamId.Clear();
             CandidateArenas = Array.Empty<string>();
             CloseModeVote();
         }
@@ -581,6 +631,7 @@ namespace ValheimTTT.Server
             RoundsPlayedOnCurrentArena = 0;
             IsVoteOpen = false;
             _votes.Clear();
+            _lastMapVoteTimeBySteamId.Clear();
             CandidateArenas = Array.Empty<string>();
             LastWinningArena = string.Empty;
             CloseModeVote();

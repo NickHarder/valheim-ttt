@@ -61,6 +61,8 @@ namespace ValheimTTT.Core
         public const string StripWeapon = "TTT_StripWeapon";
         public const string SabotageSync = "TTT_SabotageSync";
         public const string SpiritEcho = "TTT_SpiritEcho";
+        public const string WardPing = "TTT_WardPing";
+        public const string RavenScoutSync = "TTT_RavenScoutSync";
     }
 
     public static class TttZdoKeys
@@ -97,6 +99,9 @@ namespace ValheimTTT.Core
         public const string GoldenCrossbow = "TTT_GoldenCrossbow";
         public const string FrostCrossbow = "TTT_FrostCrossbow";
         public const string EclipseBlackout = "TTT_EclipseBlackout";
+        public const string WardStone = "TTT_WardStone";
+        public const string PoisonedMead = "TTT_PoisonedMead";
+        public const string OdinRavenHorn = "TTT_OdinRavenHorn";
     }
 
     public static class TttWeaponIds
@@ -124,7 +129,7 @@ namespace ValheimTTT.Core
     {
         public const string PluginGuid = "com.valheimttt.mod";
         public const string PluginName = "ValheimTTT";
-        public const string PluginVersion = "3.2.0";
+        public const string PluginVersion = "3.3.0";
         public const float DefaultArenaCenterX = -4096f;
         public const float DefaultArenaCenterZ = -4096f;
         public const float ArenaElevationY = 5600f;
@@ -218,6 +223,14 @@ namespace ValheimTTT.Core
         public float HunterDaggerReadyAt { get; set; }
         public float HunterSmokeNextAt { get; set; }
         public float CryoSlowUntil { get; set; }
+        public bool HasDrunkBanquetMead { get; set; }
+        public ulong PoisonedByMeadBrewerSteamId { get; set; }
+        public float MeadPoisonActivateWorldTime { get; set; }
+        public float MeadPoisonEndWorldTime { get; set; }
+        public float NextMeadPoisonTickWorldTime { get; set; }
+        public int RavenHornUsesRemaining { get; set; }
+        public float RavenScoutActiveUntilWorldTime { get; set; }
+        public float RavenHornCooldownUntilWorldTime { get; set; }
 
         public void ResetRoundCapabilities()
         {
@@ -229,6 +242,14 @@ namespace ValheimTTT.Core
             HunterDaggerReadyAt = 0f;
             HunterSmokeNextAt = 0f;
             CryoSlowUntil = 0f;
+            HasDrunkBanquetMead = false;
+            PoisonedByMeadBrewerSteamId = 0UL;
+            MeadPoisonActivateWorldTime = 0f;
+            MeadPoisonEndWorldTime = 0f;
+            NextMeadPoisonTickWorldTime = 0f;
+            RavenHornUsesRemaining = 0;
+            RavenScoutActiveUntilWorldTime = 0f;
+            RavenHornCooldownUntilWorldTime = 0f;
         }
     }
 
@@ -289,6 +310,17 @@ namespace ValheimTTT.Core
         public bool EclipseActive { get; set; }
         public float RemainingSeconds { get; set; }
         public string TriggeredByLabel { get; set; } = string.Empty;
+        public bool CinderStormActive { get; set; }
+        public float CinderStormRemainingSeconds { get; set; }
+    }
+
+    public sealed class WardPingPacket
+    {
+        public int WardUid { get; set; }
+        public float X { get; set; }
+        public float Y { get; set; }
+        public float Z { get; set; }
+        public string Reason { get; set; } = string.Empty;
     }
 
     public sealed class SpiritEchoEntry
@@ -485,6 +517,7 @@ namespace ValheimTTT.Core
         public bool EnableSabotageEvents { get; set; } = true;
         public float EclipseDurationSeconds { get; set; } = 20f;
         public float EclipseCooldownSeconds { get; set; } = 60f;
+        public bool EnableMeadHallFeast { get; set; } = true;
     }
 
     public sealed class MidRoundRespawnPacket
@@ -525,6 +558,9 @@ namespace ValheimTTT.Core
         public bool IsAlive { get; set; }
         public string WeaponPrefab { get; set; } = string.Empty;
         public bool IsCryoSlowed { get; set; }
+        public byte AttackPulse { get; set; }
+        public byte HurtPulse { get; set; }
+        public bool IsDraugrThrall { get; set; }
     }
 
     public sealed class BotHitRequestPacket

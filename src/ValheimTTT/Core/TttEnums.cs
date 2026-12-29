@@ -79,7 +79,10 @@ namespace ValheimTTT.Core
         LowGravityValkyrieLeap = 1 << 1,
         NiflheimDenseMist = 1 << 2,
         DoubleTraitorsParanoia = 1 << 3,
-        SpeedHaste = 1 << 4
+        SpeedHaste = 1 << 4,
+        AshlandsCinderStorm = 1 << 5,
+        ForsakenEikthyrRush = 1 << 6,
+        DraugrValkyriePact = 1 << 7
     }
 
     public enum WorldActivationMode : byte
@@ -184,7 +187,9 @@ namespace ValheimTTT.Core
         MisfireTriggerCheck = 0,
         GoldenJudgmentShot = 1,
         TeleporterMark = 2,
-        TeleporterWarp = 3
+        TeleporterWarp = 3,
+        OdinRavenScout = 4,
+        DrinkBanquetMead = 5
     }
 
     public enum AdminCommandType : byte

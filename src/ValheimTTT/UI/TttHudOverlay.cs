@@ -60,21 +60,78 @@ namespace ValheimTTT.UI
         private static string _toastMessage = string.Empty;
         private static float _toastUntilTime;
 
-        // 3D World-to-Screen Overlays (Traitors, DNA, Radar, Medium Spirit Echoes)
+        // 3D World-to-Screen Overlays (Traitors, DNA, Radar, Medium Spirit Echoes, Detective Ward Pings)
+        private struct ActiveWardPing
+        {
+            public int WardUid;
+            public Vector3 Position;
+            public float ExpiresAtUnscaledTime;
+        }
+
+        private const float WardPingDisplaySeconds = 6.0f;
+        private const int MaxActiveWardPings = 16;
+
         private static readonly HashSet<ulong> FellowTraitorIds = new HashSet<ulong>();
         private static bool _hasDnaPingPos;
         private static Vector3 _dnaPingWorldPos;
         private static float _dnaPingRemainingSec;
         private static readonly List<RadarBlipInfo> RadarBlips = new List<RadarBlipInfo>();
         private static float _radarPingTimestamp = -1000f;
+        private static readonly List<ActiveWardPing> ActiveWardPings = new List<ActiveWardPing>(8);
 
-        // Fenrir Eclipse Blackout Sabotage & Medium Spirit Echo State
+        // Fenrir Eclipse Blackout, Ashlands Cinder Storm & Medium Spirit Echo State
         private const float SpiritEchoDisplaySeconds = 11.5f;
+        private const int MaxSpiritWispPoolSize = 16;
+        private const float SpiritWispBaseHeightMeters = 1.2f;
+        private const float SpiritWispBobAmplitudeMeters = 0.16f;
+        private const float SpiritWispBobSpeed = 2.4f;
+
         private static bool _eclipseActive;
         private static float _eclipseEndUnscaledTime;
         private static string _eclipseTriggeredBy = string.Empty;
+        private static bool _cinderStormActive;
+        private static float _cinderStormEndUnscaledTime;
         private static readonly List<SpiritEchoEntry> SpiritEchoes = new List<SpiritEchoEntry>(16);
         private static float _spiritEchoReceivedTime = -1000f;
+        private static readonly List<GameObject> SpiritWispPool = new List<GameObject>(16);
+        private static readonly List<Vector3> SpiritWispBasePositions = new List<Vector3>(16);
+        private static Material? _spiritWispMaterial;
+
+        // Zero-GC World Marker & Banner String Caches
+        private static readonly Dictionary<int, string> _c4LabelCache = new Dictionary<int, string>(64);
+        private static readonly Dictionary<int, string> _radarBlipLabelCache = new Dictionary<int, string>(128);
+        private static readonly Dictionary<long, string> _spiritEchoLabelCache = new Dictionary<long, string>(128);
+        private static readonly Dictionary<int, string> _wardPingLabelCache = new Dictionary<int, string>(64);
+
+        private static int _lastDnaMarkerDistMeters = -1;
+        private static int _lastDnaMarkerRemainingSec = -1;
+        private static string _cachedDnaMarkerLabel = string.Empty;
+
+        private static int _lastEclipseBannerSec = -1;
+        private static string _lastEclipseBannerTrigger = string.Empty;
+        private static string _cachedEclipseBannerText = string.Empty;
+
+        private static int _lastCinderStormBannerSec = -1;
+        private static string _cachedCinderStormBannerText = string.Empty;
+
+        private static int _lastRavenScoutBannerSec = -1;
+        private static string _cachedRavenScoutBannerText = string.Empty;
+
+        private static int _lastDormantHintKeybindRev = -1;
+        private static string _cachedDormantHintText = string.Empty;
+
+        private static int _lastWaitBannerPlayers = -1;
+        private static int _lastWaitBannerMinPlayers = -1;
+        private static int _lastWaitBannerKeybindRev = -1;
+        private static string _cachedWaitBannerText = string.Empty;
+
+        private static int _lastBlindTenths = -1;
+        private static string _cachedBlindBannerText = string.Empty;
+
+        private static int _lastPromptC4Fuse = -1;
+        private static string _cachedC4Prompt = string.Empty;
+        private static int _lastPromptHealPoolHp = -1;
+        private static string _cachedHealStationPrompt = string.Empty;
 
         // Cached Role Reveal 2D Audio
         private static AudioSource? _roleAudio2D;
@@ -195,10 +252,39 @@ namespace ValheimTTT.UI
             _radarPingTimestamp = -1000f;
             FellowTraitorIds.Clear();
             RadarBlips.Clear();
+            ActiveWardPings.Clear();
             ResetSabotageAndSpiritUi();
+            DestroyAllSpiritWispOrbs();
             _c4Scratch.Clear();
             _traitorBotScratch.Clear();
             _sanitizedWorldNames.Clear();
+            _c4LabelCache.Clear();
+            _radarBlipLabelCache.Clear();
+            _spiritEchoLabelCache.Clear();
+            _wardPingLabelCache.Clear();
+
+            _lastDnaMarkerDistMeters = -1;
+            _lastDnaMarkerRemainingSec = -1;
+            _cachedDnaMarkerLabel = string.Empty;
+            _lastEclipseBannerSec = -1;
+            _lastEclipseBannerTrigger = string.Empty;
+            _cachedEclipseBannerText = string.Empty;
+            _lastCinderStormBannerSec = -1;
+            _cachedCinderStormBannerText = string.Empty;
+            _lastRavenScoutBannerSec = -1;
+            _cachedRavenScoutBannerText = string.Empty;
+            _lastDormantHintKeybindRev = -1;
+            _cachedDormantHintText = string.Empty;
+            _lastWaitBannerPlayers = -1;
+            _lastWaitBannerMinPlayers = -1;
+            _lastWaitBannerKeybindRev = -1;
+            _cachedWaitBannerText = string.Empty;
+            _lastBlindTenths = -1;
+            _cachedBlindBannerText = string.Empty;
+            _lastPromptC4Fuse = -1;
+            _cachedC4Prompt = string.Empty;
+            _lastPromptHealPoolHp = -1;
+            _cachedHealStationPrompt = string.Empty;
 
             _lastPillMode = (TttGameMode)255;
             _lastPillMutators = (RoundMutator)ushort.MaxValue;
@@ -263,6 +349,8 @@ namespace ValheimTTT.UI
             UnicastRpcBus.OnSabotageSyncReceived += ApplySabotageSync;
             UnicastRpcBus.OnSpiritEchoReceived -= ApplySpiritEchoSync;
             UnicastRpcBus.OnSpiritEchoReceived += ApplySpiritEchoSync;
+            UnicastRpcBus.OnWardPingReceived -= ApplyWardPing;
+            UnicastRpcBus.OnWardPingReceived += ApplyWardPing;
             TttEffectiveConfig.OnEffectiveConfigChanged += OnEffectiveConfigChanged;
             ReticleHealthBracketPatches.WireEvents();
             ShopTransactionService.WireEvents();
@@ -316,6 +404,11 @@ namespace ValheimTTT.UI
             _role = role;
             _credits = credits;
             _voiceStatus = string.IsNullOrWhiteSpace(voiceStatus) ? "IDLE" : voiceStatus;
+            if (_roundState.LocalIsDead || _role != TttRole.Medium)
+            {
+                HideAllSpiritWispOrbs();
+            }
+
             FirstPersonEnforcerPatches.IsSpectating = _roundState.LocalIsDead;
         }
 
@@ -369,17 +462,81 @@ namespace ValheimTTT.UI
 
         public static void ApplySabotageSync(SabotageSyncPacket pkt)
         {
-            if (pkt == null || !pkt.EclipseActive || pkt.RemainingSeconds <= 0.01f)
+            if (pkt == null)
             {
                 _eclipseActive = false;
                 _eclipseEndUnscaledTime = 0f;
                 _eclipseTriggeredBy = string.Empty;
+                _cinderStormActive = false;
+                _cinderStormEndUnscaledTime = 0f;
                 return;
             }
 
-            _eclipseActive = true;
-            _eclipseEndUnscaledTime = SafeUnscaledTime() + pkt.RemainingSeconds;
-            _eclipseTriggeredBy = TttTextSanitizer.SanitizeRichText(pkt.TriggeredByLabel, 48);
+            float now = SafeUnscaledTime();
+
+            if (!pkt.EclipseActive || pkt.RemainingSeconds <= 0.01f)
+            {
+                _eclipseActive = false;
+                _eclipseEndUnscaledTime = 0f;
+                _eclipseTriggeredBy = string.Empty;
+            }
+            else
+            {
+                _eclipseActive = true;
+                _eclipseEndUnscaledTime = now + pkt.RemainingSeconds;
+                _eclipseTriggeredBy = TttTextSanitizer.SanitizeRichText(pkt.TriggeredByLabel, 48);
+            }
+
+            if (!pkt.CinderStormActive || pkt.CinderStormRemainingSeconds <= 0.01f)
+            {
+                _cinderStormActive = false;
+                _cinderStormEndUnscaledTime = 0f;
+            }
+            else
+            {
+                _cinderStormActive = true;
+                _cinderStormEndUnscaledTime = now + pkt.CinderStormRemainingSeconds;
+            }
+        }
+
+        public static void ApplyWardPing(WardPingPacket pkt)
+        {
+            if (pkt == null)
+            {
+                return;
+            }
+
+            float expiresAt = SafeUnscaledTime() + WardPingDisplaySeconds;
+            Vector3 pos = new Vector3(pkt.X, pkt.Y, pkt.Z);
+
+            if (pkt.WardUid != 0)
+            {
+                for (int i = 0; i < ActiveWardPings.Count; i++)
+                {
+                    if (ActiveWardPings[i].WardUid == pkt.WardUid)
+                    {
+                        ActiveWardPings[i] = new ActiveWardPing
+                        {
+                            WardUid = pkt.WardUid,
+                            Position = pos,
+                            ExpiresAtUnscaledTime = expiresAt
+                        };
+                        return;
+                    }
+                }
+            }
+
+            if (ActiveWardPings.Count >= MaxActiveWardPings)
+            {
+                ActiveWardPings.RemoveAt(0);
+            }
+
+            ActiveWardPings.Add(new ActiveWardPing
+            {
+                WardUid = pkt.WardUid,
+                Position = pos,
+                ExpiresAtUnscaledTime = expiresAt
+            });
         }
 
         public static void ApplySpiritEchoSync(IReadOnlyList<SpiritEchoEntry> entries)
@@ -398,6 +555,7 @@ namespace ValheimTTT.UI
             }
 
             _spiritEchoReceivedTime = SpiritEchoes.Count > 0 ? SafeUnscaledTime() : -1000f;
+            SyncSpiritWispOrbs();
         }
 
         public static void ResetSabotageAndSpiritUi()
@@ -405,8 +563,193 @@ namespace ValheimTTT.UI
             _eclipseActive = false;
             _eclipseEndUnscaledTime = 0f;
             _eclipseTriggeredBy = string.Empty;
+            _cinderStormActive = false;
+            _cinderStormEndUnscaledTime = 0f;
             SpiritEchoes.Clear();
             _spiritEchoReceivedTime = -1000f;
+            ActiveWardPings.Clear();
+            HideAllSpiritWispOrbs();
+        }
+
+        private static bool CanManageSceneVisuals()
+        {
+            try
+            {
+                return _instance != null && !GUIManager.IsHeadless();
+            }
+            catch
+            {
+                return false;
+            }
+        }
+
+        private static void SyncSpiritWispOrbs()
+        {
+            if (!CanManageSceneVisuals())
+            {
+                SpiritWispBasePositions.Clear();
+                return;
+            }
+
+            try
+            {
+                bool shouldShow = _role == TttRole.Medium &&
+                                  !_roundState.LocalIsDead &&
+                                  _roundState.Phase == RoundPhase.Active &&
+                                  SpiritEchoes.Count > 0;
+                if (!shouldShow)
+                {
+                    HideAllSpiritWispOrbs();
+                    return;
+                }
+
+                SpiritWispBasePositions.Clear();
+                int count = Math.Min(SpiritEchoes.Count, MaxSpiritWispPoolSize);
+
+                for (int i = 0; i < count; i++)
+                {
+                    GameObject orb = GetOrCreateSpiritWispOrb(i);
+                    SpiritEchoEntry entry = SpiritEchoes[i];
+                    Vector3 basePos = new Vector3(entry.X, entry.Y + SpiritWispBaseHeightMeters, entry.Z);
+                    SpiritWispBasePositions.Add(basePos);
+                    orb.transform.position = basePos;
+                    if (!orb.activeSelf)
+                    {
+                        orb.SetActive(true);
+                    }
+                }
+
+                for (int i = count; i < SpiritWispPool.Count; i++)
+                {
+                    GameObject? orb = SpiritWispPool[i];
+                    if (orb != null && orb.activeSelf)
+                    {
+                        orb.SetActive(false);
+                    }
+                }
+            }
+            catch
+            {
+                // Ignore scene visual creation failures in headless/unit-test contexts.
+            }
+        }
+
+        private static GameObject GetOrCreateSpiritWispOrb(int index)
+        {
+            while (SpiritWispPool.Count <= index)
+            {
+                SpiritWispPool.Add(null!);
+            }
+
+            GameObject? existing = SpiritWispPool[index];
+            if (existing != null)
+            {
+                return existing;
+            }
+
+            var root = new GameObject($"TTT_SpiritWispOrb_{index}");
+            if (_instance != null)
+            {
+                root.transform.SetParent(_instance.transform, false);
+            }
+
+            GameObject sphere = GameObject.CreatePrimitive(PrimitiveType.Sphere);
+            sphere.name = "WispSphere";
+            sphere.transform.SetParent(root.transform, false);
+            sphere.transform.localPosition = Vector3.zero;
+            sphere.transform.localScale = new Vector3(0.24f, 0.24f, 0.24f);
+
+            Collider? col = sphere.GetComponent<Collider>();
+            if (col != null)
+            {
+                Destroy(col);
+            }
+
+            Renderer? r = sphere.GetComponent<Renderer>();
+            if (r != null)
+            {
+                if (_spiritWispMaterial == null)
+                {
+                    Shader? shader = Shader.Find("Sprites/Default")
+                        ?? Shader.Find("Unlit/Color")
+                        ?? Shader.Find("Standard");
+                    if (shader != null)
+                    {
+                        _spiritWispMaterial = new Material(shader);
+                        _spiritWispMaterial.color = new Color(0.32f, 0.94f, 1.0f, 0.92f);
+                        if (_spiritWispMaterial.HasProperty("_EmissionColor"))
+                        {
+                            _spiritWispMaterial.EnableKeyword("_EMISSION");
+                            _spiritWispMaterial.SetColor("_EmissionColor", new Color(0.25f, 0.92f, 1.0f) * 1.8f);
+                        }
+                    }
+                }
+
+                if (_spiritWispMaterial != null)
+                {
+                    r.sharedMaterial = _spiritWispMaterial;
+                }
+
+                r.shadowCastingMode = UnityEngine.Rendering.ShadowCastingMode.Off;
+                r.receiveShadows = false;
+            }
+
+            Light light = root.AddComponent<Light>();
+            light.type = LightType.Point;
+            light.color = new Color(0.28f, 0.92f, 1.0f, 1f);
+            light.range = 4.5f;
+            light.intensity = 1.45f;
+            light.shadows = LightShadows.None;
+
+            SpiritWispPool[index] = root;
+            return root;
+        }
+
+        private static void HideAllSpiritWispOrbs()
+        {
+            SpiritWispBasePositions.Clear();
+            if (SpiritWispPool.Count == 0)
+            {
+                return;
+            }
+
+            try
+            {
+                for (int i = 0; i < SpiritWispPool.Count; i++)
+                {
+                    GameObject? orb = SpiritWispPool[i];
+                    if (orb != null && orb.activeSelf)
+                    {
+                        orb.SetActive(false);
+                    }
+                }
+            }
+            catch
+            {
+                // Ignore in non-Unity test environments.
+            }
+        }
+
+        private static void DestroyAllSpiritWispOrbs()
+        {
+            SpiritWispBasePositions.Clear();
+            try
+            {
+                for (int i = 0; i < SpiritWispPool.Count; i++)
+                {
+                    GameObject? orb = SpiritWispPool[i];
+                    if (orb != null)
+                    {
+                        Destroy(orb);
+                    }
+                }
+            }
+            catch
+            {
+                // Ignore in non-Unity test environments.
+            }
+
+            SpiritWispPool.Clear();
         }
 
         private static void OnRoleAssigned(RoleAssignmentPacket pkt)
@@ -430,6 +773,11 @@ namespace ValheimTTT.UI
                 {
                     FellowTraitorIds.Add(pkt.FellowTraitorSteamIds[i]);
                 }
+            }
+
+            if (_role != TttRole.Medium)
+            {
+                HideAllSpiritWispOrbs();
             }
 
             _bannerRole = pkt.Role;
@@ -557,7 +905,7 @@ namespace ValheimTTT.UI
         {
             if (role == TttRole.Infected)
             {
-                string radioKey = TttConfig.Instance?.TraitorRadioPushToTalkKey.Value ?? "G";
+                string radioKey = TttConfig.Instance?.TraitorRadioPttKeyLabel ?? "G";
                 return TttEffectiveConfig.Current.TraitorRadioEnabled
                     ? $"DRAUGR INFECTED — Infect all Survivors! [{radioKey}] Hive Radio"
                     : "DRAUGR INFECTED — Infect all Survivors!";
@@ -665,11 +1013,11 @@ namespace ValheimTTT.UI
         private static string BuildRoleBannerHotkeys(TttRole role, TttGameMode mode)
         {
             TttConfig? cfg = TttConfig.Instance;
-            string buyKey = (cfg?.BuyMenuKeyCode ?? KeyCode.M).ToString();
-            string disgKey = (cfg?.DisguiserKeyCode ?? KeyCode.B).ToString();
-            string calloutKey = (cfg?.CalloutWheelKeyCode ?? KeyCode.Z).ToString();
-            string helpKey = (cfg?.HelpKeyCode ?? KeyCode.F1).ToString();
-            string radioKey = (cfg?.TraitorRadioPttKeyCode ?? KeyCode.G).ToString();
+            string buyKey = cfg?.BuyMenuKeyLabel ?? "M";
+            string disgKey = cfg?.DisguiserKeyLabel ?? "B";
+            string calloutKey = cfg?.CalloutWheelKeyLabel ?? "Z";
+            string helpKey = cfg?.HelpKeyLabel ?? "F1";
+            string radioKey = cfg?.TraitorRadioPttKeyLabel ?? "G";
 
             var parts = new List<string>(5);
             bool shopMode = mode == TttGameMode.ClassicTtt || mode == TttGameMode.JackalHunt;
@@ -762,6 +1110,11 @@ namespace ValheimTTT.UI
                 VikingArsenalFactory.ClearAllSmokeClouds();
             }
 
+            if (pkt.LocalIsDead || _role != TttRole.Medium)
+            {
+                HideAllSpiritWispOrbs();
+            }
+
             FirstPersonEnforcerPatches.IsSpectating = pkt.LocalIsDead;
         }
 
@@ -806,7 +1159,10 @@ namespace ValheimTTT.UI
             if (expired)
             {
                 _hasDnaPingPos = false;
-                _dnaStatus = "DNA Trace Expired";
+                _lastDnaMarkerDistMeters = -1;
+                _lastDnaMarkerRemainingSec = -1;
+                _cachedDnaMarkerLabel = string.Empty;
+                _dnaStatus = "<color=#55B6FF>DNA Trace Expired</color>";
                 _dnaStatusUntilTime = Time.unscaledTime + 4f;
                 NotifyToast("DNA Trace Expired", 3.0f);
                 return;
@@ -820,7 +1176,7 @@ namespace ValheimTTT.UI
             float dist = local != null
                 ? Vector3.Distance(local.transform.position, _dnaPingWorldPos)
                 : 0f;
-            _dnaStatus = $"DNA Ping: {dist:0}m ({remainingSec:0}s)";
+            _dnaStatus = $"<color=#55B6FF>DNA Ping: {dist:0}m ({remainingSec:0}s)</color>";
             _dnaStatusUntilTime = Time.unscaledTime + 6f;
         }
 
@@ -852,8 +1208,46 @@ namespace ValheimTTT.UI
             WireEvents();
         }
 
+        private void Update()
+        {
+            if (SpiritWispBasePositions.Count == 0)
+            {
+                return;
+            }
+
+            if (!IsEnabled ||
+                _role != TttRole.Medium ||
+                _roundState.LocalIsDead ||
+                _roundState.Phase != RoundPhase.Active ||
+                (Time.unscaledTime - _spiritEchoReceivedTime) >= SpiritEchoDisplaySeconds)
+            {
+                HideAllSpiritWispOrbs();
+                return;
+            }
+
+            float now = Time.unscaledTime;
+            int count = Math.Min(SpiritWispBasePositions.Count, SpiritWispPool.Count);
+            for (int i = 0; i < count; i++)
+            {
+                GameObject? orb = SpiritWispPool[i];
+                if (orb != null && orb.activeSelf)
+                {
+                    Vector3 basePos = SpiritWispBasePositions[i];
+                    float bobY = Mathf.Sin(now * SpiritWispBobSpeed + i * 1.15f) * SpiritWispBobAmplitudeMeters;
+                    orb.transform.position = new Vector3(basePos.x, basePos.y + bobY, basePos.z);
+                }
+            }
+        }
+
         private void OnDestroy()
         {
+            DestroyAllSpiritWispOrbs();
+            if (_spiritWispMaterial != null)
+            {
+                Destroy(_spiritWispMaterial);
+                _spiritWispMaterial = null;
+            }
+
             if (_bgTex != null)
             {
                 Destroy(_bgTex);
@@ -1051,6 +1445,8 @@ namespace ValheimTTT.UI
             if (Event.current != null && Event.current.type == EventType.Repaint)
             {
                 DrawEclipseBlackoutOverlay();
+                DrawCinderStormOverlay();
+                DrawRavenScoutBanner();
                 DrawMurderBlindOverlay();
                 DrawWorldMarkers();
                 DrawCrosshairHitmarker();
@@ -1094,14 +1490,18 @@ namespace ValheimTTT.UI
             Color prev = GUI.color;
             GUI.color = new Color(1f, 1f, 1f, alpha);
 
-            string hostKey = (TttConfig.Instance?.HostMenuKeyCode ?? KeyCode.F6).ToString();
+            if (_lastDormantHintKeybindRev != _keybindRevision || string.IsNullOrEmpty(_cachedDormantHintText))
+            {
+                _lastDormantHintKeybindRev = _keybindRevision;
+                string hostKey = TttConfig.Instance?.HostMenuKeyLabel ?? "F6";
+                _cachedDormantHintText =
+                    $"<color=#CFD8E3>ValheimTTT dormant — Press <color=#FFD24C><b>[{hostKey}]</b></color> or type <color=#66D2FF><b>/ttt enable</b></color> to start TTT</color>";
+            }
+
             float w = Mathf.Min(560f, Screen.width - 40f);
             const float h = 32f;
             Rect rect = new Rect((Screen.width - w) * 0.5f, 18f, w, h);
-            GUI.Box(
-                rect,
-                $"<color=#CFD8E3>ValheimTTT dormant — Press <color=#FFD24C><b>[{hostKey}]</b></color> or type <color=#66D2FF><b>/ttt enable</b></color> to start TTT</color>",
-                _contextBarStyle);
+            GUI.Box(rect, _cachedDormantHintText, _contextBarStyle);
             GUI.color = prev;
         }
 
@@ -1114,14 +1514,24 @@ namespace ValheimTTT.UI
 
             int players = ResolveConnectedPlayerCount() + Math.Max(0, TttEffectiveConfig.Current.BotCount);
             int minPlayers = Mathf.Max(1, TttEffectiveConfig.Current.MinPlayers);
-            string hostKey = (TttConfig.Instance?.HostMenuKeyCode ?? KeyCode.F6).ToString();
+
+            if (_lastWaitBannerPlayers != players ||
+                _lastWaitBannerMinPlayers != minPlayers ||
+                _lastWaitBannerKeybindRev != _keybindRevision ||
+                string.IsNullOrEmpty(_cachedWaitBannerText))
+            {
+                _lastWaitBannerPlayers = players;
+                _lastWaitBannerMinPlayers = minPlayers;
+                _lastWaitBannerKeybindRev = _keybindRevision;
+                string hostKey = TttConfig.Instance?.HostMenuKeyLabel ?? "F6";
+                _cachedWaitBannerText =
+                    $"<color=#FFD24C><b>WAITING IN SKY LOBBY ({players} / {minPlayers})</b></color> — Press <color=#66D2FF><b>[{hostKey}] Host Setup</b></color> to Add Bots, Pick Mode, or Start";
+            }
 
             float w = Mathf.Min(780f, Screen.width - 36f);
             const float h = 34f;
             Rect rect = new Rect((Screen.width - w) * 0.5f, 16f, w, h);
-            string msg =
-                $"<color=#FFD24C><b>WAITING IN SKY LOBBY ({players} / {minPlayers})</b></color> — Press <color=#66D2FF><b>[{hostKey}] Host Setup</b></color> to Add Bots, Pick Mode, or Start";
-            GUI.Box(rect, msg, _contextBarStyle);
+            GUI.Box(rect, _cachedWaitBannerText, _contextBarStyle);
         }
 
         private void DrawSpectatorRespawnRoleBanner()
@@ -1154,6 +1564,17 @@ namespace ValheimTTT.UI
 
         private void DrawEclipseBlackoutOverlay()
         {
+            Color prev = GUI.color;
+
+            // Initial white-violet lightning flash overlay on Fenrir Eclipse start.
+            float flashAlpha = ShopTransactionService.LocalEclipseFlashAlpha;
+            if (_whiteTex != null && flashAlpha > 0.005f)
+            {
+                GUI.color = new Color(0.86f, 0.78f, 1.0f, Mathf.Clamp01(flashAlpha));
+                GUI.DrawTexture(new Rect(0f, 0f, Screen.width, Screen.height), _whiteTex);
+                GUI.color = prev;
+            }
+
             if (!_eclipseActive)
             {
                 return;
@@ -1171,8 +1592,6 @@ namespace ValheimTTT.UI
             float fade = remaining < 0.75f ? Mathf.Clamp01(remaining / 0.75f) : 1f;
             float pulse = 0.84f + 0.16f * Mathf.Sin(Time.unscaledTime * 5.0f);
 
-            Color prev = GUI.color;
-
             if (_eclipseVignetteTex != null)
             {
                 GUI.color = new Color(1f, 1f, 1f, fade);
@@ -1186,11 +1605,18 @@ namespace ValheimTTT.UI
 
             GUI.color = new Color(1f, 1f, 1f, fade * pulse);
             int secCeil = Mathf.Max(1, Mathf.CeilToInt(remaining));
-            string triggerSuffix = string.IsNullOrEmpty(_eclipseTriggeredBy)
-                ? string.Empty
-                : $"  <color=#FF9988>({_eclipseTriggeredBy})</color>";
-            string bannerText = $"<color=#FFD24C><b>[FENRIR ECLIPSE BLACKOUT — {secCeil}s]</b></color>{triggerSuffix}";
-            GUI.Box(rect, bannerText, _eclipseBannerStyle ?? _contextBarStyle);
+            if (_lastEclipseBannerSec != secCeil ||
+                !string.Equals(_lastEclipseBannerTrigger, _eclipseTriggeredBy, StringComparison.Ordinal) ||
+                string.IsNullOrEmpty(_cachedEclipseBannerText))
+            {
+                _lastEclipseBannerSec = secCeil;
+                _lastEclipseBannerTrigger = _eclipseTriggeredBy;
+                string triggerSuffix = string.IsNullOrEmpty(_eclipseTriggeredBy)
+                    ? string.Empty
+                    : $"  <color=#FF9988>({_eclipseTriggeredBy})</color>";
+                _cachedEclipseBannerText = $"<color=#FFD24C><b>[FENRIR ECLIPSE BLACKOUT — {secCeil}s]</b></color>{triggerSuffix}";
+            }
+            GUI.Box(rect, _cachedEclipseBannerText, _eclipseBannerStyle ?? _contextBarStyle);
 
             if (_whiteTex != null)
             {
@@ -1200,6 +1626,85 @@ namespace ValheimTTT.UI
             }
 
             GUI.color = prev;
+        }
+
+        private void DrawCinderStormOverlay()
+        {
+            if (!_cinderStormActive)
+            {
+                return;
+            }
+
+            float remaining = _cinderStormEndUnscaledTime - Time.unscaledTime;
+            if (remaining <= 0f)
+            {
+                _cinderStormActive = false;
+                _cinderStormEndUnscaledTime = 0f;
+                return;
+            }
+
+            float fade = remaining < 0.75f ? Mathf.Clamp01(remaining / 0.75f) : 1f;
+            float pulse = 0.86f + 0.14f * Mathf.Sin(Time.unscaledTime * 6.0f);
+            int secCeil = Mathf.Max(1, Mathf.CeilToInt(remaining));
+            if (_lastCinderStormBannerSec != secCeil || string.IsNullOrEmpty(_cachedCinderStormBannerText))
+            {
+                _lastCinderStormBannerSec = secCeil;
+                _cachedCinderStormBannerText =
+                    $"<color=#FF6633><b>[ASHLANDS CINDER STORM — {secCeil}s | SEEK ROOF COVER!]</b></color>";
+            }
+
+            float w = Mathf.Min(600f, Screen.width - 40f);
+            const float h = 36f;
+            float y = SilentDeathPatches.IsLocalPlayerSpectating ? 54f : 18f;
+            if (_eclipseActive)
+            {
+                y += 44f;
+            }
+
+            Rect rect = new Rect((Screen.width - w) * 0.5f, y, w, h);
+            Color prev = GUI.color;
+            GUI.color = new Color(1f, 1f, 1f, fade * pulse);
+            GUI.Box(rect, _cachedCinderStormBannerText, _eclipseBannerStyle ?? _contextBarStyle);
+
+            if (_whiteTex != null)
+            {
+                GUI.color = new Color(1.0f, 0.42f, 0.16f, 0.92f * fade * pulse);
+                GUI.DrawTexture(new Rect(rect.x, rect.y, rect.width, 2f), _whiteTex);
+                GUI.DrawTexture(new Rect(rect.x, rect.yMax - 2f, rect.width, 2f), _whiteTex);
+            }
+
+            GUI.color = prev;
+        }
+
+        private void DrawRavenScoutBanner()
+        {
+            if (!SpectatorDronePatches.IsRavenScouting)
+            {
+                return;
+            }
+
+            int secCeil = Mathf.Max(0, Mathf.CeilToInt(SpectatorDronePatches.RavenScoutRemainingSeconds));
+            if (_lastRavenScoutBannerSec != secCeil || string.IsNullOrEmpty(_cachedRavenScoutBannerText))
+            {
+                _lastRavenScoutBannerSec = secCeil;
+                _cachedRavenScoutBannerText =
+                    $"<color=#66D2FF><b>[ODIN'S RAVEN SCOUT — {secCeil}s | RMB / ESC Return]</b></color>";
+            }
+
+            float w = Mathf.Min(560f, Screen.width - 40f);
+            const float h = 34f;
+            float y = 18f;
+            if (_eclipseActive)
+            {
+                y += 44f;
+            }
+            if (_cinderStormActive)
+            {
+                y += 42f;
+            }
+
+            Rect rect = new Rect((Screen.width - w) * 0.5f, y, w, h);
+            GUI.Box(rect, _cachedRavenScoutBannerText, _contextBarStyle);
         }
 
         private void DrawMurderBlindOverlay()
@@ -1222,10 +1727,17 @@ namespace ValheimTTT.UI
             GUI.DrawTexture(new Rect(0f, 0f, Screen.width, Screen.height), _whiteTex);
             GUI.color = new Color(1f, 1f, 1f, fade);
 
+            int tenths = Mathf.Max(0, Mathf.CeilToInt(remaining * 10f));
+            if (_lastBlindTenths != tenths || string.IsNullOrEmpty(_cachedBlindBannerText))
+            {
+                _lastBlindTenths = tenths;
+                _cachedBlindBannerText = $"<color=#FF4444><b>BLINDED — Friendly Fire Penalty ({tenths * 0.1f:0.0}s)</b></color>";
+            }
+
             const float w = 480f;
             const float h = 42f;
             Rect rect = new Rect((Screen.width - w) * 0.5f, Screen.height * 0.42f, w, h);
-            GUI.Box(rect, $"<color=#FF4444><b>BLINDED — Friendly Fire Penalty ({remaining:0.0}s)</b></color>", _contextBarStyle);
+            GUI.Box(rect, _cachedBlindBannerText, _contextBarStyle);
             GUI.color = prev;
         }
 
@@ -1333,8 +1845,8 @@ namespace ValheimTTT.UI
                 string coloredVoice = FormatVoiceStatusColored(_voiceStatus);
                 _cachedStatusLine = $"{creditPart}Voice: {coloredVoice}";
 
-                string disgKey = TttConfig.Instance?.DisguiserKey.Value ?? "B";
-                string bagKey = TttConfig.Instance?.CorpseBagKey.Value ?? "J";
+                string disgKey = TttConfig.Instance?.DisguiserKeyLabel ?? "B";
+                string bagKey = TttConfig.Instance?.CorpseBagKeyLabel ?? "J";
                 string badges = string.Empty;
                 if (_role == TttRole.Traitor && _hasGlitchWarning) badges += "<color=#FFA64D>[GLITCH MOLE WARNING]</color> ";
                 if (_role == TttRole.Jester) badges += "<color=#FF66CC>[0 DMG — BAIT INNOCENTS]</color> ";
@@ -1373,7 +1885,7 @@ namespace ValheimTTT.UI
             }
             else if (!string.IsNullOrEmpty(_dnaStatus) && Time.unscaledTime <= _dnaStatusUntilTime)
             {
-                GUILayout.Label($"<color=#55B6FF>{_dnaStatus}</color>", _bodyStyle);
+                GUILayout.Label(_dnaStatus, _bodyStyle);
             }
             else if (!string.IsNullOrEmpty(_cachedBadgesLine))
             {
@@ -1391,12 +1903,12 @@ namespace ValheimTTT.UI
                 _lastKeybindRadioEnabled = radioEnabled;
                 _lastKeybindRev = _keybindRevision;
 
-                string voiceKey = (TttConfig.Instance?.ProximityPttKeyCode ?? KeyCode.V).ToString();
-                string radioKey = (TttConfig.Instance?.TraitorRadioPttKeyCode ?? KeyCode.G).ToString();
-                string buyKey = (TttConfig.Instance?.BuyMenuKeyCode ?? KeyCode.M).ToString();
-                string calloutKey = (TttConfig.Instance?.CalloutWheelKeyCode ?? KeyCode.Z).ToString();
-                string helpKey = (TttConfig.Instance?.HelpKeyCode ?? KeyCode.F1).ToString();
-                string invKey = (TttConfig.Instance?.InventoryKeyCode ?? KeyCode.I).ToString();
+                string voiceKey = TttConfig.Instance?.ProximityPttKeyLabel ?? "V";
+                string radioKey = TttConfig.Instance?.TraitorRadioPttKeyLabel ?? "G";
+                string buyKey = TttConfig.Instance?.BuyMenuKeyLabel ?? "M";
+                string calloutKey = TttConfig.Instance?.CalloutWheelKeyLabel ?? "Z";
+                string helpKey = TttConfig.Instance?.HelpKeyLabel ?? "F1";
+                string invKey = TttConfig.Instance?.InventoryKeyLabel ?? "I";
                 bool allowShop = _roundState.ActiveMode == TttGameMode.ClassicTtt ||
                                  _roundState.ActiveMode == TttGameMode.JackalHunt;
 
@@ -1552,7 +2064,12 @@ namespace ValheimTTT.UI
             if (VikingArsenalFactory.IsItemMatch(weapon, TttShopItemIds.RunicC4, "Runic C4"))
             {
                 int fuse = Mathf.RoundToInt(BuyMenuModal.SelectedC4FuseSeconds);
-                return $"<color=#FF4C4C>Runic C4:</color> [LMB] Plant {fuse}s Timed Explosive";
+                if (_lastPromptC4Fuse != fuse || string.IsNullOrEmpty(_cachedC4Prompt))
+                {
+                    _lastPromptC4Fuse = fuse;
+                    _cachedC4Prompt = $"<color=#FF4C4C>Runic C4:</color> [LMB] Plant {fuse}s Timed Explosive";
+                }
+                return _cachedC4Prompt;
             }
 
             if (VikingArsenalFactory.IsItemMatch(weapon, TttShopItemIds.Decoy, "Loki Decoy Totem"))
@@ -1563,7 +2080,27 @@ namespace ValheimTTT.UI
             if (VikingArsenalFactory.IsItemMatch(weapon, TttShopItemIds.HealingStation, "Runic Healing Station"))
             {
                 int poolHp = Mathf.RoundToInt(TttEffectiveConfig.Current.HealingStationPoolHp);
-                return $"<color=#4CE0FF>Healing Station:</color> [LMB] Deploy {poolHp} HP Shared Healing Pool";
+                if (_lastPromptHealPoolHp != poolHp || string.IsNullOrEmpty(_cachedHealStationPrompt))
+                {
+                    _lastPromptHealPoolHp = poolHp;
+                    _cachedHealStationPrompt = $"<color=#4CE0FF>Healing Station:</color> [LMB] Deploy {poolHp} HP Shared Healing Pool";
+                }
+                return _cachedHealStationPrompt;
+            }
+
+            if (VikingArsenalFactory.IsItemMatch(weapon, TttShopItemIds.WardStone, "Hugin's Ward Stone"))
+            {
+                return "<color=#4CC3FF>Hugin's Ward Stone:</color> [LMB] Deploy Proximity Alert Ward";
+            }
+
+            if (VikingArsenalFactory.IsItemMatch(weapon, TttShopItemIds.PoisonedMead, "Loki's Venom-Laced Mead"))
+            {
+                return "<color=#AAFF44>Venom-Laced Mead:</color> [LMB] Lace Mead Keg or Deploy Poisoned Tankard";
+            }
+
+            if (VikingArsenalFactory.IsItemMatch(weapon, TttShopItemIds.OdinRavenHorn, "Odin's Raven Horn"))
+            {
+                return "<color=#66D2FF>Odin's Raven Horn:</color> [LMB] Launch Scouting Raven (RMB / ESC Return)";
             }
 
             if (VikingArsenalFactory.IsItemMatch(weapon, TttShopItemIds.MisfireCrossbow, "Cursed Loki Misfire Arbalest"))
@@ -1799,17 +2336,45 @@ namespace ValheimTTT.UI
                     var marker = _c4Scratch[i];
                     if (TryProjectToScreen(cam, marker.Position + Vector3.up * 0.55f, out Vector2 sp))
                     {
-                        DrawLabelAt(sp, $"<color=#FF4444>C4 [{marker.RemainingFuse:0}s]</color>", 130f);
+                        int sec = Mathf.Clamp(Mathf.RoundToInt(marker.RemainingFuse), 0, 999);
+                        DrawLabelAt(sp, GetCachedC4Label(sec), 130f);
                     }
                 }
             }
 
-            // 2. Detective 3D directional on-screen DNA diamond.
-            if (_role == TttRole.Detective && _hasDnaPingPos && Time.unscaledTime <= _dnaStatusUntilTime)
+            // 2. Detective 3D directional on-screen DNA diamond & Hugin Ward Stone pings.
+            if (_role == TttRole.Detective && !_roundState.LocalIsDead)
             {
-                float dist = Vector3.Distance(localPos, _dnaPingWorldPos);
-                Vector2 sp = ProjectOrClampEdge(cam, _dnaPingWorldPos + Vector3.up * 1.2f);
-                DrawLabelAt(sp, $"<color=#4CC3FF>◆ DNA {dist:0}m ({_dnaPingRemainingSec:0}s)</color>", 180f);
+                if (_hasDnaPingPos && Time.unscaledTime <= _dnaStatusUntilTime)
+                {
+                    int distM = Mathf.Clamp(Mathf.RoundToInt(Vector3.Distance(localPos, _dnaPingWorldPos)), 0, 9999);
+                    int remSec = Mathf.Clamp(Mathf.RoundToInt(_dnaPingRemainingSec), 0, 999);
+                    Vector2 sp = ProjectOrClampEdge(cam, _dnaPingWorldPos + Vector3.up * 1.2f);
+                    DrawLabelAt(sp, GetCachedDnaMarkerLabel(distM, remSec), 180f);
+                }
+
+                if (ActiveWardPings.Count > 0)
+                {
+                    float now = Time.unscaledTime;
+                    Color prev = GUI.color;
+                    for (int i = ActiveWardPings.Count - 1; i >= 0; i--)
+                    {
+                        ActiveWardPing ping = ActiveWardPings[i];
+                        float remaining = ping.ExpiresAtUnscaledTime - now;
+                        if (remaining <= 0f)
+                        {
+                            ActiveWardPings.RemoveAt(i);
+                            continue;
+                        }
+
+                        float alpha = remaining < 1.0f ? Mathf.Clamp01(remaining) : 1f;
+                        GUI.color = new Color(1f, 1f, 1f, alpha);
+                        int distM = Mathf.Clamp(Mathf.RoundToInt(Vector3.Distance(localPos, ping.Position)), 0, 9999);
+                        Vector2 sp = ProjectOrClampEdge(cam, ping.Position + Vector3.up * 1.15f);
+                        DrawLabelAt(sp, GetCachedWardPingLabel(distM), 220f);
+                    }
+                    GUI.color = prev;
+                }
             }
 
             // 3. Radar blips fading over configured RadarIntervalSeconds.
@@ -1829,15 +2394,8 @@ namespace ValheimTTT.UI
                         Vector3 pos = new Vector3(b.X, b.Y + 1.1f, b.Z);
                         if (TryProjectToScreen(cam, pos, out Vector2 sp))
                         {
-                            float dist = Vector3.Distance(localPos, pos);
-                            string color = b.RoleHint == (byte)TttRole.Traitor
-                                ? "#FF4444"
-                                : b.RoleHint == (byte)TttRole.Detective
-                                    ? "#3B9EFF"
-                                    : b.RoleHint == (byte)TttRole.Jackal
-                                        ? "#1CE8B5"
-                                        : "#66FF88";
-                            DrawLabelAt(sp, $"<color={color}>◉ {dist:0}m</color>", 100f);
+                            int distM = Mathf.Clamp(Mathf.RoundToInt(Vector3.Distance(localPos, pos)), 0, 9999);
+                            DrawLabelAt(sp, GetCachedRadarBlipLabel(b.RoleHint, distM), 100f);
                         }
                     }
 
@@ -1863,17 +2421,116 @@ namespace ValheimTTT.UI
                         Vector3 pos = new Vector3(echo.X, echo.Y + 1.15f, echo.Z);
                         if (TryProjectToScreen(cam, pos, out Vector2 sp))
                         {
-                            float dist = Vector3.Distance(localPos, pos);
-                            string witnessHint = echo.NearbyLivingWitnessCount >= 0
-                                ? $" | {echo.NearbyLivingWitnessCount} witness{(echo.NearbyLivingWitnessCount == 1 ? string.Empty : "es")}"
-                                : string.Empty;
-                            DrawLabelAt(sp, $"<color=#66F0FF>[SPIRIT ECHO — {dist:0}m{witnessHint}]</color>", 260f);
+                            int distM = Mathf.Clamp(Mathf.RoundToInt(Vector3.Distance(localPos, pos)), 0, 9999);
+                            DrawLabelAt(sp, GetCachedSpiritEchoLabel(distM, echo.NearbyLivingWitnessCount), 260f);
                         }
                     }
 
                     GUI.color = prev;
                 }
             }
+        }
+
+        private static string GetCachedC4Label(int seconds)
+        {
+            if (_c4LabelCache.TryGetValue(seconds, out string? cached))
+            {
+                return cached;
+            }
+
+            if (_c4LabelCache.Count >= 256)
+            {
+                _c4LabelCache.Clear();
+            }
+
+            string label = $"<color=#FF4444>C4 [{seconds}s]</color>";
+            _c4LabelCache[seconds] = label;
+            return label;
+        }
+
+        private static string GetCachedDnaMarkerLabel(int distMeters, int remainingSeconds)
+        {
+            if (_lastDnaMarkerDistMeters != distMeters ||
+                _lastDnaMarkerRemainingSec != remainingSeconds ||
+                string.IsNullOrEmpty(_cachedDnaMarkerLabel))
+            {
+                _lastDnaMarkerDistMeters = distMeters;
+                _lastDnaMarkerRemainingSec = remainingSeconds;
+                _cachedDnaMarkerLabel = $"<color=#4CC3FF>◆ DNA {distMeters}m ({remainingSeconds}s)</color>";
+            }
+
+            return _cachedDnaMarkerLabel;
+        }
+
+        private static string GetCachedRadarBlipLabel(byte roleHint, int distMeters)
+        {
+            int roleBucket = roleHint == (byte)TttRole.Traitor
+                ? 1
+                : roleHint == (byte)TttRole.Detective
+                    ? 2
+                    : roleHint == (byte)TttRole.Jackal
+                        ? 3
+                        : 0;
+            int key = (roleBucket << 16) | distMeters;
+            if (_radarBlipLabelCache.TryGetValue(key, out string? cached))
+            {
+                return cached;
+            }
+
+            if (_radarBlipLabelCache.Count >= 512)
+            {
+                _radarBlipLabelCache.Clear();
+            }
+
+            string color = roleBucket switch
+            {
+                1 => "#FF4444",
+                2 => "#3B9EFF",
+                3 => "#1CE8B5",
+                _ => "#66FF88"
+            };
+            string label = $"<color={color}>◉ {distMeters}m</color>";
+            _radarBlipLabelCache[key] = label;
+            return label;
+        }
+
+        private static string GetCachedSpiritEchoLabel(int distMeters, int witnessCount)
+        {
+            int witnessKey = witnessCount < 0 ? -1 : witnessCount;
+            long key = ((long)witnessKey << 32) | (uint)distMeters;
+            if (_spiritEchoLabelCache.TryGetValue(key, out string? cached))
+            {
+                return cached;
+            }
+
+            if (_spiritEchoLabelCache.Count >= 512)
+            {
+                _spiritEchoLabelCache.Clear();
+            }
+
+            string witnessHint = witnessKey >= 0
+                ? $" | {witnessKey} witness{(witnessKey == 1 ? string.Empty : "es")}"
+                : string.Empty;
+            string label = $"<color=#66F0FF>[SPIRIT ECHO — {distMeters}m{witnessHint}]</color>";
+            _spiritEchoLabelCache[key] = label;
+            return label;
+        }
+
+        private static string GetCachedWardPingLabel(int distMeters)
+        {
+            if (_wardPingLabelCache.TryGetValue(distMeters, out string? cached))
+            {
+                return cached;
+            }
+
+            if (_wardPingLabelCache.Count >= 256)
+            {
+                _wardPingLabelCache.Clear();
+            }
+
+            string label = $"<color=#4CC3FF>[WARD TRIGGERED — {distMeters}m]</color>";
+            _wardPingLabelCache[distMeters] = label;
+            return label;
         }
 
         private bool TryProjectToScreen(Camera cam, Vector3 worldPos, out Vector2 screenPos)
@@ -1979,6 +2636,22 @@ namespace ValheimTTT.UI
             };
         }
 
+        internal static string FormatMutatorName(RoundMutator mutator)
+        {
+            return mutator switch
+            {
+                RoundMutator.GoldenCrossbowsOnly => "GOLDEN CROSSBOWS",
+                RoundMutator.LowGravityValkyrieLeap => "VALKYRIE LEAP",
+                RoundMutator.NiflheimDenseMist => "DENSE MIST",
+                RoundMutator.DoubleTraitorsParanoia => "DOUBLE TRAITORS",
+                RoundMutator.SpeedHaste => "SPEED HASTE",
+                RoundMutator.AshlandsCinderStorm => "CINDER STORM",
+                RoundMutator.ForsakenEikthyrRush => "EIKTHYR RUSH",
+                RoundMutator.DraugrValkyriePact => "VALKYRIE PACT",
+                _ => string.Empty
+            };
+        }
+
         internal static string FormatMutatorsLabel(RoundMutator mutators)
         {
             if (mutators == RoundMutator.None)
@@ -1986,12 +2659,15 @@ namespace ValheimTTT.UI
                 return string.Empty;
             }
 
-            var parts = new List<string>(5);
-            if ((mutators & RoundMutator.GoldenCrossbowsOnly) != 0) parts.Add("GOLDEN CROSSBOWS");
-            if ((mutators & RoundMutator.LowGravityValkyrieLeap) != 0) parts.Add("VALKYRIE LEAP");
-            if ((mutators & RoundMutator.NiflheimDenseMist) != 0) parts.Add("DENSE MIST");
-            if ((mutators & RoundMutator.DoubleTraitorsParanoia) != 0) parts.Add("DOUBLE TRAITORS");
-            if ((mutators & RoundMutator.SpeedHaste) != 0) parts.Add("SPEED HASTE");
+            var parts = new List<string>(8);
+            if ((mutators & RoundMutator.GoldenCrossbowsOnly) != 0) parts.Add(FormatMutatorName(RoundMutator.GoldenCrossbowsOnly));
+            if ((mutators & RoundMutator.LowGravityValkyrieLeap) != 0) parts.Add(FormatMutatorName(RoundMutator.LowGravityValkyrieLeap));
+            if ((mutators & RoundMutator.NiflheimDenseMist) != 0) parts.Add(FormatMutatorName(RoundMutator.NiflheimDenseMist));
+            if ((mutators & RoundMutator.DoubleTraitorsParanoia) != 0) parts.Add(FormatMutatorName(RoundMutator.DoubleTraitorsParanoia));
+            if ((mutators & RoundMutator.SpeedHaste) != 0) parts.Add(FormatMutatorName(RoundMutator.SpeedHaste));
+            if ((mutators & RoundMutator.AshlandsCinderStorm) != 0) parts.Add(FormatMutatorName(RoundMutator.AshlandsCinderStorm));
+            if ((mutators & RoundMutator.ForsakenEikthyrRush) != 0) parts.Add(FormatMutatorName(RoundMutator.ForsakenEikthyrRush));
+            if ((mutators & RoundMutator.DraugrValkyriePact) != 0) parts.Add(FormatMutatorName(RoundMutator.DraugrValkyriePact));
             return string.Join(" + ", parts);
         }
 

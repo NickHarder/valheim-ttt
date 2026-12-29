@@ -70,6 +70,7 @@ namespace ValheimTTT.Config
         public ConfigEntry<bool> EnableSabotageEvents { get; }
         public ConfigEntry<float> EclipseDurationSeconds { get; }
         public ConfigEntry<float> EclipseCooldownSeconds { get; }
+        public ConfigEntry<bool> EnableMeadHallFeast { get; }
 
         // Detective
         public ConfigEntry<string> CorpseConfirmMode { get; }
@@ -144,6 +145,18 @@ namespace ValheimTTT.Config
         public UnityEngine.KeyCode HostMenuKeyCode { get; private set; }
         public UnityEngine.KeyCode HelpKeyCode { get; private set; }
         public UnityEngine.KeyCode CalloutWheelKeyCode { get; private set; }
+
+        // Cached KeyCode labels (updated whenever keys are parsed/changed to avoid per-frame OnGUI allocations)
+        public string BuyMenuKeyLabel { get; private set; } = "M";
+        public string DisguiserKeyLabel { get; private set; } = "B";
+        public string InventoryKeyLabel { get; private set; } = "I";
+        public string ProximityPttKeyLabel { get; private set; } = "V";
+        public string TraitorRadioPttKeyLabel { get; private set; } = "Y";
+        public string CorpseDragKeyLabel { get; private set; } = "H";
+        public string CorpseBagKeyLabel { get; private set; } = "J";
+        public string HostMenuKeyLabel { get; private set; } = "F6";
+        public string HelpKeyLabel { get; private set; } = "F1";
+        public string CalloutWheelKeyLabel { get; private set; } = "Z";
 
         // Parsed enum accessors
         public Core.WorldActivationMode ParsedWorldActivationMode =>
@@ -237,7 +250,7 @@ namespace ValheimTTT.Config
             AllowedMutators = Register(config.Bind(
                 "Rounds",
                 "AllowedMutators",
-                "GoldenCrossbowsOnly,LowGravityValkyrieLeap,NiflheimDenseMist,DoubleTraitorsParanoia,SpeedHaste",
+                "GoldenCrossbowsOnly,LowGravityValkyrieLeap,NiflheimDenseMist,DoubleTraitorsParanoia,SpeedHaste,AshlandsCinderStorm,ForsakenEikthyrRush,DraugrValkyriePact",
                 "Comma-separated list of mutators eligible for Chaos rounds."));
             EnableModeVote = Register(config.Bind("Rounds", "EnableModeVote", false, "Enable end-of-rotation game mode voting."));
 
@@ -400,6 +413,11 @@ namespace ValheimTTT.Config
                 new ConfigDescription(
                     "Global cooldown in seconds between Fenrir Eclipse Blackout sabotage events.",
                     new AcceptableValueRange<float>(20f, 180f))));
+            EnableMeadHallFeast = Register(config.Bind(
+                "Combat",
+                "EnableMeadHallFeast",
+                true,
+                "Enable interactive Mead Hall banquet feast kegs in arenas (with Traitor venom-lacing support)."));
 
             // [Detective]
             CorpseConfirmMode = Register(config.Bind("Detective", "CorpseConfirmMode", "Anyone", "Who can publicly confirm corpses: Anyone or DetectiveOnly."));
@@ -608,16 +626,56 @@ namespace ValheimTTT.Config
             CalloutWheelKey = Register(config.Bind("Controls", "CalloutWheelKey", "Z", "Quick callout radial wheel hotkey (UnityEngine.KeyCode name)."));
 
             RefreshKeyCodes();
-            BuyMenuKey.SettingChanged += (_, _) => BuyMenuKeyCode = ParseKeyCode(BuyMenuKey.Value, UnityEngine.KeyCode.M);
-            DisguiserKey.SettingChanged += (_, _) => DisguiserKeyCode = ParseKeyCode(DisguiserKey.Value, UnityEngine.KeyCode.B);
-            InventoryKey.SettingChanged += (_, _) => InventoryKeyCode = ParseKeyCode(InventoryKey.Value, UnityEngine.KeyCode.I);
-            ProximityPushToTalkKey.SettingChanged += (_, _) => ProximityPttKeyCode = ParseKeyCode(ProximityPushToTalkKey.Value, UnityEngine.KeyCode.V);
-            TraitorRadioPushToTalkKey.SettingChanged += (_, _) => TraitorRadioPttKeyCode = ParseKeyCode(TraitorRadioPushToTalkKey.Value, UnityEngine.KeyCode.Y);
-            CorpseDragKey.SettingChanged += (_, _) => CorpseDragKeyCode = ParseKeyCode(CorpseDragKey.Value, UnityEngine.KeyCode.H);
-            CorpseBagKey.SettingChanged += (_, _) => CorpseBagKeyCode = ParseKeyCode(CorpseBagKey.Value, UnityEngine.KeyCode.J);
-            HostMenuKey.SettingChanged += (_, _) => HostMenuKeyCode = ParseKeyCode(HostMenuKey.Value, UnityEngine.KeyCode.F6);
-            HelpKey.SettingChanged += (_, _) => HelpKeyCode = ParseKeyCode(HelpKey.Value, UnityEngine.KeyCode.F1);
-            CalloutWheelKey.SettingChanged += (_, _) => CalloutWheelKeyCode = ParseKeyCode(CalloutWheelKey.Value, UnityEngine.KeyCode.Z);
+            BuyMenuKey.SettingChanged += (_, _) =>
+            {
+                BuyMenuKeyCode = ParseKeyCode(BuyMenuKey.Value, UnityEngine.KeyCode.M);
+                BuyMenuKeyLabel = BuyMenuKeyCode.ToString();
+            };
+            DisguiserKey.SettingChanged += (_, _) =>
+            {
+                DisguiserKeyCode = ParseKeyCode(DisguiserKey.Value, UnityEngine.KeyCode.B);
+                DisguiserKeyLabel = DisguiserKeyCode.ToString();
+            };
+            InventoryKey.SettingChanged += (_, _) =>
+            {
+                InventoryKeyCode = ParseKeyCode(InventoryKey.Value, UnityEngine.KeyCode.I);
+                InventoryKeyLabel = InventoryKeyCode.ToString();
+            };
+            ProximityPushToTalkKey.SettingChanged += (_, _) =>
+            {
+                ProximityPttKeyCode = ParseKeyCode(ProximityPushToTalkKey.Value, UnityEngine.KeyCode.V);
+                ProximityPttKeyLabel = ProximityPttKeyCode.ToString();
+            };
+            TraitorRadioPushToTalkKey.SettingChanged += (_, _) =>
+            {
+                TraitorRadioPttKeyCode = ParseKeyCode(TraitorRadioPushToTalkKey.Value, UnityEngine.KeyCode.Y);
+                TraitorRadioPttKeyLabel = TraitorRadioPttKeyCode.ToString();
+            };
+            CorpseDragKey.SettingChanged += (_, _) =>
+            {
+                CorpseDragKeyCode = ParseKeyCode(CorpseDragKey.Value, UnityEngine.KeyCode.H);
+                CorpseDragKeyLabel = CorpseDragKeyCode.ToString();
+            };
+            CorpseBagKey.SettingChanged += (_, _) =>
+            {
+                CorpseBagKeyCode = ParseKeyCode(CorpseBagKey.Value, UnityEngine.KeyCode.J);
+                CorpseBagKeyLabel = CorpseBagKeyCode.ToString();
+            };
+            HostMenuKey.SettingChanged += (_, _) =>
+            {
+                HostMenuKeyCode = ParseKeyCode(HostMenuKey.Value, UnityEngine.KeyCode.F6);
+                HostMenuKeyLabel = HostMenuKeyCode.ToString();
+            };
+            HelpKey.SettingChanged += (_, _) =>
+            {
+                HelpKeyCode = ParseKeyCode(HelpKey.Value, UnityEngine.KeyCode.F1);
+                HelpKeyLabel = HelpKeyCode.ToString();
+            };
+            CalloutWheelKey.SettingChanged += (_, _) =>
+            {
+                CalloutWheelKeyCode = ParseKeyCode(CalloutWheelKey.Value, UnityEngine.KeyCode.Z);
+                CalloutWheelKeyLabel = CalloutWheelKeyCode.ToString();
+            };
         }
 
         private ConfigEntry<T> Register<T>(ConfigEntry<T> entry)
@@ -667,6 +725,7 @@ namespace ValheimTTT.Config
                 EnableRoleMedium.Value = profile.EnableRoleMedium;
                 EnableRoleJackal.Value = profile.EnableRoleJackal;
                 EnableSabotageEvents.Value = profile.EnableSabotageEvents;
+                EnableMeadHallFeast.Value = profile.EnableMeadHallFeast;
 
                 CorpseConfirmMode.Value = profile.CorpseConfirmMode.ToString();
                 DetectiveHaloEnabled.Value = profile.DetectiveHaloEnabled;
@@ -986,7 +1045,8 @@ namespace ValheimTTT.Config
                 EnableRoleJackal = EnableRoleJackal.Value,
                 EnableSabotageEvents = EnableSabotageEvents.Value,
                 EclipseDurationSeconds = EclipseDurationSeconds.Value,
-                EclipseCooldownSeconds = EclipseCooldownSeconds.Value
+                EclipseCooldownSeconds = EclipseCooldownSeconds.Value,
+                EnableMeadHallFeast = EnableMeadHallFeast.Value
             };
         }
 
@@ -1154,15 +1214,25 @@ namespace ValheimTTT.Config
         private void RefreshKeyCodes()
         {
             BuyMenuKeyCode = ParseKeyCode(BuyMenuKey.Value, UnityEngine.KeyCode.M);
+            BuyMenuKeyLabel = BuyMenuKeyCode.ToString();
             DisguiserKeyCode = ParseKeyCode(DisguiserKey.Value, UnityEngine.KeyCode.B);
+            DisguiserKeyLabel = DisguiserKeyCode.ToString();
             InventoryKeyCode = ParseKeyCode(InventoryKey.Value, UnityEngine.KeyCode.I);
+            InventoryKeyLabel = InventoryKeyCode.ToString();
             ProximityPttKeyCode = ParseKeyCode(ProximityPushToTalkKey.Value, UnityEngine.KeyCode.V);
+            ProximityPttKeyLabel = ProximityPttKeyCode.ToString();
             TraitorRadioPttKeyCode = ParseKeyCode(TraitorRadioPushToTalkKey.Value, UnityEngine.KeyCode.Y);
+            TraitorRadioPttKeyLabel = TraitorRadioPttKeyCode.ToString();
             CorpseDragKeyCode = ParseKeyCode(CorpseDragKey.Value, UnityEngine.KeyCode.H);
+            CorpseDragKeyLabel = CorpseDragKeyCode.ToString();
             CorpseBagKeyCode = ParseKeyCode(CorpseBagKey.Value, UnityEngine.KeyCode.J);
+            CorpseBagKeyLabel = CorpseBagKeyCode.ToString();
             HostMenuKeyCode = ParseKeyCode(HostMenuKey.Value, UnityEngine.KeyCode.F6);
+            HostMenuKeyLabel = HostMenuKeyCode.ToString();
             HelpKeyCode = ParseKeyCode(HelpKey.Value, UnityEngine.KeyCode.F1);
+            HelpKeyLabel = HelpKeyCode.ToString();
             CalloutWheelKeyCode = ParseKeyCode(CalloutWheelKey.Value, UnityEngine.KeyCode.Z);
+            CalloutWheelKeyLabel = CalloutWheelKeyCode.ToString();
         }
 
         private static UnityEngine.KeyCode ParseKeyCode(string? raw, UnityEngine.KeyCode fallback)

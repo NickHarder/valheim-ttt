@@ -246,6 +246,11 @@ namespace ValheimTTT.Combat
                 mult *= 1.40f;
             }
 
+            if ((activeMutators & RoundMutator.ForsakenEikthyrRush) != 0)
+            {
+                mult *= 1.20f;
+            }
+
             if (role == TttRole.Infected)
             {
                 mult *= 1.25f;
@@ -262,6 +267,9 @@ namespace ValheimTTT.Combat
 
             return mult;
         }
+
+        public static float ComputeCrowbarShoveForceMultiplier(RoundMutator mutators) =>
+            (mutators & RoundMutator.ForsakenEikthyrRush) != 0 ? 2.2f : 1.0f;
 
         public static bool ShouldApplyLowGravityLeap(RoundMutator activeMutators, TttRole role)
         {

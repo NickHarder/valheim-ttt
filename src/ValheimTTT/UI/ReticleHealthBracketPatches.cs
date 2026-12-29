@@ -10,6 +10,7 @@ using ValheimTTT.Core;
 using ValheimTTT.Death;
 using ValheimTTT.Network;
 using ValheimTTT.Server;
+using ValheimTTT.Spectator;
 
 namespace ValheimTTT.UI
 {
@@ -17,6 +18,16 @@ namespace ValheimTTT.UI
     {
         private const float HunterCloakRevealDistanceMeters = 4.0f;
         private const float DenseMistNameplateMaxDistanceMeters = 4.0f;
+        private const float RavenScoutNameplateMaxDistanceMeters = 6.0f;
+        private const int MaxSanitizedNameCacheEntries = 128;
+
+        private sealed class CachedRoleNameplates
+        {
+            public string Traitor = string.Empty;
+            public string TraitorDisguised = string.Empty;
+            public string Detective = string.Empty;
+            public string Infected = string.Empty;
+        }
 
         private static readonly HashSet<ulong> FellowTraitorIds = new HashSet<ulong>();
         private static readonly HashSet<ulong> DetectiveIds = new HashSet<ulong>();
@@ -42,6 +53,10 @@ namespace ValheimTTT.UI
 
         private static readonly Dictionary<ZDOID, (ulong SteamId, string SanitizedName)> PlayerInfoCache =
             new Dictionary<ZDOID, (ulong, string)>();
+        private static readonly Dictionary<string, string> _sanitizedNameCache =
+            new Dictionary<string, string>(32, StringComparer.Ordinal);
+        private static readonly Dictionary<string, CachedRoleNameplates> _roleNameplateCache =
+            new Dictionary<string, CachedRoleNameplates>(32, StringComparer.Ordinal);
         private static readonly RaycastHit[] SmokeRaycastScratch = new RaycastHit[16];
         private static readonly Collider[] SmokeOverlapScratch = new Collider[8];
         private static readonly HashSet<Player> ActiveDetectivesScratch = new HashSet<Player>();
@@ -53,7 +68,6 @@ namespace ValheimTTT.UI
         private static readonly HashSet<Player> ActiveCloakedScratch = new HashSet<Player>();
         private static readonly List<Player> CloaksToRestoreScratch = new List<Player>(8);
         private static readonly List<Renderer> HunterRendererScratch = new List<Renderer>(32);
-        private static readonly List<TttBotAvatar> CachedBotAvatars = new List<TttBotAvatar>(16);
 
         private static bool _eventsWired;
         private static TttRole _localRole = TttRole.None;
@@ -65,7 +79,6 @@ namespace ValheimTTT.UI
         private static float _nextPhantomSmokeCheckTime;
         private static float _nextInfectedMiasmaCheckTime;
         private static float _nextHunterCloakCheckTime;
-        private static float _nextBotAvatarScanTime;
 
         private static bool IsEnabled => TttSessionGate.IsActiveOrHeadlessTest;
 
@@ -79,7 +92,6 @@ namespace ValheimTTT.UI
             _nextPhantomSmokeCheckTime = 0f;
             _nextInfectedMiasmaCheckTime = 0f;
             _nextHunterCloakCheckTime = 0f;
-            _nextBotAvatarScanTime = 0f;
             FellowTraitorIds.Clear();
             DetectiveIds.Clear();
             DisguisedSteamIds.Clear();
@@ -87,7 +99,8 @@ namespace ValheimTTT.UI
             InfectedSteamIds.Clear();
             CloakedHunterSteamIds.Clear();
             PlayerInfoCache.Clear();
-            CachedBotAvatars.Clear();
+            _sanitizedNameCache.Clear();
+            _roleNameplateCache.Clear();
             ActiveDetectivesScratch.Clear();
             HalosToRemoveScratch.Clear();
             ActiveHauntedScratch.Clear();
@@ -339,7 +352,7 @@ namespace ValheimTTT.UI
             }
 
             string rawName = target.GetPlayerName() ?? string.Empty;
-            sanitizedName = TttTextSanitizer.SanitizeRichText(rawName, 64);
+            sanitizedName = GetSanitizedNameCached(rawName, 64);
 
             ZNet? net = ZNet.instance;
             if (net != null && net.m_players != null)
@@ -1018,26 +1031,73 @@ namespace ValheimTTT.UI
             CloakedHunterRenderers.Clear();
         }
 
-        private static void RefreshBotAvatarCacheIfNeeded()
+        private static string GetSanitizedNameCached(string? rawName, int maxLength = 36)
         {
-            float now = Time.unscaledTime;
-            if (now < _nextBotAvatarScanTime)
+            if (string.IsNullOrEmpty(rawName))
             {
-                return;
+                return string.Empty;
             }
 
-            _nextBotAvatarScanTime = now + 0.5f;
-            CachedBotAvatars.Clear();
-            TttBotAvatar[]? found = UnityEngine.Object.FindObjectsByType<TttBotAvatar>(FindObjectsSortMode.None);
-            if (found != null)
+            if (_sanitizedNameCache.TryGetValue(rawName!, out string? cached))
             {
-                for (int i = 0; i < found.Length; i++)
+                return cached;
+            }
+
+            if (_sanitizedNameCache.Count >= MaxSanitizedNameCacheEntries)
+            {
+                _sanitizedNameCache.Clear();
+            }
+
+            string clean = TttTextSanitizer.SanitizeRichText(rawName, maxLength);
+            _sanitizedNameCache[rawName!] = clean;
+            return clean;
+        }
+
+        private static string GetCachedRoleNameplate(string safeName, byte tagKind)
+        {
+            if (!_roleNameplateCache.TryGetValue(safeName, out CachedRoleNameplates? entry))
+            {
+                if (_roleNameplateCache.Count >= MaxSanitizedNameCacheEntries)
                 {
-                    if (found[i] != null)
-                    {
-                        CachedBotAvatars.Add(found[i]);
-                    }
+                    _roleNameplateCache.Clear();
                 }
+
+                entry = new CachedRoleNameplates();
+                _roleNameplateCache[safeName] = entry;
+            }
+
+            switch (tagKind)
+            {
+                case 1:
+                    if (entry.Traitor.Length == 0)
+                    {
+                        entry.Traitor = $"<color=#FF3333>[T]</color> {safeName}";
+                    }
+                    return entry.Traitor;
+
+                case 2:
+                    if (entry.TraitorDisguised.Length == 0)
+                    {
+                        entry.TraitorDisguised = $"<color=#FF3333>[T]</color> {safeName} <color=#CC77FF>(Disguised)</color>";
+                    }
+                    return entry.TraitorDisguised;
+
+                case 3:
+                    if (entry.Detective.Length == 0)
+                    {
+                        entry.Detective = $"<color=#3B9EFF>[D]</color> {safeName}";
+                    }
+                    return entry.Detective;
+
+                case 4:
+                    if (entry.Infected.Length == 0)
+                    {
+                        entry.Infected = $"<color=#55FF66>[INFECTED]</color> {safeName}";
+                    }
+                    return entry.Infected;
+
+                default:
+                    return safeName;
             }
         }
 
@@ -1048,10 +1108,10 @@ namespace ValheimTTT.UI
                 return;
             }
 
-            RefreshBotAvatarCacheIfNeeded();
-            for (int i = 0; i < CachedBotAvatars.Count; i++)
+            List<TttBotAvatar> activeBots = TttBotAvatar.ActiveAvatars;
+            for (int i = 0; i < activeBots.Count; i++)
             {
-                TttBotAvatar bot = CachedBotAvatars[i];
+                TttBotAvatar bot = activeBots[i];
                 if (bot == null || !bot.gameObject.activeInHierarchy)
                 {
                     continue;
@@ -1059,9 +1119,9 @@ namespace ValheimTTT.UI
 
                 if (FellowTraitorIds.Contains(bot.BotSteamId))
                 {
-                    string safeName = TttTextSanitizer.SanitizeRichText(bot.BotName, 24);
+                    string safeName = GetSanitizedNameCached(bot.BotName, 24);
                     Vector3 worldPos = bot.transform.position + Vector3.up * 2.15f;
-                    dest.Add((worldPos, $"<color=#FF3333>[T]</color> {safeName}"));
+                    dest.Add((worldPos, GetCachedRoleNameplate(safeName, 1)));
                 }
             }
         }
@@ -1081,14 +1141,14 @@ namespace ValheimTTT.UI
                 TttBotAvatar? bot = hoverObj.GetComponentInParent<TttBotAvatar>();
                 if (bot != null && bot.gameObject.activeInHierarchy)
                 {
-                    CurrentReticleTargetName = TttTextSanitizer.SanitizeRichText(bot.BotName, 36);
+                    CurrentReticleTargetName = GetSanitizedNameCached(bot.BotName, 36);
                     return;
                 }
 
                 TttCorpseComponent? corpse = hoverObj.GetComponentInParent<TttCorpseComponent>();
                 if (corpse != null)
                 {
-                    CurrentReticleTargetName = TttTextSanitizer.SanitizeRichText(corpse.GetHoverName(), 36);
+                    CurrentReticleTargetName = GetSanitizedNameCached(corpse.GetHoverName(), 36);
                     return;
                 }
             }
@@ -1118,6 +1178,11 @@ namespace ValheimTTT.UI
             if ((TttHudOverlay.CurrentRoundState.ActiveMutators & RoundMutator.NiflheimDenseMist) != 0)
             {
                 maxDist = Mathf.Min(maxDist, DenseMistNameplateMaxDistanceMeters);
+            }
+
+            if (SpectatorDronePatches.IsRavenScouting)
+            {
+                maxDist = Mathf.Min(maxDist, RavenScoutNameplateMaxDistanceMeters);
             }
 
             float minDot = cfg.NameplateMinAimDot > 0f ? Mathf.Min(cfg.NameplateMinAimDot, 0.96f) : 0.96f;
@@ -1164,10 +1229,10 @@ namespace ValheimTTT.UI
                 }
             }
 
-            RefreshBotAvatarCacheIfNeeded();
-            for (int i = 0; i < CachedBotAvatars.Count; i++)
+            List<TttBotAvatar> activeBots = TttBotAvatar.ActiveAvatars;
+            for (int i = 0; i < activeBots.Count; i++)
             {
-                TttBotAvatar bot = CachedBotAvatars[i];
+                TttBotAvatar bot = activeBots[i];
                 if (bot == null || !bot.gameObject.activeInHierarchy)
                 {
                     continue;
@@ -1185,7 +1250,7 @@ namespace ValheimTTT.UI
                 if (dot > bestDot)
                 {
                     bestDot = dot;
-                    bestName = TttTextSanitizer.SanitizeRichText(bot.BotName, 36);
+                    bestName = GetSanitizedNameCached(bot.BotName, 36);
                 }
             }
 
@@ -1259,6 +1324,11 @@ namespace ValheimTTT.UI
                 if ((TttHudOverlay.CurrentRoundState.ActiveMutators & RoundMutator.NiflheimDenseMist) != 0)
                 {
                     maxDist = Mathf.Min(maxDist, DenseMistNameplateMaxDistanceMeters);
+                }
+
+                if (SpectatorDronePatches.IsRavenScouting)
+                {
+                    maxDist = Mathf.Min(maxDist, RavenScoutNameplateMaxDistanceMeters);
                 }
 
                 if (dist > maxDist)
@@ -1366,17 +1436,17 @@ namespace ValheimTTT.UI
                             // Glitch to non-Traitors, Phantom) are never leaked on enemy nameplates.
                             if (_localRole == TttRole.Traitor && FellowTraitorIds.Contains(steamId))
                             {
-                                desiredName = DisguisedSteamIds.Contains(steamId)
-                                    ? $"<color=#FF3333>[T]</color> {safeName} <color=#CC77FF>(Disguised)</color>"
-                                    : $"<color=#FF3333>[T]</color> {safeName}";
+                                desiredName = GetCachedRoleNameplate(
+                                    safeName,
+                                    DisguisedSteamIds.Contains(steamId) ? (byte)2 : (byte)1);
                             }
                             else if (DetectiveIds.Contains(steamId))
                             {
-                                desiredName = $"<color=#3B9EFF>[D]</color> {safeName}";
+                                desiredName = GetCachedRoleNameplate(safeName, 3);
                             }
                             else if (InfectedSteamIds.Contains(steamId))
                             {
-                                desiredName = $"<color=#55FF66>[INFECTED]</color> {safeName}";
+                                desiredName = GetCachedRoleNameplate(safeName, 4);
                             }
                         }
 

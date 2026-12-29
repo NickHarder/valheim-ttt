@@ -1,6 +1,6 @@
-# ValheimTTT (`v3.2.0`) — Trouble in Terrorist Town for Valheim 1.0
+# ValheimTTT (`v3.3.0`) — Trouble in Terrorist Town for Valheim 1.0
 
-Native **Trouble in Terrorist Town (TTT)** total-conversion multiplayer mod for **Valheim 1.0** featuring **zero-console `[F6]` host setup & `[Z]` social-deduction quick-callouts**, zero-leak two-plane networking, silent deaths with persistent inspectable corpses, in-hand Odin's Rune DNA scanning, zero-blackout 6-DOF spectator drones, embedded 3D spatialized `Concentus` Opus proximity/radio voice chat (`2458/UDP`), normalized first-person Viking combat, **6 built-in `Y = 5600m` sky arenas** with a **`Wait` warmup lobby** and in-game Arena Builder, **6 playable game modes**, **5 Chaos round mutators**, **4 turnkey server presets** with live hot-reload & config sync, **12 total roles** (all individually toggleable), a **19-item equipment shop** with environmental Traitor sabotage, and **network-replicated multiplayer bots**.
+Native **Trouble in Terrorist Town (TTT)** total-conversion multiplayer mod for **Valheim 1.0** featuring **zero-console `[F6]` host setup & `[Z]` social-deduction quick-callouts**, zero-leak two-plane networking, silent deaths with persistent inspectable corpses, in-hand Odin's Rune DNA scanning, zero-blackout 6-DOF spectator drones, embedded 3D spatialized `Concentus` Opus proximity/radio voice chat (`2458/UDP`), normalized first-person Viking combat, **6 built-in `Y = 5600m` sky arenas** with a **`Wait` warmup lobby** and in-game Arena Builder, **6 playable game modes**, **8 Chaos round mutators**, **4 turnkey server presets** with live hot-reload & config sync, **12 total roles** (all individually toggleable), a **22-item equipment shop** with authentic Valheim-themed gadgets & environmental Traitor sabotage, and **network-replicated multiplayer bots**.
 
 ## Documentation
 
@@ -10,13 +10,16 @@ Native **Trouble in Terrorist Town (TTT)** total-conversion multiplayer mod for 
 
 ---
 
-## What's New in `v3.2.0` — Custom Roles Pack #2, Jackal Hunt, Eclipse Sabotage & 2 New Arenas
+## What's New in `v3.3.0` — Valheim-Themed Twists, Animations & VFX Polish, Zero-GC & Security Hardening
 
-- **Custom Roles Pack #2 (12 Total Roles, All Individually Toggleable)**: Introduces **Swapper**, **Deputy**, **Jackal** (independent 3rd faction with a curated 7-item shop and `WinningTeam.Jackal` victory), and **Medium** (unicast `[SPIRIT ECHO]` corpse markers and witness-count forensics), plus individual `[Roles]` & `[F6]` toggles for every custom role (`Jester`, `Glitch`, `Phantom`, `Swapper`, `Deputy`, `Jackal`, `Medium`).
-- **6th Game Mode — `JackalHunt` (*Three-Way Jackal Hunt*)**: Dedicated 3-faction showdown pitting a guaranteed Jackal against Traitors and Innocents/Detective — selectable in **`[F6]`**, `/ttt mode jackalhunt`, and Post-Round Mode Vote.
-- **Environmental Traitor Sabotage — `TTT_EclipseBlackout` (*Fenrir Eclipse Blackout*)**: 19th shop item (`1` credit, Traitor-only, max `1`/round) plunging the sky arena into a `20s` dark eclipse with thunder and a pulsing HUD banner/vignette (`60s` global cooldown), tunable via `[Combat]` (`EnableSabotageEvents`, `EclipseDurationSeconds`, `EclipseCooldownSeconds`), `ShopOverridesCsv`, and **`[F6]`**.
-- **2 New Built-In Sky Arenas (6 Total)**: Added **`AshlandsCitadel`** (`76×64m`, 4 Traitor traps + `citadel_tester`) and **`MistlandsSanctum`** (`74×62m`, 5 Traitor traps + `sanctum_tester`) alongside `FjordKeep`, `MeadhallVillage`, `DvergrExcavation`, and `DrakkarSkyFleet`.
-- **Zero-Console UX & Verified Quality**: Built on `v3.1.0`'s `[F6]` Host Wizard, `[F1]` Guide, `[Z]` Quick-Callout Wheel, `/ttt` chat commands, sky-arena `Wait` warmup lobby, and networked bots — verified with **`0` build warnings/errors** (`ILRepack` merge) and **`3802 / 3802`** passing xUnit + Valheim 1.0 `Mono.Cecil` + zero-reflection + zero-leak ZDO audit tests.
+- **4 Authentic Valheim-Themed Twists (All Configurable / Toggleable)**:
+  - **Hugin's Ward Stone (`TTT_WardStone`, 1-CR Detective Deployable)**: Deploys Valheim's `guard_stone` rune ward (`14m` radius); flashes and chimes on nearby PvP violence or corpse tampering, sending directional `[WARD TRIGGERED — Nm]` HUD pings to living Detectives (zero role leak).
+  - **Venom-Laced Banquet Mead (`TTT_PoisonedMead`, 1-CR Traitor Item + `EnableMeadHallFeast`)**: Spawns 2 wholesome banquet tankards (`+15 HP`, 1/round) when `EnableMeadHallFeast` is enabled (`false` in `CompetitiveHardcore`). Traitors can covertly lace an existing tankard (zero ZDO secret keys) or deploy an identical poisoned one: victims receive an immediate `+15 HP` alibi, followed **`8s` later** by `8 HP/s` silent Ooze Venom for `10s` (`80` dmg, curable at a Detective's `Runic Healing Station`).
+  - **Odin's Raven Horn (`TTT_OdinRavenHorn`, 1-CR Detective & Jackal Recon Gadget — 22 Total Shop Items, 8-Item Jackal Shop)**: 2-use horn granting **`6s` of tethered aerial Hugin flight** (`32m` radius, nameplates hidden beyond `6m`) while leaving your Viking body vulnerable (auto-cancels immediately if damaged).
+  - **3 New Valheim Chaos `RoundMutator`s (8 Total Mutators)**: **`AshlandsCinderStorm`** (`10s` ember squalls singeing uncovered outdoor Vikings at `3 dmg/s` down to `10 HP`), **`ForsakenEikthyrRush`** (infinite sprint/jump stamina, `+20%` speed, `2.2x` Crowbar shove knockback), and **`DraugrValkyriePact`** (unconfirmed, unburned corpses left `>45s` rise as hostile emerald-rot Draugr Thralls, up to 4 active).
+- **Animations, Ragdolls & VFX Polish**: Fixed magenta missing-shader corpse burn particles (`Particles/Standard Unlit` + 3D fire-ignition SFX), deterministic Viking gear on bot ragdolls, `2.5s` pelvis drift re-alignment, trapdoor corpse wake, smooth `60–144 Hz` bot interpolation with synced melee chop (`AttackPulse`), red hit-flinch (`HurtPulse`), frost-cyan `IsCryoSlowed` tint/stride, `"attach"` hand sockets, gadget deploy anims/SFX, exponential C4 beep/pitch/flash curve, Fenrir Eclipse initial lightning flash + `EnvMan.m_dirLight` sun dimming (ordered cleanly after Niflheim mist), and hovering 3D cyan Spirit Wisp orbs over unconfirmed corpses for the Medium.
+- **Zero-GC Performance & Security Hardening**: Zero-alloc `50 Hz` `UdpVoiceClient` TX scratch buffer, cached 3D world-marker/nameplate/scoreboard/keybind strings, static `TttBotAvatar.ActiveAvatars` & `TttCorpseComponent.ActiveCorpses` registries, cached tester lights, idle server tick skips (`GetPeers().Count == 0`, 0 spectators, event-driven config sync), **fixed Swapper & Jester 8s disconnect exploit**, purged disconnected role rosters, mid-round late-joiner sync, grounded `LastSafeArena` floor checks, C4 defuse modal auto-close on death, vote dedupe + `0.25s` cooldown, `0.10s–0.35s` C→S RPC rate limits, `4096B` C→S packet guard, and `256 KB` GZip decompression cap.
+- **Verified Release Quality**: **`0` build warnings**, **`0` errors** (`ILRepack` merge), **`0` unauthorized `zdo.Set(` writes**, and **`3,811 / 3,811`** passing xUnit + Valheim 1.0 `Mono.Cecil` + zero-reflection tests.
 
 ---
 
@@ -41,10 +44,10 @@ ValheimTTT is **dormant by default** on non-`TTT*` worlds so you never have to u
 From the parent `valheim-mods` workspace root (PowerShell 5.1+ or 7), auto-discover your r2modman / Gale profile or Steam Valheim install:
 
 ```powershell
-# Install/update ValheimTTT v3.2.0 alone:
+# Install/update ValheimTTT v3.3.0 alone:
 .\scripts\install-windows.ps1 -Mods TTT
 
-# Or install BOTH ValheimTTT v3.2.0 + ValheimPropHunt v1.2.0 together:
+# Or install BOTH ValheimTTT v3.3.0 + ValheimPropHunt v1.2.0 together:
 .\scripts\install-windows.ps1 -Mods All
 ```
 
@@ -54,7 +57,7 @@ From the parent `valheim-mods` workspace root (PowerShell 5.1+ or 7), auto-disco
 2. Install the two required Thunderstore dependencies:
    - `denikson-BepInExPack_Valheim` (`5.4.2360+`)
    - `ValheimModding-Jotunn` (`2.30.3+`)
-3. Import `dist/ValheimTTT-3.2.0.zip` via **Settings -> Import local mod** (or run `.\scripts\install-windows.ps1 -Mods TTT`).
+3. Import `dist/ValheimTTT-3.3.0.zip` via **Settings -> Import local mod** (or run `.\scripts\install-windows.ps1 -Mods TTT`).
 4. **1-Click Friend Sharing (`.r2z` Profile File)**:
    > **Important:** r2modman/Gale **Profile Codes** do **not** include locally imported `.zip` mods! Instead, export your finished profile via **Settings -> Export profile as a file** (`.r2z`) and send that `.r2z` file to your friends so they import everything in 1 click — OR have everyone run `.\scripts\install-windows.ps1 -Mods All`.
 5. Launch Valheim through the mod manager, join the server via IP/Steam, and check the **Voice HUD status indicator** (`HELLO_ACK`) to verify `2458/UDP` audio connectivity.
@@ -62,11 +65,11 @@ From the parent `valheim-mods` workspace root (PowerShell 5.1+ or 7), auto-disco
 ### Manual BepInEx Installation (Client or Server)
 
 1. Install `BepInExPack_Valheim` (`5.4.2360+`) and `Jotunn` (`2.30.3+`) into your Valheim or Valheim Dedicated Server directory.
-2. Extract **only `plugins/ValheimTTT.dll`** from `dist/ValheimTTT-3.2.0.zip` and place it at:
+2. Extract **only `plugins/ValheimTTT.dll`** from `dist/ValheimTTT-3.3.0.zip` and place it at:
    ```text
    <ValheimRoot>/BepInEx/plugins/ValheimTTT/ValheimTTT.dll
    ```
-   > **Warning:** Do **NOT** extract `ValheimTTT-3.2.0.zip` directly into the Valheim game root! Thunderstore archives package DLLs under `plugins/ValheimTTT.dll` (which mod managers map into `BepInEx/plugins/`), not `BepInEx/plugins/...`.
+   > **Warning:** Do **NOT** extract `ValheimTTT-3.3.0.zip` directly into the Valheim game root! Thunderstore archives package DLLs under `plugins/ValheimTTT.dll` (which mod managers map into `BepInEx/plugins/`), not `BepInEx/plugins/...`.
 
 ### Linux Dedicated Server
 
@@ -153,7 +156,7 @@ All configurable hotkeys are bound under `[Controls]` and `[Voice]` in `BepInEx/
 
 ---
 
-## 6 Game Modes & 5 Chaos Round Mutators
+## 6 Game Modes & 8 Chaos Round Mutators
 
 ### Game Modes (`DefaultGameMode` / `[F6]` / `/ttt mode`)
 
@@ -161,8 +164,8 @@ Configure `DefaultGameMode`, `AllowedGameModes`, `EnableModeVote`, `EnableWaitWa
 
 | Mode | Summary & Win Condition |
 | --- | --- |
-| **`ClassicTtt`** | Classic Trouble in Terrorist Town: Innocents, Traitors, Detectives, optional custom roles (`Jester`/`Glitch`/`Phantom`/`Swapper`/`Deputy`/`Jackal`/`Medium`), buy menus, corpses, DNA tracking, Dvergr Testers, Traitor traps, and Eclipse sabotage. |
-| **`JackalHunt`** *(Three-Way Jackal Hunt)* | Dedicated 3-faction mode guaranteeing a **Jackal** (with 7-item shop and kill credits) vs. **Traitors** vs. **Innocents/Detective**. Whichever faction stands last claims victory (`WinningTeam.Jackal` for a solo Jackal win). |
+| **`ClassicTtt`** | Classic Trouble in Terrorist Town: Innocents, Traitors, Detectives, optional custom roles (`Jester`/`Glitch`/`Phantom`/`Swapper`/`Deputy`/`Jackal`/`Medium`), buy menus, corpses, DNA tracking, Dvergr Testers, Traitor traps, Mead Hall Feast tankards, and Eclipse sabotage. |
+| **`JackalHunt`** *(Three-Way Jackal Hunt)* | Dedicated 3-faction mode guaranteeing a **Jackal** (with 8-item shop and kill credits) vs. **Traitors** vs. **Innocents/Detective**. Whichever faction stands last claims victory (`WinningTeam.Jackal` for a solo Jackal win). |
 | **`Infection`** *(Draugr Outbreak)* | Patient-zero Infected (`TTT_DraugrClaws`) hunts Survivors. Slain Survivors respawn mid-round (`TTT_MidRoundRespawn`) as Infected sharing adversary radio (`Y`). Infected win by converting everyone; Survivors win by outlasting the clock. |
 | **`Murder`** *(One-Knife-One-Crossbow)* | One Murderer (`TTT_MurderKnife`) vs. one armed Bystander (`TTT_MurderCrossbow`) and unarmed Bystanders who collect **5 Rune Shards** (`TTT_RuneShard`) around the arena to earn a crossbow. Shooting an innocent bystander triggers a temporary weapon penalty. |
 | **`Hunter`** *(Niflheim Stalker 1vAll)* | A single empowered Hunter (with `[B]` cloak toggle) stalks the sky arena against cooperating Survivors (`1vAll`). Survivors must coordinate to bring the Hunter down before everyone is eliminated. |
@@ -179,6 +182,9 @@ Set `ChaosRoundInterval` (`0–10`, default `0` off) and `AllowedMutators` under
 | **`NiflheimDenseMist`** | Thick Niflheim fog cutting sightlines for tense close-quarters ambushes. |
 | **`DoubleTraitorsParanoia`** | Increased Traitor ratio for maximum paranoia and chaotic crossfire. |
 | **`SpeedHaste`** | Accelerated movement speed and faster round tempo. |
+| **`AshlandsCinderStorm`** | Periodic `10s` ember squalls singeing uncovered outdoor Vikings (`3 dmg/s` down to `10 HP` floor unless sheltered under roof cover). |
+| **`ForsakenEikthyrRush`** | Infinite sprint/jump stamina, `+20%` movement speed, and `2.2x` Viking Crowbar shove knockback. |
+| **`DraugrValkyriePact`** | Unconfirmed, unburned corpses left `>45s` rise as hostile emerald-rot Draugr Thralls (up to 4 active), pressuring fast IDs and flare burns. |
 
 ---
 
@@ -192,12 +198,12 @@ All server-authoritative settings automatically replicate to connected clients v
 | --- | --- |
 | **`Classic`** *(default)* | Balanced classic TTT rules (`1.0x` weapon damage, `2.0x` headshot, Haste enabled, Detective halo on, classic 3 roles). |
 | **`CasualParty`** | Forgiving friend-group defaults with custom roles (`Jester`/`Glitch`/`Phantom`/`Swapper`/`Deputy`/`Medium`), faster rounds, relaxed Karma penalties, and Prep All-Talk. |
-| **`CompetitiveHardcore`** | Strict deduction settings (`CorpseConfirmMode = DetectiveOnly`, `EnableSabotageEvents = false`, tighter nameplate aim/range, sharper Karma accountability, zero fluff). |
+| **`CompetitiveHardcore`** | Strict deduction settings (`CorpseConfirmMode = DetectiveOnly`, `EnableSabotageEvents = false`, `EnableMeadHallFeast = false`, tighter nameplate aim/range, sharper Karma accountability, zero fluff). |
 | **`Chaos`** | Enables periodic Chaos mutator rounds, extra wild-card roles (including `EnableRoleJackal = true`), Post-Round PvP, and high-energy round pacing. |
 
 ---
 
-## Weapon Arsenal (`1.0x` Exact Damage) & 19-Item Shop
+## Weapon Arsenal (`1.0x` Exact Damage) & 22-Item Shop
 
 All players spawn normalized at **`100 HP` / `100 Stamina` / `0 Eitr`** with **`0` base armor** (`+20` with Body Armor vest) and **`2.0x` headshot multiplier** (`WeaponDamageMultiplier` and `HeadshotMultiplier` are live-tunable under `[Combat]`).
 
@@ -217,18 +223,19 @@ All players spawn normalized at **`100 HP` / `100 Stamina` / `0 Eitr`** with **`
 | `TTT_SmokeBomb` | Smoke Bomb | LOS screen (`14s`) | Dense smoke cloud to mask escapes or revives. |
 | `TTT_FireBomb` | Fire Bomb | `15 HP/s` (`7s`) | Area-denial incendiary pool. |
 
-### 19-Item Traitor, Detective & Jackal Buy Menu (`M`)
+### 22-Item Traitor, Detective & Jackal Buy Menu (`M`)
 
-Detectives automatically receive a **free starter `TTT_DnaScanner`** at the start of every Active round — equip it and press **`LMB`** on any corpse to pull DNA, freeing their shop slot for **`TTT_FrostCrossbow` (Cryo-Taser)**. The independent **Jackal** role accesses a curated **7-item shop** (`BodyArmor`, `Radar`, `Teleporter`, `AssassinDagger`, `SilencedBow`, `FlareGun`, `Disguiser`). Individual item costs, caps, or bans can be tuned live via `ShopOverridesCsv` under `[Combat]` (and Eclipse sabotage via `EnableSabotageEvents`, `EclipseDurationSeconds`, `EclipseCooldownSeconds`, and **`[F6]`**).
+Detectives automatically receive a **free starter `TTT_DnaScanner`** at the start of every Active round — equip it and press **`LMB`** on any corpse to pull DNA, freeing their shop slots for **`TTT_FrostCrossbow`**, **`TTT_WardStone`**, and **`TTT_OdinRavenHorn`**. The independent **Jackal** role accesses a curated **8-item shop** (`BodyArmor`, `Radar`, `Teleporter`, `AssassinDagger`, `SilencedBow`, `FlareGun`, `Disguiser`, `OdinRavenHorn`). Individual item costs, caps, or bans can be tuned live via `ShopOverridesCsv` under `[Combat]` (and Eclipse sabotage & banquet tankards via `EnableSabotageEvents`, `EclipseDurationSeconds`, `EclipseCooldownSeconds`, `EnableMeadHallFeast`, and **`[F6]`**).
 
-#### Traitor-Only Equipment (11 Items)
+#### Traitor-Only Equipment (12 Items)
 
 | Item ID | Display Name | Cost | Effect |
 | --- | --- | --- | --- |
-| `TTT_EclipseBlackout` | Fenrir Eclipse Blackout | 1 | Environmental sabotage (max `1`/round): plunges the sky arena into a `20s` dark eclipse with thunder and pulsing HUD banner/vignette (`60s` global cooldown). |
+| `TTT_EclipseBlackout` | Fenrir Eclipse Blackout | 1 | Environmental sabotage (max `1`/round): plunges the sky arena into a `20s` dark eclipse with initial lightning flash, `EnvMan.m_dirLight` sun dimming, thunder, and pulsing HUD banner/vignette (`60s` global cooldown). |
+| `TTT_PoisonedMead` | Venom-Laced Banquet Mead | 1 | Covertly lace an existing Mead Hall Feast tankard (zero ZDO secret keys) or deploy an identical poisoned one: grants `+15 HP` alibi immediately, then `8s` later inflicts `8 HP/s` silent Ooze Venom for `10s` (`80` dmg, curable at a `Runic Healing Station`). |
 | `TTT_AssassinDagger` | Runic Assassin Dagger | 1 | Single-use silent backstab (`999` pierce when `Dot < -0.35`). |
 | `TTT_SilencedBow` | Silenced Bow | 1 | Suppressed draw/fire SFX, no glow/poison (`45` body / `90` headshot + `24` arrows). |
-| `TTT_RunicC4` | Runic C4 | 2 | Deployable timed explosive (`30–60s` configurable fuse, `12m` blast); defusable by cutting 1 of 4 server-random wires. |
+| `TTT_RunicC4` | Runic C4 | 2 | Deployable timed explosive (`30–60s` configurable fuse, `12m` blast, exponential beep/pitch/flash curve); defusable by cutting 1 of 4 server-random wires. |
 | `TTT_Disguiser` | Rune Disguiser | 1 | Passive toggle (`B` key): hides nameplate and health bracket from other players. |
 | `TTT_FlareGun` | Muspelheim Flare Gun | 1 | Single-use corpse incinerator (`<= 15m`) that erases body & DNA evidence. |
 | `TTT_Decoy` | Loki Decoy Totem | 1 | Deployable rune totem that redirects Detective DNA Scanner & Radar pings. |
@@ -245,13 +252,15 @@ Detectives automatically receive a **free starter `TTT_DnaScanner`** at the star
 | `TTT_Radar` | Odin's Raven Radar | 1 | Passive periodic pulse (`RadarIntervalSeconds`, default `30s`) revealing living player positions. |
 | `TTT_Teleporter` | Bifrost Rune Teleporter | 1 | 3-charge mark (`RMB`) and recall (`LMB`) rune stone (`20s` cooldown). |
 
-#### Detective-Only Equipment (5 Shop Items + Free Starter DNA Scanner)
+#### Detective Equipment (7 Shop Items + Free Starter DNA Scanner)
 
 | Item ID | Display Name | Cost | Effect |
 | --- | --- | --- | --- |
 | `TTT_DnaScanner` | Odin's Rune DNA Scanner | **Free Starter** | Granted automatically to every Detective on Active start; **`LMB`** scan corpses in-hand for periodic `5s` killer location pings. |
+| `TTT_WardStone` | Hugin's Ward Stone | 1 | Deploys Valheim's `guard_stone` rune ward (`14m` radius); flashes and chimes on nearby PvP violence or corpse tampering, sending directional `[WARD TRIGGERED — Nm]` HUD pings to living Detectives (zero role leak). |
+| `TTT_OdinRavenHorn` | Odin's Raven Horn *(Detective & Jackal)* | 1 | 2-use recon horn granting `6s` of tethered aerial Hugin flight (`32m` radius, nameplates hidden beyond `6m`) while leaving your Viking body vulnerable (auto-cancels immediately if damaged). |
 | `TTT_FrostCrossbow` | Cryo-Taser Frost Crossbow | 1 | Detective shop crowd-control crossbow that freezes/slows suspects for non-lethal interrogation and containment. |
-| `TTT_HealingStation` | Runic Healing Station | 1 | Deployable shared `200 HP` healing pool (`HealingStationPoolHp`, `+10 HP/s` on interact). |
+| `TTT_HealingStation` | Runic Healing Station | 1 | Deployable shared `200 HP` healing pool (`HealingStationPoolHp`, `+10 HP/s` on interact; also cures `TTT_PoisonedMead` Ooze Venom). |
 | `TTT_Binoculars` | Watcher Binoculars | 1 | Long-range zoom (`RMB`) and remote corpse identification (`26m` LOS `E`). |
 | `TTT_Defuser` | Runic Wire Defuser | 1 | Passive `100%` safe Runic C4 wire cutter that preserves planter DNA. |
 | `TTT_GoldenCrossbow` | Odin's Golden Judgment | 1 | Single-shot judgment bolt: instant smite on a Traitor, fatal backfire if fired at an Innocent. |
@@ -269,8 +278,8 @@ Classic 3-role TTT (**Innocent**, **Traitor**, **Detective**) is active by defau
 | **`Phantom`** | Innocent Team (`EnableRolePhantom`) | When killed during `Active`, haunts the killer with wispy black **`TTT_PhantomSmoke`** particles. If the haunted killer dies while the round is still active, the Phantom **revives at `50 HP`** back in the arena! |
 | **`Swapper`** | Neutral / Wildcard (`EnableRoleSwapper`, default `true`) | Deals **`0` outgoing damage**. If slain by another player, steals their role and life while the attacker dies instead (`0` RDM penalty). Environmental and self deaths kill the Swapper normally. |
 | **`Deputy`** | Innocent Team (`EnableRoleDeputy`, default `true`) | Innocent-team backup. Automatically promoted to **Detective** (`+1` credit, free `TTT_DnaScanner`, and public badge announcement) if the Detective falls. |
-| **`Jackal`** | Independent 3rd Faction (`EnableRoleJackal`, default `false`; on in `Chaos` & `JackalHunt`) | Lone 3rd faction! Starts with `1` credit (`+1` per 2 kills), accesses a curated 7-item shop (`BodyArmor`, `Radar`, `Teleporter`, `AssassinDagger`, `SilencedBow`, `FlareGun`, `Disguiser`), and wins with **`WinningTeam.Jackal`** when sole faction standing. |
-| **`Medium`** | Innocent Team (`EnableRoleMedium`, default `true`) | Innocent-team seer. Receives unicast **`[SPIRIT ECHO]`** HUD markers every `10s` for unconfirmed corpses within `22m`, and sees how many living witnesses were within `14m` of the victim at death on corpse inspection. |
+| **`Jackal`** | Independent 3rd Faction (`EnableRoleJackal`, default `false`; on in `Chaos` & `JackalHunt`) | Lone 3rd faction! Starts with `1` credit (`+1` per 2 kills), accesses a curated 8-item shop (`BodyArmor`, `Radar`, `Teleporter`, `AssassinDagger`, `SilencedBow`, `FlareGun`, `Disguiser`, `OdinRavenHorn`), and wins with **`WinningTeam.Jackal`** when sole faction standing. |
+| **`Medium`** | Innocent Team (`EnableRoleMedium`, default `true`) | Innocent-team seer. Receives unicast **`[SPIRIT ECHO]`** HUD markers every `10s` plus hovering 3D cyan Spirit Wisp orbs over unconfirmed corpses within `22m`, and sees how many living witnesses were within `14m` of the victim at death on corpse inspection. |
 
 ---
 
@@ -306,7 +315,7 @@ Use **`[F6]`** for the visual Host Setup Wizard, or type **`/ttt <subcommand>` d
 | `/ttt disable` | `ttt_disable` | Deactivate ValheimTTT cleanly (restores survival mode / frees server for Prop Hunt). |
 | `/ttt preset <classic\|casual\|hardcore\|chaos>` | `ttt_preset <Preset>` | Apply a turnkey server preset (`Classic`, `CasualParty`, `CompetitiveHardcore`, `Chaos`) and sync all clients. |
 | `/ttt mode <ClassicTtt\|JackalHunt\|Infection\|Murder\|Hunter\|Duel>` | `ttt_mode <Mode>` | Switch the active game mode for the next (or restarted) round. |
-| `/ttt mutator <MutatorName\|none>` | `ttt_mutator <Name\|none>` | Enable or clear Chaos round mutators (`GoldenCrossbowsOnly`, `LowGravityValkyrieLeap`, `NiflheimDenseMist`, `DoubleTraitorsParanoia`, `SpeedHaste`). |
+| `/ttt mutator <MutatorName\|none>` | `ttt_mutator <Name\|none>` | Enable or clear Chaos round mutators (`GoldenCrossbowsOnly`, `LowGravityValkyrieLeap`, `NiflheimDenseMist`, `DoubleTraitorsParanoia`, `SpeedHaste`, `AshlandsCinderStorm`, `ForsakenEikthyrRush`, `DraugrValkyriePact`). |
 | `/ttt round <restart\|end\|pause\|resume>` | `ttt_round <Action>` | Control the active round FSM immediately without restarting the server. |
 | `/ttt map <ArenaName>` | `ttt_map <ArenaName>` | Switch the active arena and start a fresh `Prep` phase on `<ArenaName>`. |
 | `/ttt config <list\|get\|set\|reload\|reset>` | `ttt_config ...` | Inspect, live hot-reload, or update server config keys on the fly and sync changes to clients. |
@@ -346,7 +355,7 @@ dotnet build ValheimTTT.sln -c Release
 dotnet test tests/ValheimTTT.Tests/ValheimTTT.Tests.csproj -c Release --no-build
 ```
 
-The Release build automatically merges `Concentus.dll` into `ValheimTTT.dll` via `ILRepack`, producing a single drop-in plugin DLL (`0` build warnings/errors). The xUnit suite (`3802 / 3802` passing tests) runs:
+The Release build automatically merges `Concentus.dll` into `ValheimTTT.dll` via `ILRepack`, producing a single drop-in plugin DLL (`0` build warnings/errors, `0` unauthorized `zdo.Set(` writes). The xUnit suite (`3,811 / 3,811` passing tests) runs:
 - **Mono.Cecil 0.11.6 Harmony & CIL Audit** (`HookCheckTests`) — verifies every `[HarmonyPatch]` target signature, `assembly_*` member reference, direct `GetServerPeerID()` guards on client RPC handlers, and static zero-leak ZDO enforcement against Valheim 1.0 Managed DLLs.
 - **Core Logic, Modes, Combat, Voice & Security Suites** — role/karma math, custom roles, game modes & Chaos mutators, presets & config sync, combat/weapon stats, 3D voice routing matrix, RPC firewall & anti-exploit boundaries, arena builder export, and round FSM fuzzing.
 
@@ -356,7 +365,7 @@ The Release build automatically merges `Concentus.dll` into `ValheimTTT.dll` via
 ./scripts/package.sh
 ```
 
-`scripts/package.sh` reads `version_number` from [packaging/manifest.json](packaging/manifest.json), stages `manifest.json`, `icon.png`, `README.md`, and `plugins/ValheimTTT.dll`, writes `dist/ValheimTTT-3.2.0.zip` with strict POSIX forward slashes, and verifies all 4 entries, zero backslashes, and matching `SHA-256` against `src/ValheimTTT/bin/Release/net48/ValheimTTT.dll`.
+`scripts/package.sh` reads `version_number` from [packaging/manifest.json](packaging/manifest.json), stages `manifest.json`, `icon.png`, `README.md`, and `plugins/ValheimTTT.dll`, writes `dist/ValheimTTT-3.3.0.zip` with strict POSIX forward slashes, and verifies all 4 entries, zero backslashes, and matching `SHA-256` against `src/ValheimTTT/bin/Release/net48/ValheimTTT.dll`.
 
 ### 4. Zero-Leak Static Audit
 

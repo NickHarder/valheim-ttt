@@ -32,6 +32,7 @@ namespace ValheimTTT.Core
         public bool EnableRoleMedium { get; set; } = true;
         public bool EnableRoleJackal { get; set; }
         public bool EnableSabotageEvents { get; set; } = true;
+        public bool EnableMeadHallFeast { get; set; } = true;
 
         public CorpseConfirmMode CorpseConfirmMode { get; set; } = ValheimTTT.Core.CorpseConfirmMode.Anyone;
         public bool DetectiveHaloEnabled { get; set; } = true;
@@ -83,6 +84,7 @@ namespace ValheimTTT.Core
             EnableRoleMedium = true,
             EnableRoleJackal = false,
             EnableSabotageEvents = true,
+            EnableMeadHallFeast = true,
             CorpseConfirmMode = CorpseConfirmMode.Anyone,
             DetectiveHaloEnabled = true,
             DetectiveFreeArmor = false,
@@ -126,6 +128,7 @@ namespace ValheimTTT.Core
             EnableRoleMedium = true,
             EnableRoleJackal = false,
             EnableSabotageEvents = true,
+            EnableMeadHallFeast = true,
             CorpseConfirmMode = CorpseConfirmMode.Anyone,
             DetectiveHaloEnabled = true,
             DetectiveFreeArmor = true,
@@ -169,6 +172,7 @@ namespace ValheimTTT.Core
             EnableRoleMedium = true,
             EnableRoleJackal = false,
             EnableSabotageEvents = false,
+            EnableMeadHallFeast = false,
             CorpseConfirmMode = CorpseConfirmMode.DetectiveOnly,
             DetectiveHaloEnabled = true,
             DetectiveFreeArmor = false,
@@ -212,6 +216,7 @@ namespace ValheimTTT.Core
             EnableRoleMedium = true,
             EnableRoleJackal = true,
             EnableSabotageEvents = true,
+            EnableMeadHallFeast = true,
             CorpseConfirmMode = CorpseConfirmMode.Anyone,
             DetectiveHaloEnabled = true,
             DetectiveFreeArmor = true,

@@ -5,6 +5,36 @@ All notable changes to **ValheimTTT** are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [3.3.0]
+
+### Added
+- **4 Authentic Valheim-Themed Twists (All Configurable & Toggleable)**:
+  - **Hugin's Ward Stone (`TTT_WardStone`, 1-CR Detective Deployable)**: Deploys Valheim's `guard_stone` rune ward (`14m` radius); flashes and chimes on nearby PvP violence or corpse tampering, sending directional `[WARD TRIGGERED — Nm]` HUD pings to living Detectives with zero role leak.
+  - **Venom-Laced Banquet Mead (`TTT_PoisonedMead`, 1-CR Traitor Item + `EnableMeadHallFeast`)**: Spawns 2 wholesome banquet tankards (`+15 HP`, 1/round) when `EnableMeadHallFeast` is enabled (`false` in `CompetitiveHardcore`). Traitors can covertly lace an existing tankard (zero ZDO secret keys) or deploy an identical poisoned one: victims receive an immediate `+15 HP` alibi, followed `8s` later by `8 HP/s` silent Ooze Venom for `10s` (`80` dmg, curable at a Detective's `Runic Healing Station`).
+  - **Odin's Raven Horn (`TTT_OdinRavenHorn`, 1-CR Detective & Jackal Recon Gadget — 22 Total Shop Items, 8-Item Jackal Shop)**: 2-use horn granting `6s` of tethered aerial Hugin flight (`32m` radius, nameplates hidden beyond `6m`) while leaving your Viking body vulnerable (auto-cancels immediately if damaged).
+  - **3 New Valheim Chaos `RoundMutator`s (8 Total Mutators)**:
+    - **`AshlandsCinderStorm`**: Periodic `10s` ember squalls singeing uncovered outdoor Vikings (`3 dmg/s` down to `10 HP` floor unless under roof cover).
+    - **`ForsakenEikthyrRush`**: Infinite sprint/jump stamina, `+20%` movement speed, and `2.2x` Viking Crowbar shove knockback.
+    - **`DraugrValkyriePact`**: Unconfirmed, unburned corpses left `>45s` rise as hostile emerald-rot Draugr Thralls (up to 4 active), pressuring fast IDs and flare burns.
+- **Animations, Ragdolls & VFX Polish**:
+  - Smooth `60–144 Hz` bot position/rotation interpolation, synced melee chop (`AttackPulse`), red hit-flinch (`HurtPulse`), frost-cyan tint and slowed stride when `IsCryoSlowed`, and `"attach"` weapon hand sockets.
+  - Deterministic Viking gear on bot ragdolls, pelvis drift re-alignment at `2.5s` settle, and trapdoor corpse wake.
+  - Gadget deploy animations and SFX, exponential Runic C4 beep/pitch/flash curve, Fenrir Eclipse initial lightning flash + `EnvMan.m_dirLight` sun dimming (ordered cleanly after Niflheim mist), and hovering 3D cyan Spirit Wisp orbs over unconfirmed corpses for the Medium.
+
+### Changed
+- **Zero-GC Performance & Idle Optimization**:
+  - Added a zero-alloc `50 Hz` `UdpVoiceClient` TX scratch buffer, cached 3D world-marker/nameplate/scoreboard/keybind strings, static `TttBotAvatar.ActiveAvatars` & `TttCorpseComponent.ActiveCorpses` registries, cached Dvergr tester lights, and idle server tick skips (`GetPeers().Count == 0`, 0 spectators, event-driven config sync).
+- **Release Verification & Test Suite**: Verified `0` build warnings, `0` errors + `ILRepack` merge, `0` unauthorized `zdo.Set(` writes, and **`3,811 / 3,811`** passing xUnit + Valheim 1.0 `Mono.Cecil` + zero-reflection tests.
+
+### Fixed
+- **Corpse Burn Shader**: Fixed magenta missing-shader particles on corpse burns (`Particles/Standard Unlit` + 3D fire-ignition SFX).
+- **Round & Gameplay Edge Cases**: Purged disconnected players from role rosters, added mid-round late-joiner sync, added grounded arena floor checks for `LastSafeArena`, and auto-closed the C4 defuse modal on death.
+
+### Security
+- **Disconnect Exploit & RPC Flood Hardening**:
+  - **Fixed Swapper & Jester 8s disconnect exploit**: Disconnecting after taking non-lethal damage never triggers Swapper Soul-Trade or Jester Solo Victory.
+  - Added post-round vote deduplication + `0.25s` cooldown, `0.10s–0.35s` C→S RPC rate limits, a `4096B` C→S packet size guard, and a `256 KB` GZip decompression cap.
+
 ## [3.2.0]
 
 ### Added

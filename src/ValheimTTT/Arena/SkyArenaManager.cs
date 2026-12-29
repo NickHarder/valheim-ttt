@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using HarmonyLib;
 using Jotunn.Managers;
 using UnityEngine;
+using ValheimTTT.Combat;
 using ValheimTTT.Config;
 using ValheimTTT.Core;
 using ValheimTTT.Network;
@@ -1062,6 +1063,11 @@ namespace ValheimTTT.Arena
                 else
                 {
                     RestoreNiflheimFogIfNeeded();
+                }
+
+                if (ShopTransactionService.IsLocalEclipseActive)
+                {
+                    ShopTransactionService.ApplyEclipseEnvManOverride(__instance);
                 }
             }
             else

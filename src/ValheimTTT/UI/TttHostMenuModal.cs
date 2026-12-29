@@ -70,7 +70,10 @@ namespace ValheimTTT.UI
             (RoundMutator.LowGravityValkyrieLeap, "LowGravityValkyrieLeap", "Valkyrie Leap"),
             (RoundMutator.NiflheimDenseMist, "NiflheimDenseMist", "Dense Mist"),
             (RoundMutator.DoubleTraitorsParanoia, "DoubleTraitorsParanoia", "Double Traitors"),
-            (RoundMutator.SpeedHaste, "SpeedHaste", "Speed Haste")
+            (RoundMutator.SpeedHaste, "SpeedHaste", "Speed Haste"),
+            (RoundMutator.AshlandsCinderStorm, "AshlandsCinderStorm", "Cinder Storm"),
+            (RoundMutator.ForsakenEikthyrRush, "ForsakenEikthyrRush", "Eikthyr Rush"),
+            (RoundMutator.DraugrValkyriePact, "DraugrValkyriePact", "Valkyrie Pact")
         };
 
         private static readonly (string ArenaId, string Label)[] ArenaOptions =
@@ -784,12 +787,18 @@ namespace ValheimTTT.UI
                 : TttHudOverlay.FormatMutatorsLabel(activeMutator);
             GUILayout.Label($"4. Chaos Mutator   <color=#FF9955>(Active: {mutDesc})</color>", _sectionHeaderStyle);
             GUI.enabled = isAdmin;
-            for (int row = 0; row < 2; row++)
+            int mutatorRows = (MutatorOptions.Length + 2) / 3;
+            for (int row = 0; row < mutatorRows; row++)
             {
                 GUILayout.BeginHorizontal();
                 for (int col = 0; col < 3; col++)
                 {
                     int idx = row * 3 + col;
+                    if (idx >= MutatorOptions.Length)
+                    {
+                        break;
+                    }
+
                     var opt = MutatorOptions[idx];
                     bool isCurrent = opt.Mutator == RoundMutator.None
                         ? activeMutator == RoundMutator.None
@@ -866,12 +875,16 @@ namespace ValheimTTT.UI
             DrawConfigToggleButton("Deputy", "EnableRoleDeputy", cfg.EnableRoleDeputy);
             DrawConfigToggleButton("Medium", "EnableRoleMedium", cfg.EnableRoleMedium);
             DrawConfigToggleButton("Jackal", "EnableRoleJackal", cfg.EnableRoleJackal);
+            GUILayout.EndHorizontal();
+
+            GUILayout.BeginHorizontal();
             DrawConfigToggleButton("Sabotage Events (Eclipse)", "EnableSabotageEvents", cfg.EnableSabotageEvents);
+            DrawConfigToggleButton("Mead Hall Feast", "EnableMeadHallFeast", TttEffectiveConfig.EnableMeadHallFeast);
             GUILayout.EndHorizontal();
 
             GUI.enabled = prevGui;
             GUILayout.Label(
-                $"<color=#CCCCCC>Fenrir Eclipse Blackout: {eclipseDur}s duration / {eclipseCd}s global cooldown. Toggle individual wild-card roles above.</color>",
+                $"<color=#CCCCCC>Fenrir Eclipse Blackout: {eclipseDur}s duration / {eclipseCd}s global cooldown. Mead Hall Feast spawns interactive arena Mead Kegs & enables Loki's Venom-Laced Mead.</color>",
                 _smallStyle);
             GUILayout.EndVertical();
             GUILayout.Space(6f);
@@ -967,22 +980,49 @@ namespace ValheimTTT.UI
 
             GUILayout.Space(8f);
 
-            // Section B: Live Keybinds Table
+            // Section B: Norse Gadgets & Valheim Chaos Mutators
+            GUILayout.BeginVertical(_sectionStyle);
+            GUILayout.Label("Norse Equipment Gadgets & Valheim Chaos Mutators", _sectionHeaderStyle);
+            GUILayout.Space(4f);
+            GUILayout.Label(
+                "<color=#4CC3FF><b>• Hugin's Ward Stone</b></color> <color=#8FA0B8>[Detective Shop]</color> — Deploy a runic proximity ward; alerts the Detective (<color=#4CC3FF>[WARD TRIGGERED]</color>) when any non-Detective enters its radius.",
+                _smallStyle);
+            GUILayout.Label(
+                "<color=#AAFF44><b>• Loki's Venom-Laced Mead</b></color> <color=#8FA0B8>[Traitor Shop — Mead Hall Feast]</color> — Lace an arena Mead Keg or place a rigged tankard trap that deals lethal delayed venom to drinkers.",
+                _smallStyle);
+            GUILayout.Label(
+                "<color=#66D2FF><b>• Odin's Raven Horn</b></color> <color=#8FA0B8>[Detective / Traitor Shop]</color> — Release a scouting raven drone for aerial reconnaissance (enemy nameplates hidden beyond 6m; press RMB or ESC to return).",
+                _smallStyle);
+            GUILayout.Space(4f);
+            GUILayout.Label(
+                "<color=#FF6633><b>• Ashlands Cinder Storm</b></color> <color=#8FA0B8>[Chaos Mutator]</color> — Periodic scorching cinder showers sweep open arena zones; seek roof cover when the storm warning sounds!",
+                _smallStyle);
+            GUILayout.Label(
+                "<color=#FFD24C><b>• Forsaken Eikthyr Rush</b></color> <color=#8FA0B8>[Chaos Mutator]</color> — Grants every Viking Eikthyr's Forsaken sprint vigor and rapid stamina recovery for fast-paced chases.",
+                _smallStyle);
+            GUILayout.Label(
+                "<color=#B48CFF><b>• Draugr Valkyrie Pact</b></color> <color=#8FA0B8>[Chaos Mutator]</color> — Binds the arena in a volatile Norse blood pact with heightened combat stakes and chaotic twists.",
+                _smallStyle);
+            GUILayout.EndVertical();
+
+            GUILayout.Space(8f);
+
+            // Section C: Live Keybinds Table
             GUILayout.BeginVertical(_sectionStyle);
             GUILayout.Label("Configured Controls & Keybinds", _sectionHeaderStyle);
             GUILayout.Space(4f);
 
             TttConfig? cfg = TttConfig.Instance;
-            string hostKey = FormatKey(cfg?.HostMenuKeyCode ?? KeyCode.F6);
-            string helpKey = FormatKey(cfg?.HelpKeyCode ?? KeyCode.F1);
-            string buyKey = FormatKey(cfg?.BuyMenuKeyCode ?? KeyCode.M);
-            string disgKey = FormatKey(cfg?.DisguiserKeyCode ?? KeyCode.B);
-            string calloutKey = FormatKey(cfg?.CalloutWheelKeyCode ?? KeyCode.Z);
-            string proxKey = FormatKey(cfg?.ProximityPttKeyCode ?? KeyCode.V);
-            string radioKey = FormatKey(cfg?.TraitorRadioPttKeyCode ?? KeyCode.G);
-            string dragKey = FormatKey(cfg?.CorpseDragKeyCode ?? KeyCode.H);
-            string bagKey = FormatKey(cfg?.CorpseBagKeyCode ?? KeyCode.J);
-            string invKey = FormatKey(cfg?.InventoryKeyCode ?? KeyCode.I);
+            string hostKey = cfg?.HostMenuKeyLabel ?? "F6";
+            string helpKey = cfg?.HelpKeyLabel ?? "F1";
+            string buyKey = cfg?.BuyMenuKeyLabel ?? "M";
+            string disgKey = cfg?.DisguiserKeyLabel ?? "B";
+            string calloutKey = cfg?.CalloutWheelKeyLabel ?? "Z";
+            string proxKey = cfg?.ProximityPttKeyLabel ?? "V";
+            string radioKey = cfg?.TraitorRadioPttKeyLabel ?? "G";
+            string dragKey = cfg?.CorpseDragKeyLabel ?? "H";
+            string bagKey = cfg?.CorpseBagKeyLabel ?? "J";
+            string invKey = cfg?.InventoryKeyLabel ?? "I";
 
             DrawKeybindPair($"[{hostKey}]", "Host Setup & Match Controls", $"[{helpKey}]", "Open Role Guide & Keybinds");
             DrawKeybindPair($"[{buyKey}]", "Traitor / Detective / Jackal Buy Menu", $"[{disgKey}]", "Toggle Disguiser / Hunter Cloak");
@@ -1033,11 +1073,6 @@ namespace ValheimTTT.UI
             GUILayout.Label($"<color=#FFD24C><b>{keyLeft}</b></color> {descLeft}", _smallStyle, GUILayout.Width(420f));
             GUILayout.Label($"<color=#FFD24C><b>{keyRight}</b></color> {descRight}", _smallStyle, GUILayout.Width(420f));
             GUILayout.EndHorizontal();
-        }
-
-        private static string FormatKey(KeyCode code)
-        {
-            return code.ToString();
         }
 
         private static string BuildVoiceTroubleshootingHint(string rawStatus, int udpPort)

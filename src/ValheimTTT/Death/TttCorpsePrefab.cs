@@ -18,9 +18,59 @@ namespace ValheimTTT.Death
 
         private static readonly int CorpsePrefabHash = PrefabName.GetStableHashCode();
         private static readonly Dictionary<int, ZDOID> CorpseZdoIds = new Dictionary<int, ZDOID>();
+        private static readonly string[] BotChestPrefabs =
+        {
+            "ArmorLeatherChest",
+            "ArmorTrollLeatherChest",
+            "ArmorBronzeChest",
+            "ArmorIronChest",
+            "ArmorWolfChest"
+        };
+        private static readonly string[] BotLegPrefabs =
+        {
+            "ArmorLeatherLegs",
+            "ArmorTrollLeatherLegs",
+            "ArmorBronzeLegs",
+            "ArmorIronLegs",
+            "ArmorWolfLegs"
+        };
+        private static readonly string[] BotHelmetPrefabs =
+        {
+            "HelmetLeather",
+            "HelmetBronze",
+            "HelmetIron",
+            "HelmetDrake",
+            "HelmetPadded"
+        };
+        private static readonly string[] BotBeardPrefabs =
+        {
+            "Beard1",
+            "Beard2",
+            "Beard3",
+            "Beard4",
+            "Beard5",
+            "Beard6"
+        };
+        private static readonly string[] BotHairPrefabs =
+        {
+            "Hair1",
+            "Hair2",
+            "Hair3",
+            "Hair4",
+            "Hair5"
+        };
+        private static readonly Vector3[] BotHairColors =
+        {
+            new Vector3(0.82f, 0.68f, 0.38f),
+            new Vector3(0.62f, 0.25f, 0.14f),
+            new Vector3(0.32f, 0.22f, 0.15f),
+            new Vector3(0.66f, 0.66f, 0.68f)
+        };
         private static bool _clientEventsWired;
         private static int _lastBurnEffectCorpseUid;
         private static float _lastBurnEffectTime = -10f;
+        private static Material? _cachedBurnParticleMaterial;
+        private static AudioClip? _cachedBurnWhooshClip;
 
         public static void ClearCorpseCache()
         {
@@ -126,6 +176,10 @@ namespace ValheimTTT.Death
                     corpseZdo.Set(ZDOVars.s_legItem, victimZdo.GetInt(ZDOVars.s_legItem, 0));
                     corpseZdo.Set(ZDOVars.s_helmetItem, victimZdo.GetInt(ZDOVars.s_helmetItem, 0));
                     corpseZdo.Set(ZDOVars.s_shoulderItem, victimZdo.GetInt(ZDOVars.s_shoulderItem, 0));
+                }
+                else
+                {
+                    SeedDeterministicBotCorpseAppearance(corpseZdo, meta);
                 }
 
                 // Write ONLY public-plane keys. Never write roles, killer IDs, or unconfirmed death data.
@@ -322,9 +376,128 @@ namespace ValheimTTT.Death
             glow.range = 6.0f;
             glow.intensity = 2.6f;
 
+            Material? burnMat = ResolveBurnParticleMaterial();
+            if (burnMat != null)
+            {
+                ParticleSystemRenderer? emberRenderer = burnGo.GetComponent<ParticleSystemRenderer>();
+                if (emberRenderer != null)
+                {
+                    emberRenderer.sharedMaterial = burnMat;
+                }
+
+                ParticleSystemRenderer? smokeRenderer = smokeGo.GetComponent<ParticleSystemRenderer>();
+                if (smokeRenderer != null)
+                {
+                    smokeRenderer.sharedMaterial = burnMat;
+                }
+            }
+
+            AudioClip? burnClip = GetOrCreateBurnWhooshClip();
+            if (burnClip != null)
+            {
+                var audioSrc = burnGo.AddComponent<AudioSource>();
+                audioSrc.spatialBlend = 1f;
+                audioSrc.rolloffMode = AudioRolloffMode.Logarithmic;
+                audioSrc.minDistance = 2.5f;
+                audioSrc.maxDistance = 28f;
+                audioSrc.playOnAwake = false;
+                audioSrc.loop = false;
+                audioSrc.PlayOneShot(burnClip, 0.85f);
+            }
+
             embers.Play();
             smoke.Play();
             UnityEngine.Object.Destroy(burnGo, 3.2f);
+        }
+
+        private static void SeedDeterministicBotCorpseAppearance(ZDO corpseZdo, CorpseMetadata meta)
+        {
+            ulong seed = meta.VictimSteamId != 0UL
+                ? meta.VictimSteamId
+                : (ulong)(meta.CorpseUid > 0 ? meta.CorpseUid : (meta.VictimName?.GetStableHashCode() ?? 1));
+            uint h = unchecked((uint)(seed ^ (seed >> 32)));
+
+            string chest = BotChestPrefabs[(int)(h % (uint)BotChestPrefabs.Length)];
+            string legs = BotLegPrefabs[(int)((h >> 3) % (uint)BotLegPrefabs.Length)];
+            string helmet = BotHelmetPrefabs[(int)((h >> 6) % (uint)BotHelmetPrefabs.Length)];
+            string beard = BotBeardPrefabs[(int)((h >> 9) % (uint)BotBeardPrefabs.Length)];
+            string hair = BotHairPrefabs[(int)((h >> 12) % (uint)BotHairPrefabs.Length)];
+            Vector3 hairColor = BotHairColors[(int)((h >> 15) % (uint)BotHairColors.Length)];
+
+            corpseZdo.Set(ZDOVars.s_skinColor, new Vector3(0.92f, 0.78f, 0.68f));
+            corpseZdo.Set(ZDOVars.s_hairColor, hairColor);
+            corpseZdo.Set(ZDOVars.s_modelIndex, 0);
+            corpseZdo.Set(ZDOVars.s_beardItem, beard.GetStableHashCode());
+            corpseZdo.Set(ZDOVars.s_hairItem, hair.GetStableHashCode());
+            corpseZdo.Set(ZDOVars.s_chestItem, chest.GetStableHashCode());
+            corpseZdo.Set(ZDOVars.s_legItem, legs.GetStableHashCode());
+            corpseZdo.Set(ZDOVars.s_helmetItem, helmet.GetStableHashCode());
+            corpseZdo.Set(ZDOVars.s_shoulderItem, 0);
+        }
+
+        private static Material? ResolveBurnParticleMaterial()
+        {
+            if (_cachedBurnParticleMaterial != null)
+            {
+                return _cachedBurnParticleMaterial;
+            }
+
+            Shader? shader = Shader.Find("Particles/Standard Unlit")
+                ?? Shader.Find("Legacy Shaders/Particles/Alpha Blended")
+                ?? Shader.Find("Sprites/Default");
+            if (shader != null)
+            {
+                _cachedBurnParticleMaterial = new Material(shader);
+                _cachedBurnParticleMaterial.color = Color.white;
+            }
+
+            return _cachedBurnParticleMaterial;
+        }
+
+        private static AudioClip? GetOrCreateBurnWhooshClip()
+        {
+            if (_cachedBurnWhooshClip != null)
+            {
+                return _cachedBurnWhooshClip;
+            }
+
+            try
+            {
+                const int sampleRate = 22050;
+                const int lengthSamples = 26460; // ~1.2s fire whoosh + crackle
+                float[] samples = new float[lengthSamples];
+                uint rng = 0xF1AE8005u;
+                float lowPass = 0f;
+
+                for (int i = 0; i < lengthSamples; i++)
+                {
+                    float t = i / (float)sampleRate;
+                    rng = rng * 1664525u + 1013904223u;
+                    float white = ((rng >> 8) / 16777215f) * 2f - 1f;
+                    lowPass = lowPass * 0.86f + white * 0.14f;
+
+                    float attack = Mathf.Clamp01(t / 0.10f);
+                    float decay = Mathf.Exp(-t * 2.4f);
+                    float whoosh = lowPass * attack * decay * 1.45f;
+
+                    float crackle = 0f;
+                    if ((rng & 0x1FFu) == 0u)
+                    {
+                        crackle = white * decay * 0.75f;
+                    }
+
+                    samples[i] = Mathf.Clamp(whoosh + crackle, -1f, 1f);
+                }
+
+                _cachedBurnWhooshClip = AudioClip.Create("TTT_CorpseBurnWhoosh", lengthSamples, 1, sampleRate, stream: false);
+                _cachedBurnWhooshClip.SetData(samples, 0);
+            }
+            catch
+            {
+                return null;
+            }
+
+            return _cachedBurnWhooshClip;
         }
 
         private static ZDO? FindCorpseZdo(int corpseUid)

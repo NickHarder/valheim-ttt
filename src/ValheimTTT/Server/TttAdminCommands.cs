@@ -282,7 +282,7 @@ namespace ValheimTTT.Server
 
             _ = new Terminal.ConsoleCommand(
                 "ttt_mutator",
-                "Set round mutator for next/active round (ttt_mutator <None|GoldenCrossbowsOnly|LowGravityValkyrieLeap|NiflheimDenseMist|DoubleTraitorsParanoia|SpeedHaste>). Admin only.",
+                "Set round mutator for next/active round (ttt_mutator <None|GoldenCrossbowsOnly|LowGravityValkyrieLeap|NiflheimDenseMist|DoubleTraitorsParanoia|SpeedHaste|AshlandsCinderStorm|ForsakenEikthyrRush|DraugrValkyriePact>). Admin only.",
                 args =>
                 {
                     string arg1 = args.Length >= 2 ? JoinTrailingArgs(args.Args, 1) : string.Empty;
@@ -939,7 +939,7 @@ namespace ValheimTTT.Server
                 {
                     if (!TryParseMutatorFlags(safeArg1, out RoundMutator mutator))
                     {
-                        return (false, "Usage: ttt_mutator <None|GoldenCrossbowsOnly|LowGravityValkyrieLeap|NiflheimDenseMist|DoubleTraitorsParanoia|SpeedHaste>");
+                        return (false, "Usage: ttt_mutator <None|GoldenCrossbowsOnly|LowGravityValkyrieLeap|NiflheimDenseMist|DoubleTraitorsParanoia|SpeedHaste|AshlandsCinderStorm|ForsakenEikthyrRush|DraugrValkyriePact>");
                     }
 
                     fsm.SetMutator(mutator, applyToCurrentRound: true);
@@ -1310,8 +1310,26 @@ namespace ValheimTTT.Server
             RoundMutator combined = RoundMutator.None;
             for (int i = 0; i < tokens.Length; i++)
             {
-                if (!Enum.TryParse(tokens[i].Trim(), ignoreCase: true, out RoundMutator part) ||
-                    !Enum.IsDefined(typeof(RoundMutator), part))
+                string tok = tokens[i].Trim();
+                RoundMutator part;
+                if (string.Equals(tok, "ashlandscinderstorm", StringComparison.OrdinalIgnoreCase) ||
+                    string.Equals(tok, "cinderstorm", StringComparison.OrdinalIgnoreCase))
+                {
+                    part = RoundMutator.AshlandsCinderStorm;
+                }
+                else if (string.Equals(tok, "forsakeneikthyr", StringComparison.OrdinalIgnoreCase) ||
+                         string.Equals(tok, "forsakeneikthyrrush", StringComparison.OrdinalIgnoreCase) ||
+                         string.Equals(tok, "eikthyrrush", StringComparison.OrdinalIgnoreCase))
+                {
+                    part = RoundMutator.ForsakenEikthyrRush;
+                }
+                else if (string.Equals(tok, "draugrvalkyrie", StringComparison.OrdinalIgnoreCase) ||
+                         string.Equals(tok, "draugrvalkyriepact", StringComparison.OrdinalIgnoreCase))
+                {
+                    part = RoundMutator.DraugrValkyriePact;
+                }
+                else if (!Enum.TryParse(tok, ignoreCase: true, out part) ||
+                         !Enum.IsDefined(typeof(RoundMutator), part))
                 {
                     return false;
                 }

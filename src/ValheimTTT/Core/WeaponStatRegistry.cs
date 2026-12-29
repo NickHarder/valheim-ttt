@@ -458,6 +458,45 @@ namespace ValheimTTT.Core
                 ForceOneHandedGadget = true,
                 CanHeadshot = false
             },
+            new WeaponStatProfile
+            {
+                PrefabId = TttShopItemIds.WardStone,
+                BasePrefab = "Hammer",
+                FallbackPrefab = "Club",
+                DisplayName = "Hugin's Ward Stone",
+                Description = "Deployable detective ward stone that emits an alert ping when triggered.",
+                Category = WeaponCategory.ShopGadget,
+                ZeroAllDamage = true,
+                ForceOneHandedGadget = true,
+                ClearAmmoAndReload = true,
+                CanHeadshot = false
+            },
+            new WeaponStatProfile
+            {
+                PrefabId = TttShopItemIds.PoisonedMead,
+                BasePrefab = "Tankard",
+                FallbackPrefab = "Club",
+                DisplayName = "Loki's Venom-Laced Mead",
+                Description = "Traitor gadget used to lace an arena banquet mead keg with delayed-onset venom.",
+                Category = WeaponCategory.ShopGadget,
+                ZeroAllDamage = true,
+                ForceOneHandedGadget = true,
+                ClearAmmoAndReload = true,
+                CanHeadshot = false
+            },
+            new WeaponStatProfile
+            {
+                PrefabId = TttShopItemIds.OdinRavenHorn,
+                BasePrefab = "TankardOdin",
+                FallbackPrefab = "Tankard",
+                DisplayName = "Odin's Raven Horn",
+                Description = "Summons a scouting raven overhead for brief aerial reconnaissance.",
+                Category = WeaponCategory.ShopGadget,
+                ZeroAllDamage = true,
+                ForceOneHandedGadget = true,
+                ClearAmmoAndReload = true,
+                CanHeadshot = false
+            },
 
             // Mode-Only Weapons & Collectibles
             new WeaponStatProfile

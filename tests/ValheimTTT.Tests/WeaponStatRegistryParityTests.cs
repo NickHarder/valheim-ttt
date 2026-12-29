@@ -61,11 +61,17 @@ namespace ValheimTTT.Tests
             Assert.True(WeaponStatRegistry.TryGet(TttShopItemIds.EclipseBlackout, out WeaponStatProfile eclipseProfile));
             Assert.Equal(WeaponCategory.ShopGadget, eclipseProfile.Category);
             Assert.True(eclipseProfile.ZeroAllDamage);
+            Assert.True(WeaponStatRegistry.TryGet(TttShopItemIds.WardStone, out WeaponStatProfile wardStoneProfile));
+            Assert.Equal(WeaponCategory.ShopGadget, wardStoneProfile.Category);
+            Assert.True(WeaponStatRegistry.TryGet(TttShopItemIds.PoisonedMead, out WeaponStatProfile poisonedMeadProfile));
+            Assert.Equal(WeaponCategory.ShopGadget, poisonedMeadProfile.Category);
+            Assert.True(WeaponStatRegistry.TryGet(TttShopItemIds.OdinRavenHorn, out WeaponStatProfile ravenHornProfile));
+            Assert.Equal(WeaponCategory.ShopGadget, ravenHornProfile.Category);
 
             // Shop catalog replaced TTT_DnaScanner with TTT_FrostCrossbow for Detectives while keeping DNA Scanner free,
-            // and v3.2.0 added TTT_EclipseBlackout as the 19th shop item (Traitor-only Fenrir Eclipse blackout sabotage).
+            // v3.2.0 added TTT_EclipseBlackout (19th), and v3.3.0 added WardStone, PoisonedMead, and OdinRavenHorn (22 total).
             var catalog = VikingArsenalFactory.GetShopCatalog();
-            Assert.Equal(19, catalog.Count);
+            Assert.Equal(22, catalog.Count);
             ShopItemDef? frostShopDef = catalog.FirstOrDefault(i => i.ItemId == TttShopItemIds.FrostCrossbow);
             Assert.NotNull(frostShopDef);
             Assert.Equal(ShopRoleRestriction.DetectiveOnly, frostShopDef!.Restriction);
@@ -74,6 +80,22 @@ namespace ValheimTTT.Tests
             ShopItemDef? eclipseShopDef = catalog.FirstOrDefault(i => i.ItemId == TttShopItemIds.EclipseBlackout);
             Assert.NotNull(eclipseShopDef);
             Assert.Equal(ShopRoleRestriction.TraitorOnly, eclipseShopDef!.Restriction);
+
+            ShopItemDef? wardStoneShopDef = catalog.FirstOrDefault(i => i.ItemId == TttShopItemIds.WardStone);
+            Assert.NotNull(wardStoneShopDef);
+            Assert.Equal(ShopRoleRestriction.DetectiveOnly, wardStoneShopDef!.Restriction);
+
+            ShopItemDef? poisonedMeadShopDef = catalog.FirstOrDefault(i => i.ItemId == TttShopItemIds.PoisonedMead);
+            Assert.NotNull(poisonedMeadShopDef);
+            Assert.Equal(ShopRoleRestriction.TraitorOnly, poisonedMeadShopDef!.Restriction);
+
+            ShopItemDef? ravenHornShopDef = catalog.FirstOrDefault(i => i.ItemId == TttShopItemIds.OdinRavenHorn);
+            Assert.NotNull(ravenHornShopDef);
+            Assert.Equal(ShopRoleRestriction.DetectiveOnly, ravenHornShopDef!.Restriction);
+            Assert.True(ShopTransactionService.IsItemAvailableForRole(ravenHornShopDef, TttRole.Detective));
+            Assert.True(ShopTransactionService.IsItemAvailableForRole(ravenHornShopDef, TttRole.Jackal));
+            Assert.False(ShopTransactionService.IsItemAvailableForRole(ravenHornShopDef, TttRole.Traitor));
+            Assert.False(ShopTransactionService.IsItemAvailableForRole(ravenHornShopDef, TttRole.Innocent));
 
             // Mode weapons registered cleanly
             Assert.True(WeaponStatRegistry.TryGet(TttWeaponIds.DraugrClaws, out _));
@@ -97,10 +119,15 @@ namespace ValheimTTT.Tests
             // Movement speed multipliers stack cleanly
             Assert.Equal(1.0f, CombatMath.ComputeMovementSpeedMultiplier(RoundMutator.None, TttRole.Innocent, isCryoSlowed: false), 4);
             Assert.Equal(1.40f, CombatMath.ComputeMovementSpeedMultiplier(RoundMutator.SpeedHaste, TttRole.Innocent, isCryoSlowed: false), 4);
+            Assert.Equal(1.20f, CombatMath.ComputeMovementSpeedMultiplier(RoundMutator.ForsakenEikthyrRush, TttRole.Innocent, isCryoSlowed: false), 4);
             Assert.Equal(1.25f, CombatMath.ComputeMovementSpeedMultiplier(RoundMutator.None, TttRole.Infected, isCryoSlowed: false), 4);
             Assert.Equal(1.20f, CombatMath.ComputeMovementSpeedMultiplier(RoundMutator.None, TttRole.Hunter, isCryoSlowed: false), 4);
             Assert.Equal(0.40f, CombatMath.ComputeMovementSpeedMultiplier(RoundMutator.None, TttRole.Traitor, isCryoSlowed: true), 4);
             Assert.Equal(1.40f * 1.25f * 0.40f, CombatMath.ComputeMovementSpeedMultiplier(RoundMutator.SpeedHaste, TttRole.Infected, isCryoSlowed: true), 4);
+
+            // Crowbar shove force multiplier (Forsaken Eikthyr Rush 2.2x vs None 1.0x)
+            Assert.Equal(1.0f, CombatMath.ComputeCrowbarShoveForceMultiplier(RoundMutator.None), 4);
+            Assert.Equal(2.2f, CombatMath.ComputeCrowbarShoveForceMultiplier(RoundMutator.ForsakenEikthyrRush), 4);
 
             // Low-gravity leap applies on LowGravityValkyrieLeap mutator OR Hunter role
             Assert.False(CombatMath.ShouldApplyLowGravityLeap(RoundMutator.None, TttRole.Innocent));

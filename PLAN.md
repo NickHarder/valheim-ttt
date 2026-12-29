@@ -543,3 +543,25 @@ Every routed RPC arriving on the server passes through a Prefix patch on `ZRoute
 ### 2 New Built-In Sky Arenas (6 Total) & Release Verification
 - Embedded **`AshlandsCitadel`** (`76×64m`, 4 Traitor traps + `citadel_tester`) and **`MistlandsSanctum`** (`74×62m`, 5 Traitor traps + `sanctum_tester`) alongside `FjordKeep`, `MeadhallVillage`, `DvergrExcavation`, and `DrakkarSkyFleet`.
 - **Verification**: `0` build warnings/errors + `ILRepack` merge and **`3802 / 3802`** xUnit + Valheim 1.0 `Mono.Cecil` + zero-reflection + zero-leak ZDO audit tests passing.
+
+---
+
+## v3.3.0 Architecture, Valheim-Themed Twists, Polish & Hardening Summary
+
+### 4 Authentic Valheim-Themed Twists (22-Item Shop, 8-Item Jackal Shop & 8 Chaos Mutators)
+- **Hugin's Ward Stone (`TTT_WardStone`, 1-CR Detective Deployable)**: Deploys Valheim's `guard_stone` rune ward (`14m` radius); flashes and chimes on nearby PvP violence or corpse tampering, dispatching directional `[WARD TRIGGERED — Nm]` HUD pings strictly to living Detectives with zero role leak.
+- **Venom-Laced Banquet Mead (`TTT_PoisonedMead`, 1-CR Traitor Item + `EnableMeadHallFeast`)**: Spawns 2 wholesome banquet tankards (`+15 HP`, 1/round) when `EnableMeadHallFeast` is enabled (`false` in `CompetitiveHardcore`). Traitors can covertly lace an existing tankard (tracked strictly in server RAM with zero ZDO secret keys) or deploy an identical poisoned tankard: victims gain an immediate `+15 HP` alibi, followed `8s` later by `8 HP/s` silent Ooze Venom for `10s` (`80` dmg, curable at a Detective's `Runic Healing Station`).
+- **Odin's Raven Horn (`TTT_OdinRavenHorn`, 1-CR Detective & Jackal Recon Gadget)**: 2-use recon horn (bringing the total shop to **22 items** and the curated Jackal shop to **8 items**) granting `6s` of tethered aerial Hugin flight (`32m` radius, nameplates hidden beyond `6m`) while leaving the caster's Viking body vulnerable (auto-cancels immediately upon taking damage).
+- **3 New Valheim Chaos `RoundMutator`s (8 Total)**:
+  - **`AshlandsCinderStorm`**: Periodic `10s` ember squalls singeing uncovered outdoor Vikings (`3 dmg/s` down to `10 HP` floor unless sheltered under roof cover).
+  - **`ForsakenEikthyrRush`**: Infinite sprint/jump stamina, `+20%` movement speed, and `2.2x` Viking Crowbar shove knockback.
+  - **`DraugrValkyriePact`**: Unconfirmed, unburned corpses left `>45s` rise as hostile emerald-rot Draugr Thralls (up to 4 active), pressuring rapid corpse identification and flare burns.
+
+### Animations, Ragdolls & VFX Polish
+- **Corpses & Ragdolls**: Fixed magenta missing-shader particles on corpse burns (`Particles/Standard Unlit` + 3D fire-ignition SFX), deterministic Viking gear on bot ragdolls, pelvis drift re-alignment at `2.5s` settle, and trapdoor corpse wake.
+- **Bot & World Visuals**: Smooth `60–144 Hz` bot position/rotation interpolation, synced melee chop (`AttackPulse`), red hit-flinch (`HurtPulse`), frost-cyan tint + slowed stride when `IsCryoSlowed`, `"attach"` weapon hand sockets, gadget deploy animations + SFX, exponential Runic C4 beep/pitch/flash curve, Fenrir Eclipse initial lightning flash + `EnvMan.m_dirLight` sun dimming (ordered cleanly after Niflheim mist), and hovering 3D cyan Spirit Wisp orbs over unconfirmed corpses for the Medium.
+
+### Zero-GC Performance, Security Hardening & Release Verification
+- **Zero-GC & Idle Optimization**: Zero-alloc `50 Hz` `UdpVoiceClient` TX scratch buffer, cached 3D world-marker/nameplate/scoreboard/keybind strings, static `TttBotAvatar.ActiveAvatars` & `TttCorpseComponent.ActiveCorpses` registries, cached Dvergr tester lights, and idle server tick skips (`GetPeers().Count == 0`, 0 spectators, event-driven config sync).
+- **Anti-Exploit & RPC Hardening**: Fixed Swapper & Jester `8s` disconnect exploit (disconnecting after non-lethal damage never triggers Swapper Soul-Trade or Jester Solo Victory), purged disconnected role rosters, mid-round late-joiner sync, grounded arena floor checks for `LastSafeArena`, C4 defuse modal auto-close on death, post-round vote deduplication + `0.25s` cooldown, `0.10s–0.35s` C→S RPC rate limits, `4096B` C→S packet size guard, and `256 KB` GZip decompression cap.
+- **Verification**: `0` build warnings, `0` errors + `ILRepack` merge, `0` unauthorized `zdo.Set(` writes, and **`3,811 / 3,811`** xUnit + Valheim 1.0 `Mono.Cecil` + zero-reflection tests passing.

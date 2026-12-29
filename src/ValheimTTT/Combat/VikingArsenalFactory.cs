@@ -19,7 +19,7 @@ namespace ValheimTTT.Combat
 
         private static readonly List<ShopItemDef> ShopCatalog = new List<ShopItemDef>
         {
-            // Traitor Shop (14 available: 11 TraitorOnly + 3 TraitorOrDetective)
+            // Traitor Shop (15 available: 12 TraitorOnly + 3 TraitorOrDetective)
             new ShopItemDef
             {
                 ItemId = TttShopItemIds.AssassinDagger,
@@ -174,7 +174,18 @@ namespace ValheimTTT.Combat
                 MaxPerRound = 1,
                 IsPassiveFlag = true
             },
-            // Detective Shop (8 available: 5 DetectiveOnly + 3 TraitorOrDetective)
+            new ShopItemDef
+            {
+                ItemId = TttShopItemIds.PoisonedMead,
+                DisplayName = "Loki's Venom-Laced Mead",
+                Description = "Lace a banquet tankard or deploy a fake one: 8s alibi delay, then 80 silent poison dmg (curable at Healing Station).",
+                PrefabName = TttShopItemIds.PoisonedMead,
+                CreditCost = 1,
+                Restriction = ShopRoleRestriction.TraitorOnly,
+                MaxPerRound = 1,
+                IsPassiveFlag = false
+            },
+            // Detective Shop (10 available: 7 DetectiveOnly + 3 TraitorOrDetective)
             // Note: TTT_DnaScanner is registered in WeaponStatRegistry and granted FREE to Detectives at StartActive.
             new ShopItemDef
             {
@@ -226,6 +237,28 @@ namespace ValheimTTT.Combat
                 DisplayName = "Odin's Golden Judgment",
                 Description = "1-shot judgment bolt: instant Traitor smite or Detective backfire.",
                 PrefabName = TttShopItemIds.GoldenCrossbow,
+                CreditCost = 1,
+                Restriction = ShopRoleRestriction.DetectiveOnly,
+                MaxPerRound = 1,
+                IsPassiveFlag = false
+            },
+            new ShopItemDef
+            {
+                ItemId = TttShopItemIds.WardStone,
+                DisplayName = "Hugin's Ward Stone",
+                Description = "Deployable rune ward (14m): chimes and pings Detectives on nearby violence or corpse tampering.",
+                PrefabName = TttShopItemIds.WardStone,
+                CreditCost = 1,
+                Restriction = ShopRoleRestriction.DetectiveOnly,
+                MaxPerRound = 1,
+                IsPassiveFlag = false
+            },
+            new ShopItemDef
+            {
+                ItemId = TttShopItemIds.OdinRavenHorn,
+                DisplayName = "Odin's Raven Horn",
+                Description = "2-use recon horn: 6s tethered aerial Hugin flight (32m radius) leaving your body vulnerable.",
+                PrefabName = TttShopItemIds.OdinRavenHorn,
                 CreditCost = 1,
                 Restriction = ShopRoleRestriction.DetectiveOnly,
                 MaxPerRound = 1,
@@ -382,6 +415,21 @@ namespace ValheimTTT.Combat
         {
             return TryResolveWeaponProfile(item, out WeaponStatProfile profile) &&
                    profile.FirstPersonConvergence;
+        }
+
+        public static void ApplyDynamicCrowbarShoveForce(ItemDrop.ItemData? weapon, RoundMutator activeMutators)
+        {
+            if (weapon?.m_shared?.m_secondaryAttack == null)
+            {
+                return;
+            }
+
+            float baseMult = WeaponStatRegistry.TryGet(TttWeaponIds.Crowbar, out WeaponStatProfile profile) &&
+                             profile.SecondaryForceMultiplier > 0f
+                ? profile.SecondaryForceMultiplier
+                : 2.4f;
+            float mutatorScale = CombatMath.ComputeCrowbarShoveForceMultiplier(activeMutators);
+            weapon.m_shared.m_secondaryAttack.m_forceMultiplier = baseMult * mutatorScale;
         }
 
         public static bool IsItemMatch(ItemDrop.ItemData? item, string prefabId, string displayName)

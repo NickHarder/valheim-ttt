@@ -69,6 +69,10 @@ namespace ValheimTTT.Arena
         private readonly List<ActiveHazardZone> _activeHazards = new List<ActiveHazardZone>();
         private readonly List<PendingTesterScan> _pendingTesterScans = new List<PendingTesterScan>();
         private readonly List<TrackedMurderShard> _activeMurderShards = new List<TrackedMurderShard>();
+        private readonly Dictionary<string, CachedTesterLanternVisuals> _cachedTesterLightsByTag =
+            new Dictionary<string, CachedTesterLanternVisuals>(StringComparer.OrdinalIgnoreCase);
+        private readonly Dictionary<(int ButtonId, bool Usable, int RoundedMeters, int RoundedCooldownSec), string> _cachedTraitorButtonLabels =
+            new Dictionary<(int ButtonId, bool Usable, int RoundedMeters, int RoundedCooldownSec), string>();
 
         private TttRole _localRole = TttRole.None;
         private RoundPhase _localPhase = RoundPhase.Wait;
@@ -120,6 +124,12 @@ namespace ValheimTTT.Arena
         {
             public ZDOID ZdoId;
             public Vector3 Position;
+        }
+
+        private sealed class CachedTesterLanternVisuals
+        {
+            public readonly List<Light> Lights = new List<Light>();
+            public readonly List<ParticleSystem> Particles = new List<ParticleSystem>();
         }
 
         public static FgdEntityRuntime EnsureInitialized()
@@ -210,6 +220,8 @@ namespace ValheimTTT.Arena
             _activeHazards.Clear();
             _activeMurderShards.Clear();
             _clientTraitorButtons.Clear();
+            _cachedTesterLightsByTag.Clear();
+            _cachedTraitorButtonLabels.Clear();
             _localRole = TttRole.None;
             _localPhase = RoundPhase.Wait;
             _localActiveMode = TttGameMode.ClassicTtt;
@@ -302,6 +314,8 @@ namespace ValheimTTT.Arena
             RestoreAllDestroyedTrapPieces();
             SkyArenaManager.Instance.RespawnAllMissingTaggedPieces();
             ZdoRoundCleaner.Instance.CleanupDynamicRoundZdos(centerX, elevationY, centerZ);
+            _cachedTesterLightsByTag.Clear();
+            RebuildTesterLanternCache();
 
             LoadControllerEntitiesFromActiveArena(centerX, elevationY, centerZ);
 
@@ -320,6 +334,7 @@ namespace ValheimTTT.Arena
             });
 
             SpawnRoundLoot(roundId);
+            ShopTransactionService.SpawnRoundBanquetMeads(SkyArenaManager.Instance.ActiveArena, centerX, elevationY, centerZ);
             ResetTesterLanternVisual();
         }
 
@@ -615,7 +630,40 @@ namespace ValheimTTT.Arena
                 }
             }
 
+            Vector3 wakeCenter = ResolveTrapWorldPosition(targetTag, new Vector3(button.PosX, button.PosY, button.PosZ));
+            List<Vector3>? wakePositions = null;
+            if (toDestroy.Count > 0)
+            {
+                wakePositions = new List<Vector3>(toDestroy.Count);
+                Vector3 sum = Vector3.zero;
+                for (int i = 0; i < toDestroy.Count; i++)
+                {
+                    if (toDestroy[i] != null && toDestroy[i].IsValid())
+                    {
+                        Vector3 zPos = toDestroy[i].GetPosition();
+                        wakePositions.Add(zPos);
+                        sum += zPos;
+                    }
+                }
+
+                if (wakePositions.Count > 0)
+                {
+                    wakeCenter = sum / wakePositions.Count;
+                }
+            }
+
             DestroyArenaZdosForTrap(toDestroy);
+            TttCorpseComponent.WakeCorpsesNear(wakeCenter, 4.0f);
+            if (wakePositions != null)
+            {
+                for (int i = 0; i < wakePositions.Count; i++)
+                {
+                    if ((wakePositions[i] - wakeCenter).sqrMagnitude > 1.0f)
+                    {
+                        TttCorpseComponent.WakeCorpsesNear(wakePositions[i], 4.0f);
+                    }
+                }
+            }
 
             if (!string.IsNullOrWhiteSpace(targetTag))
             {
@@ -908,9 +956,39 @@ namespace ValheimTTT.Arena
             SetTesterLanternColor(new Color(0.75f, 0.85f, 1.0f), string.Empty);
         }
 
-        private void SetTesterLanternColor(Color color, string testerId)
+        private void RebuildTesterLanternCache()
         {
+            _cachedTesterLightsByTag.Clear();
             if (ZNetScene.instance == null) return;
+
+            ArenaDefinition? arena = SkyArenaManager.Instance.ActiveArena;
+            if (arena != null && arena.Testers.Count > 0)
+            {
+                for (int i = 0; i < arena.Testers.Count; i++)
+                {
+                    string id = arena.Testers[i].Id;
+                    if (!string.IsNullOrEmpty(id))
+                    {
+                        PopulateTesterLanternCacheEntry(id);
+                    }
+                }
+            }
+            else
+            {
+                PopulateTesterLanternCacheEntry(string.Empty);
+            }
+        }
+
+        private CachedTesterLanternVisuals PopulateTesterLanternCacheEntry(string testerId)
+        {
+            string cacheKey = string.IsNullOrEmpty(testerId) ? "__default__" : testerId;
+            var entry = new CachedTesterLanternVisuals();
+            _cachedTesterLightsByTag[cacheKey] = entry;
+
+            if (ZNetScene.instance == null)
+            {
+                return entry;
+            }
 
             Vector3 searchCenter = ResolveTesterWorldPosition(testerId);
             int wallLanternHash = "piece_dvergr_wall_lantern".GetStableHashCode();
@@ -938,9 +1016,7 @@ namespace ValheimTTT.Arena
                 {
                     if (lights[i] != null)
                     {
-                        lights[i].color = color;
-                        lights[i].intensity = 3.2f;
-                        lights[i].range = 10.0f;
+                        entry.Lights.Add(lights[i]);
                     }
                 }
 
@@ -949,11 +1025,90 @@ namespace ValheimTTT.Arena
                 {
                     if (particles[i] != null)
                     {
-                        var main = particles[i].main;
-                        main.startColor = color;
+                        entry.Particles.Add(particles[i]);
                     }
                 }
             }
+
+            return entry;
+        }
+
+        private static bool HasLiveLanternVisuals(CachedTesterLanternVisuals? entry)
+        {
+            if (entry == null) return false;
+            for (int i = 0; i < entry.Lights.Count; i++)
+            {
+                if (entry.Lights[i] != null) return true;
+            }
+
+            for (int i = 0; i < entry.Particles.Count; i++)
+            {
+                if (entry.Particles[i] != null) return true;
+            }
+
+            return false;
+        }
+
+        private static void ApplyColorToCachedLanternVisuals(CachedTesterLanternVisuals entry, Color color)
+        {
+            for (int i = entry.Lights.Count - 1; i >= 0; i--)
+            {
+                Light light = entry.Lights[i];
+                if (light == null)
+                {
+                    entry.Lights.RemoveAt(i);
+                    continue;
+                }
+
+                light.color = color;
+                light.intensity = 3.2f;
+                light.range = 10.0f;
+            }
+
+            for (int i = entry.Particles.Count - 1; i >= 0; i--)
+            {
+                ParticleSystem ps = entry.Particles[i];
+                if (ps == null)
+                {
+                    entry.Particles.RemoveAt(i);
+                    continue;
+                }
+
+                var main = ps.main;
+                main.startColor = color;
+            }
+        }
+
+        private void SetTesterLanternColor(Color color, string testerId)
+        {
+            if (ZNetScene.instance == null) return;
+
+            if (string.IsNullOrEmpty(testerId) && _cachedTesterLightsByTag.Count > 0)
+            {
+                bool appliedAny = false;
+                foreach (var kvp in _cachedTesterLightsByTag)
+                {
+                    if (HasLiveLanternVisuals(kvp.Value))
+                    {
+                        ApplyColorToCachedLanternVisuals(kvp.Value, color);
+                        appliedAny = true;
+                    }
+                }
+
+                if (appliedAny)
+                {
+                    return;
+                }
+            }
+
+            string cacheKey = string.IsNullOrEmpty(testerId) ? "__default__" : testerId;
+            if (!_cachedTesterLightsByTag.TryGetValue(cacheKey, out CachedTesterLanternVisuals? cached) ||
+                !HasLiveLanternVisuals(cached))
+            {
+                cached = PopulateTesterLanternCacheEntry(testerId);
+            }
+
+            ApplyColorToCachedLanternVisuals(cached, color);
         }
 
         private void PlayLocalizedTesterAudio(Vector3 worldPos, bool isTraitor)
@@ -1038,13 +1193,17 @@ namespace ValheimTTT.Arena
             {
                 _clientTraitorButtons.Clear();
             }
+            _cachedTesterLightsByTag.Clear();
+            _cachedTraitorButtonLabels.Clear();
             SkyArenaManager.Instance.HandleClientArenaSync(pkt);
+            RebuildTesterLanternCache();
             ResetTesterLanternVisual();
         }
 
         private void HandleClientTraitorButtonsReceived(IReadOnlyList<TraitorButtonClientView> buttons)
         {
             _clientTraitorButtons.Clear();
+            _cachedTraitorButtonLabels.Clear();
             if (buttons == null || _localActiveMode != TttGameMode.ClassicTtt) return;
             for (int i = 0; i < buttons.Count; i++)
             {
@@ -1471,9 +1630,7 @@ namespace ValheimTTT.Arena
 
                     GUI.Label(new Rect(guiX - 16f, guiY - 16f, 32f, 32f), "\u25C6", _diamondStyle);
 
-                    string text = btn.CooldownRemaining > 0.05f
-                        ? $"{btn.Label} ({btn.CooldownRemaining:F0}s)"
-                        : (inRange ? $"[E] {btn.Label}" : $"{btn.Label} [{dist:F0}m]");
+                    string text = GetCachedTraitorButtonLabel(btn, inRange, dist);
 
                     GUI.Label(new Rect(guiX - 110f, guiY + 12f, 220f, 24f), text, _labelStyle);
                     GUI.color = prevColor;
@@ -1503,6 +1660,29 @@ namespace ValheimTTT.Arena
                     }
                 }
             }
+        }
+
+        private string GetCachedTraitorButtonLabel(TraitorButtonClientView btn, bool inRange, float dist)
+        {
+            int roundedCooldownSec = btn.CooldownRemaining > 0.05f ? Mathf.CeilToInt(btn.CooldownRemaining) : 0;
+            int roundedMeters = roundedCooldownSec > 0 ? -2 : (inRange ? -1 : Mathf.Max(5, Mathf.RoundToInt(dist)));
+            var key = (btn.ButtonId, btn.Usable, roundedMeters, roundedCooldownSec);
+
+            if (_cachedTraitorButtonLabels.TryGetValue(key, out string cached))
+            {
+                return cached;
+            }
+
+            if (_cachedTraitorButtonLabels.Count >= 256)
+            {
+                _cachedTraitorButtonLabels.Clear();
+            }
+
+            string built = roundedCooldownSec > 0
+                ? $"{btn.Label} ({roundedCooldownSec}s)"
+                : (inRange ? $"[E] {btn.Label}" : $"{btn.Label} [{roundedMeters}m]");
+            _cachedTraitorButtonLabels[key] = built;
+            return built;
         }
 
         private void EnsureGuiStyles()
