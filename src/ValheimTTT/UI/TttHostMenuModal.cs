@@ -208,6 +208,7 @@ namespace ValheimTTT.UI
         // Cached dynamic lists (refreshed on Open and on explicit Refresh/Save/Reset)
         private static readonly List<ArenaButtonEntry> _cachedArenas = new List<ArenaButtonEntry>(16);
         private static readonly List<string> _cachedProfiles = new List<string>(16);
+        private static string _cachedRemoteProfilesCsv = string.Empty;
         private static string _profileNameInput = "Custom";
         private static int _selectedProfileIndex = -1;
 
@@ -385,6 +386,7 @@ namespace ValheimTTT.UI
             _lastFeedbackUntil = 0f;
             _cachedArenas.Clear();
             _cachedProfiles.Clear();
+            _cachedRemoteProfilesCsv = string.Empty;
             _selectedProfileIndex = -1;
             _profileNameInput = "Custom";
             _cachedFeedbackRaw = string.Empty;
@@ -463,6 +465,11 @@ namespace ValheimTTT.UI
             }
         }
 
+        private static bool IsRemoteClientConnected()
+        {
+            return ZNet.instance != null && !ZNet.instance.IsServer();
+        }
+
         private static void RefreshProfileList(string? preferredName = null)
         {
             string prevSelected = (_selectedProfileIndex >= 0 && _selectedProfileIndex < _cachedProfiles.Count)
@@ -473,15 +480,37 @@ namespace ValheimTTT.UI
             _cachedProfiles.Clear();
             try
             {
-                IReadOnlyList<string>? listed = TttProfileManager.ListProfiles();
-                if (listed != null)
+                if (IsRemoteClientConnected())
                 {
-                    for (int i = 0; i < listed.Count; i++)
+                    string remoteCsv = TttEffectiveConfig.Current.ServerProfileNamesCsv ?? string.Empty;
+                    _cachedRemoteProfilesCsv = remoteCsv;
+                    if (!string.IsNullOrWhiteSpace(remoteCsv))
                     {
-                        string p = listed[i];
-                        if (!string.IsNullOrWhiteSpace(p))
+                        var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+                        string[] parts = remoteCsv.Split(',');
+                        for (int i = 0; i < parts.Length; i++)
                         {
-                            _cachedProfiles.Add(p.Trim());
+                            string p = parts[i].Trim();
+                            if (!string.IsNullOrEmpty(p) && seen.Add(p))
+                            {
+                                _cachedProfiles.Add(p);
+                            }
+                        }
+                    }
+                }
+                else
+                {
+                    _cachedRemoteProfilesCsv = string.Empty;
+                    IReadOnlyList<string>? listed = TttProfileManager.ListProfiles();
+                    if (listed != null)
+                    {
+                        for (int i = 0; i < listed.Count; i++)
+                        {
+                            string p = listed[i];
+                            if (!string.IsNullOrWhiteSpace(p))
+                            {
+                                _cachedProfiles.Add(p.Trim());
+                            }
                         }
                     }
                 }
@@ -1120,6 +1149,15 @@ namespace ValheimTTT.UI
             GUILayout.EndHorizontal();
 
             GUILayout.Space(3f);
+            if (IsRemoteClientConnected())
+            {
+                string currentRemoteCsv = cfg.ServerProfileNamesCsv ?? string.Empty;
+                if (!string.Equals(_cachedRemoteProfilesCsv, currentRemoteCsv, StringComparison.Ordinal))
+                {
+                    RefreshProfileList();
+                }
+            }
+
             GUILayout.BeginHorizontal();
             GUILayout.Label("Saved Profiles:", _smallStyle, GUILayout.Width(84f));
             bool hasProfiles = _cachedProfiles.Count > 0;
@@ -1372,7 +1410,7 @@ namespace ValheimTTT.UI
             GUILayout.BeginVertical(_sectionStyle);
             int botCount = Math.Max(0, cfg.BotCount);
             int minPlayers = Mathf.Clamp(cfg.MinPlayers, 2, 32);
-            bool botCombat = TttConfig.Instance?.BotCombatInClassic.Value ?? false;
+            bool botCombat = cfg.BotCombatInClassic;
 
             if (_cachedBotCount != botCount || _cachedMinPlayers != minPlayers)
             {
@@ -1457,7 +1495,7 @@ namespace ValheimTTT.UI
             float hsMult = cfg.HeadshotMultiplier > 0.001f ? cfg.HeadshotMultiplier : 2.0f;
             int hsMultHundredths = Mathf.Clamp(Mathf.RoundToInt(hsMult * 100f), 100, 300);
             int armorVal = Mathf.Clamp(Mathf.RoundToInt(cfg.BodyArmorValue), 0, 50);
-            bool spectatorsSeeAllRoles = TttConfig.Instance?.SpectatorsSeeAllRoles.Value ?? false;
+            bool spectatorsSeeAllRoles = cfg.SpectatorsSeeAllRoles;
 
             if (_cachedPrepSec != prepSec)
             {

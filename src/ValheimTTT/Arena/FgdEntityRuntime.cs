@@ -132,6 +132,11 @@ namespace ValheimTTT.Arena
             public readonly List<ParticleSystem> Particles = new List<ParticleSystem>();
         }
 
+        public static bool IsClassicTttFamily(TttGameMode mode)
+        {
+            return mode == TttGameMode.ClassicTtt || mode == TttGameMode.JackalHunt;
+        }
+
         public static FgdEntityRuntime EnsureInitialized()
         {
             if (Instance != null) return Instance;
@@ -352,49 +357,57 @@ namespace ValheimTTT.Arena
             ArenaDefinition? arena = SkyArenaManager.Instance.ActiveArena;
             if (arena == null) return;
 
-            // Non-Classic modes (Murder, Infection, Hunter, Duel): skip loading Traitor Buttons, Testers,
+            // Non-Classic-family modes (Murder, Infection, Hunter, Duel): skip loading Traitor Buttons, Testers,
             // and DrakkarSkyFleet gangplank TrapdoorDrop so melee modes can never be marooned.
-            if (RoundStateMachine.Instance.ActiveGameMode != TttGameMode.ClassicTtt)
+            // ClassicTtt and JackalHunt share full social-deduction arena entities.
+            try
             {
-                TrapAndTesterController.Instance.LoadArenaEntities(
-                    Array.Empty<TraitorButtonDef>(),
-                    Array.Empty<(string id, float x, float y, float z)>());
-                return;
-            }
-
-            var worldButtons = new List<TraitorButtonDef>(arena.TraitorButtons.Count);
-            for (int i = 0; i < arena.TraitorButtons.Count; i++)
-            {
-                TraitorButtonDef b = arena.TraitorButtons[i];
-                worldButtons.Add(new TraitorButtonDef
+                if (!IsClassicTttFamily(RoundStateMachine.Instance.ActiveGameMode))
                 {
-                    ButtonId = b.ButtonId,
-                    Label = b.Label,
-                    Action = b.Action,
-                    PosX = centerX + b.PosX,
-                    PosY = elevationY + b.PosY,
-                    PosZ = centerZ + b.PosZ,
-                    CooldownSeconds = b.CooldownSeconds,
-                    NextReadyWorldTime = 0f,
-                    ActivationRange = b.ActivationRange,
-                    TargetTag = b.TargetTag
-                });
+                    TrapAndTesterController.Instance.LoadArenaEntities(
+                        Array.Empty<TraitorButtonDef>(),
+                        Array.Empty<(string id, float x, float y, float z)>());
+                    return;
+                }
+
+                var worldButtons = new List<TraitorButtonDef>(arena.TraitorButtons.Count);
+                for (int i = 0; i < arena.TraitorButtons.Count; i++)
+                {
+                    TraitorButtonDef b = arena.TraitorButtons[i];
+                    worldButtons.Add(new TraitorButtonDef
+                    {
+                        ButtonId = b.ButtonId,
+                        Label = b.Label,
+                        Action = b.Action,
+                        PosX = centerX + b.PosX,
+                        PosY = elevationY + b.PosY,
+                        PosZ = centerZ + b.PosZ,
+                        CooldownSeconds = b.CooldownSeconds,
+                        NextReadyWorldTime = 0f,
+                        ActivationRange = b.ActivationRange,
+                        TargetTag = b.TargetTag
+                    });
+                }
+
+                TrapAndTesterController.Instance.LoadArenaEntities(
+                    worldButtons,
+                    Array.Empty<(string id, float x, float y, float z)>());
+
+                for (int i = 0; i < arena.Testers.Count; i++)
+                {
+                    TesterEntityDef t = arena.Testers[i];
+                    TrapAndTesterController.Instance.RegisterTester(
+                        t.Id,
+                        centerX + t.X,
+                        elevationY + t.Y,
+                        centerZ + t.Z,
+                        t.Radius,
+                        t.CooldownSeconds);
+                }
             }
-
-            TrapAndTesterController.Instance.LoadArenaEntities(
-                worldButtons,
-                Array.Empty<(string id, float x, float y, float z)>());
-
-            for (int i = 0; i < arena.Testers.Count; i++)
+            finally
             {
-                TesterEntityDef t = arena.Testers[i];
-                TrapAndTesterController.Instance.RegisterTester(
-                    t.Id,
-                    centerX + t.X,
-                    elevationY + t.Y,
-                    centerZ + t.Z,
-                    t.Radius,
-                    t.CooldownSeconds);
+                SkyArenaPathfindingPatches.PokeArenaNavMesh(new Vector3(centerX, elevationY, centerZ));
             }
         }
 
@@ -577,7 +590,7 @@ namespace ValheimTTT.Arena
         {
             if (button == null) return;
             if (ZNet.instance == null || !ZNet.instance.IsServer()) return;
-            if (RoundStateMachine.Instance.ActiveGameMode != TttGameMode.ClassicTtt) return;
+            if (!IsClassicTttFamily(RoundStateMachine.Instance.ActiveGameMode)) return;
 
             switch (button.Action)
             {
@@ -1189,7 +1202,7 @@ namespace ValheimTTT.Arena
         {
             if (pkt == null) return;
             _localActiveMode = pkt.ActiveMode;
-            if (_localActiveMode != TttGameMode.ClassicTtt)
+            if (!IsClassicTttFamily(_localActiveMode))
             {
                 _clientTraitorButtons.Clear();
             }
@@ -1204,7 +1217,7 @@ namespace ValheimTTT.Arena
         {
             _clientTraitorButtons.Clear();
             _cachedTraitorButtonLabels.Clear();
-            if (buttons == null || _localActiveMode != TttGameMode.ClassicTtt) return;
+            if (buttons == null || !IsClassicTttFamily(_localActiveMode)) return;
             for (int i = 0; i < buttons.Count; i++)
             {
                 if (buttons[i] != null)
@@ -1230,7 +1243,7 @@ namespace ValheimTTT.Arena
             _localPhase = packet.Phase;
             _localActiveMode = packet.ActiveMode;
             _localIsDead = packet.LocalIsDead;
-            if (_localPhase != RoundPhase.Active || _localIsDead || _localActiveMode != TttGameMode.ClassicTtt)
+            if (_localPhase != RoundPhase.Active || _localIsDead || !IsClassicTttFamily(_localActiveMode))
             {
                 _clientTraitorButtons.Clear();
             }
@@ -1519,7 +1532,7 @@ namespace ValheimTTT.Arena
 
         private void TickClientInteractions(float now)
         {
-            if (_localActiveMode != TttGameMode.ClassicTtt) return;
+            if (!IsClassicTttFamily(_localActiveMode)) return;
             if (SilentDeathPatches.IsLocalPlayerSpectating || SilentDeathPatches.IsLocalDeathPending)
             {
                 return;
@@ -1585,7 +1598,7 @@ namespace ValheimTTT.Arena
         {
             if (!TttSessionGate.IsActiveOrHeadlessTest) return;
             if (Event.current.type != EventType.Repaint) return;
-            if (_localActiveMode != TttGameMode.ClassicTtt) return;
+            if (!IsClassicTttFamily(_localActiveMode)) return;
             if (SilentDeathPatches.IsLocalPlayerSpectating || SilentDeathPatches.IsLocalDeathPending) return;
             if (_localPhase != RoundPhase.Active || _localIsDead) return;
 

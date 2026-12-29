@@ -10,6 +10,7 @@ using Jotunn.Utils;
 using Steamworks;
 using UnityEngine;
 using ValheimTTT.Arena;
+using ValheimTTT.Audio;
 using ValheimTTT.Combat;
 using ValheimTTT.Config;
 using ValheimTTT.Core;
@@ -70,6 +71,16 @@ namespace ValheimTTT
             TttAdminCommands.Register();
             ArenaEditorController.EnsureInitialized();
 
+            PartyHubBridge.Register(
+                "Trouble in Valheim (TTT)",
+                TttConstants.PluginVersion,
+                TttConfig.Instance != null ? TttConfig.Instance.HostMenuKey.Value.ToString() : "F6",
+                new[] { "ClassicTtt", "JackalHunt", "Murder", "Infection", "Hunter", "Duel" },
+                () => BlueprintArenaLoader.ListAvailableArenas().ToArray(),
+                spec => RoundStateMachine.Instance.StartLegFromPartyHub(spec),
+                reason => RoundStateMachine.Instance.StopLegFromPartyHub(reason),
+                () => TttSessionGate.IsActiveSession);
+
             if (!GUIManager.IsHeadless())
             {
                 WireClientSubsystems();
@@ -80,6 +91,7 @@ namespace ValheimTTT
 
         private void OnDestroy()
         {
+            PartyHubBridge.Unregister();
             Config.SettingChanged -= HandleConfigSettingChanged;
             TttBalanceConfig.OnBalanceChanged -= HandleServerBalanceChanged;
             TttBalanceConfig.DisposeWatcher();
@@ -88,6 +100,12 @@ namespace ValheimTTT
             UnwireServerSubsystems();
             UnwireClientSubsystems();
             ShutdownVoiceServices(destroyMic: true);
+            if (!GUIManager.IsHeadless())
+            {
+                TttMusicController.Reset();
+                TttTacticalRadar.Dispose();
+                TttValheimTwistsRuntime.ClearClientVisuals();
+            }
             TttEffectiveConfig.Reset();
             VitalsNormalizationPatches.ResetLocalEffects();
             TttSessionGate.ResetOnShutdownComplete();
@@ -135,6 +153,12 @@ namespace ValheimTTT
                 ShopTransactionService.ResetClientSabotageEffects();
                 TttHudOverlay.ResetSabotageAndSpiritUi();
                 SpectatorDronePatches.ExitRavenScoutMode();
+                if (!GUIManager.IsHeadless())
+                {
+                    TttMusicController.Reset();
+                    TttTacticalRadar.RestoreOriginalMap();
+                    TttValheimTwistsRuntime.ClearClientVisuals();
+                }
                 if (!GUIManager.IsHeadless() && Player.m_localPlayer != null)
                 {
                     HoldingRoomManager.RestoreAndSaveLocalPlayer(Player.m_localPlayer);
@@ -1409,6 +1433,13 @@ namespace ValheimTTT
             VitalsNormalizationPatches.ResetLocalEffects();
             VikingArsenalFactory.ClearAllSmokeClouds();
             ShopTransactionService.ResetLocalClientState();
+            TttValheimTwistsRuntime.ResetAll();
+            if (!GUIManager.IsHeadless())
+            {
+                TttMusicController.Reset();
+                TttTacticalRadar.RestoreOriginalMap();
+                TttValheimTwistsRuntime.ClearClientVisuals();
+            }
             TttEffectiveConfig.Reset();
 
             if (Instance != null)
@@ -1476,6 +1507,8 @@ namespace ValheimTTT
                 if (!GUIManager.IsHeadless() && TttSessionGate.IsActiveSession)
                 {
                     Instance?.TickClientVoiceReachabilityHud(Time.deltaTime);
+                    TttMusicController.UpdateMusic(Time.deltaTime);
+                    TttTacticalRadar.UpdateRadar(Time.deltaTime);
                 }
             }
         }

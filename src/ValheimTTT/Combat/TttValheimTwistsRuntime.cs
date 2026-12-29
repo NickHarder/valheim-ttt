@@ -1,0 +1,1334 @@
+using System;
+using System.Collections.Generic;
+using Jotunn.Managers;
+using UnityEngine;
+using ValheimTTT.Core;
+
+namespace ValheimTTT.Combat
+{
+    /// <summary>
+    /// Pure-C# server-authoritative state for Paired 2-Way Bifrost Pocket Portals.
+    /// Supports any player, thrown bomb, or dragged corpse transiting between Anchor A and Anchor B
+    /// for up to 25 seconds or 4 total transits, with zero ZDO secret writes and zero Valheim DLL dependencies.
+    /// </summary>
+    public sealed class PocketPortalPairEngine
+    {
+        public const float PocketPortalDurationSec = 25f;
+        public const int PocketPortalMaxTransits = 4;
+        public const float DefaultTriggerRadiusMeters = 1.75f;
+        public const float DefaultTransitCooldownSec = 1.5f;
+        public const float PendingAnchorTimeoutSec = 60f;
+        private const float MinAnchorSeparationSq = 0.25f;
+
+        public sealed class PocketPortalPairState
+        {
+            public int PairId { get; }
+            public ulong OwnerSteamId { get; }
+            public Vector3 AnchorA { get; }
+            public Vector3 AnchorB { get; }
+            public float ActivatedAtSec { get; }
+            public float ExpiresAtSec { get; }
+            public int MaxTransits { get; }
+            public int TransitsUsed { get; internal set; }
+
+            public int RemainingTransits => Math.Max(0, MaxTransits - TransitsUsed);
+
+            public PocketPortalPairState(
+                int pairId,
+                ulong ownerSteamId,
+                Vector3 anchorA,
+                Vector3 anchorB,
+                float activatedAtSec,
+                float expiresAtSec,
+                int maxTransits)
+            {
+                PairId = pairId;
+                OwnerSteamId = ownerSteamId;
+                AnchorA = anchorA;
+                AnchorB = anchorB;
+                ActivatedAtSec = activatedAtSec;
+                ExpiresAtSec = expiresAtSec;
+                MaxTransits = maxTransits;
+            }
+        }
+
+        private readonly struct PendingAnchor
+        {
+            public readonly Vector3 Position;
+            public readonly float PlacedAtSec;
+
+            public PendingAnchor(Vector3 position, float placedAtSec)
+            {
+                Position = position;
+                PlacedAtSec = placedAtSec;
+            }
+        }
+
+        private readonly Dictionary<ulong, PendingAnchor> _pendingAnchorsByOwner = new Dictionary<ulong, PendingAnchor>();
+        private readonly List<PocketPortalPairState> _activePairs = new List<PocketPortalPairState>();
+        private readonly Dictionary<ulong, float> _entityBounceCooldownUntil = new Dictionary<ulong, float>();
+        private readonly float _durationSec;
+        private readonly int _maxTransits;
+        private readonly float _triggerRadiusSq;
+        private readonly float _transitCooldownSec;
+        private int _nextPairId = 1;
+
+        public PocketPortalPairEngine(
+            float durationSec = PocketPortalDurationSec,
+            int maxTransits = PocketPortalMaxTransits,
+            float triggerRadiusMeters = DefaultTriggerRadiusMeters,
+            float transitCooldownSec = DefaultTransitCooldownSec)
+        {
+            _durationSec = Math.Max(0.5f, durationSec);
+            _maxTransits = Math.Max(1, maxTransits);
+            float radius = Math.Max(0.25f, triggerRadiusMeters);
+            _triggerRadiusSq = radius * radius;
+            _transitCooldownSec = Math.Max(0f, transitCooldownSec);
+        }
+
+        public int ActivePairCount => _activePairs.Count;
+        public int PendingAnchorCount => _pendingAnchorsByOwner.Count;
+        public IReadOnlyList<PocketPortalPairState> ActivePairs => _activePairs;
+
+        public bool HasPendingAnchor(ulong ownerSteamId) => _pendingAnchorsByOwner.ContainsKey(ownerSteamId);
+
+        public bool TryPlacePortalAnchor(ulong ownerSteamId, Vector3 pos, float nowSec, out bool pairActivated)
+        {
+            return TryPlacePortalAnchor(ownerSteamId, pos, nowSec, out pairActivated, out _);
+        }
+
+        public bool TryPlacePortalAnchor(
+            ulong ownerSteamId,
+            Vector3 pos,
+            float nowSec,
+            out bool pairActivated,
+            out PocketPortalPairState? activatedPair)
+        {
+            pairActivated = false;
+            activatedPair = null;
+
+            if (ownerSteamId == 0UL)
+            {
+                return false;
+            }
+
+            Tick(nowSec);
+
+            if (!_pendingAnchorsByOwner.TryGetValue(ownerSteamId, out PendingAnchor pending))
+            {
+                _pendingAnchorsByOwner[ownerSteamId] = new PendingAnchor(pos, nowSec);
+                return true;
+            }
+
+            Vector3 delta = pos - pending.Position;
+            if (delta.sqrMagnitude < MinAnchorSeparationSq)
+            {
+                return false;
+            }
+
+            _pendingAnchorsByOwner.Remove(ownerSteamId);
+
+            // Replace any older active pair owned by the same player.
+            for (int i = _activePairs.Count - 1; i >= 0; i--)
+            {
+                if (_activePairs[i].OwnerSteamId == ownerSteamId)
+                {
+                    _activePairs.RemoveAt(i);
+                }
+            }
+
+            var pair = new PocketPortalPairState(
+                _nextPairId++,
+                ownerSteamId,
+                pending.Position,
+                pos,
+                nowSec,
+                nowSec + _durationSec,
+                _maxTransits);
+
+            _activePairs.Add(pair);
+            pairActivated = true;
+            activatedPair = pair;
+            return true;
+        }
+
+        public bool TryTransitEntity(Vector3 entityPos, float nowSec, out Vector3 exitPos, out bool expired)
+        {
+            return TryTransitEntityInternal(0UL, enforceEntityCooldown: false, entityPos, nowSec, out exitPos, out expired, out _);
+        }
+
+        public bool TryTransitEntity(
+            ulong entityKey,
+            Vector3 entityPos,
+            float nowSec,
+            out Vector3 exitPos,
+            out bool expired,
+            out int pairId)
+        {
+            return TryTransitEntityInternal(entityKey, enforceEntityCooldown: entityKey != 0UL, entityPos, nowSec, out exitPos, out expired, out pairId);
+        }
+
+        private bool TryTransitEntityInternal(
+            ulong entityKey,
+            bool enforceEntityCooldown,
+            Vector3 entityPos,
+            float nowSec,
+            out Vector3 exitPos,
+            out bool expired,
+            out int pairId)
+        {
+            exitPos = Vector3.zero;
+            expired = false;
+            pairId = 0;
+
+            Tick(nowSec);
+
+            if (enforceEntityCooldown &&
+                _entityBounceCooldownUntil.TryGetValue(entityKey, out float readyAt) &&
+                nowSec < readyAt)
+            {
+                return false;
+            }
+
+            int bestIndex = -1;
+            float bestDistSq = _triggerRadiusSq;
+            bool enteredViaA = true;
+
+            for (int i = 0; i < _activePairs.Count; i++)
+            {
+                PocketPortalPairState pair = _activePairs[i];
+                if (nowSec >= pair.ExpiresAtSec || pair.TransitsUsed >= pair.MaxTransits)
+                {
+                    continue;
+                }
+
+                float distASq = (entityPos - pair.AnchorA).sqrMagnitude;
+                if (distASq <= bestDistSq)
+                {
+                    bestDistSq = distASq;
+                    bestIndex = i;
+                    enteredViaA = true;
+                }
+
+                float distBSq = (entityPos - pair.AnchorB).sqrMagnitude;
+                if (distBSq <= bestDistSq)
+                {
+                    bestDistSq = distBSq;
+                    bestIndex = i;
+                    enteredViaA = false;
+                }
+            }
+
+            if (bestIndex < 0)
+            {
+                return false;
+            }
+
+            PocketPortalPairState matched = _activePairs[bestIndex];
+            exitPos = enteredViaA ? matched.AnchorB : matched.AnchorA;
+            pairId = matched.PairId;
+            matched.TransitsUsed++;
+
+            if (enforceEntityCooldown && _transitCooldownSec > 0f)
+            {
+                _entityBounceCooldownUntil[entityKey] = nowSec + _transitCooldownSec;
+            }
+
+            if (matched.TransitsUsed >= matched.MaxTransits)
+            {
+                expired = true;
+                _activePairs.RemoveAt(bestIndex);
+            }
+
+            return true;
+        }
+
+        public void Tick(float nowSec)
+        {
+            for (int i = _activePairs.Count - 1; i >= 0; i--)
+            {
+                PocketPortalPairState pair = _activePairs[i];
+                if (nowSec >= pair.ExpiresAtSec || pair.TransitsUsed >= pair.MaxTransits)
+                {
+                    _activePairs.RemoveAt(i);
+                }
+            }
+
+            if (_pendingAnchorsByOwner.Count > 0)
+            {
+                List<ulong>? expiredPending = null;
+                foreach (var kvp in _pendingAnchorsByOwner)
+                {
+                    if (nowSec - kvp.Value.PlacedAtSec >= PendingAnchorTimeoutSec)
+                    {
+                        expiredPending ??= new List<ulong>();
+                        expiredPending.Add(kvp.Key);
+                    }
+                }
+
+                if (expiredPending != null)
+                {
+                    for (int i = 0; i < expiredPending.Count; i++)
+                    {
+                        _pendingAnchorsByOwner.Remove(expiredPending[i]);
+                    }
+                }
+            }
+
+            if (_entityBounceCooldownUntil.Count > 0)
+            {
+                List<ulong>? expiredCooldowns = null;
+                foreach (var kvp in _entityBounceCooldownUntil)
+                {
+                    if (nowSec >= kvp.Value)
+                    {
+                        expiredCooldowns ??= new List<ulong>();
+                        expiredCooldowns.Add(kvp.Key);
+                    }
+                }
+
+                if (expiredCooldowns != null)
+                {
+                    for (int i = 0; i < expiredCooldowns.Count; i++)
+                    {
+                        _entityBounceCooldownUntil.Remove(expiredCooldowns[i]);
+                    }
+                }
+            }
+        }
+
+        public void Reset()
+        {
+            _pendingAnchorsByOwner.Clear();
+            _activePairs.Clear();
+            _entityBounceCooldownUntil.Clear();
+            _nextPairId = 1;
+        }
+    }
+
+    /// <summary>
+    /// Pure-C# server-authoritative Gjall Tar Flask puddle tracker & Fire Ignition combo engine.
+    /// Applies a non-lethal 35% movement slow (0.65x) for 5s on its own, and violently ignites for
+    /// 45 bonus burst damage + burning AoE when struck by FireBomb, FlareGun, or FireJetBurst.
+    /// </summary>
+    public sealed class TarFlaskHazardEngine
+    {
+        public const float TarFlaskSlowMultiplier = 0.65f;
+        public const float TarFlaskDefaultRadiusMeters = 3.8f;
+        public const float TarFlaskDefaultDurationSec = 5.0f;
+        public const float TarFlaskIgnitionBonusDamage = 45f;
+        public const float TarFlaskIgnitionBurnDps = 12f;
+        public const float TarFlaskIgnitedDurationSec = 4.0f;
+        private const float MaxPlayerVerticalDeltaMeters = 2.5f;
+        private const float MaxFireVerticalDeltaMeters = 3.5f;
+
+        public sealed class TarPuddleState
+        {
+            public int PuddleId { get; }
+            public ulong ThrowerSteamId { get; }
+            public Vector3 Center { get; }
+            public float Radius { get; }
+            public float SpawnedAtSec { get; }
+            public float ExpiresAtSec { get; internal set; }
+            public bool IsIgnited { get; internal set; }
+            public float IgnitedAtSec { get; internal set; }
+            public ulong IgniterSteamId { get; internal set; }
+
+            public TarPuddleState(
+                int puddleId,
+                ulong throwerSteamId,
+                Vector3 center,
+                float radius,
+                float spawnedAtSec,
+                float expiresAtSec)
+            {
+                PuddleId = puddleId;
+                ThrowerSteamId = throwerSteamId;
+                Center = center;
+                Radius = radius;
+                SpawnedAtSec = spawnedAtSec;
+                ExpiresAtSec = expiresAtSec;
+            }
+        }
+
+        private readonly List<TarPuddleState> _puddles = new List<TarPuddleState>();
+        private int _nextPuddleId = 1;
+
+        public int ActivePuddleCount => _puddles.Count;
+        public IReadOnlyList<TarPuddleState> ActivePuddles => _puddles;
+
+        public int SpawnTarPuddle(
+            ulong throwerSteamId,
+            Vector3 pos,
+            float nowSec,
+            float radius = TarFlaskDefaultRadiusMeters,
+            float durationSec = TarFlaskDefaultDurationSec)
+        {
+            Tick(nowSec);
+
+            float clampedRadius = Math.Max(0.5f, radius);
+            float clampedDuration = Math.Max(0.1f, durationSec);
+            int id = _nextPuddleId++;
+
+            _puddles.Add(new TarPuddleState(
+                id,
+                throwerSteamId,
+                pos,
+                clampedRadius,
+                nowSec,
+                nowSec + clampedDuration));
+
+            return id;
+        }
+
+        public bool IsPlayerTarred(Vector3 pos, float nowSec)
+        {
+            for (int i = 0; i < _puddles.Count; i++)
+            {
+                TarPuddleState p = _puddles[i];
+                if (nowSec < p.SpawnedAtSec || nowSec >= p.ExpiresAtSec)
+                {
+                    continue;
+                }
+
+                float dy = Math.Abs(pos.y - p.Center.y);
+                if (dy > MaxPlayerVerticalDeltaMeters)
+                {
+                    continue;
+                }
+
+                float dx = pos.x - p.Center.x;
+                float dz = pos.z - p.Center.z;
+                if (dx * dx + dz * dz <= p.Radius * p.Radius)
+                {
+                    return true;
+                }
+            }
+
+            return false;
+        }
+
+        public float GetMovementSpeedMultiplier(Vector3 pos, float nowSec)
+        {
+            return IsPlayerTarred(pos, nowSec) ? TarFlaskSlowMultiplier : 1.0f;
+        }
+
+        public bool TryIgniteTarAt(
+            Vector3 firePos,
+            float fireRadius,
+            float nowSec,
+            out Vector3 ignitedCenter,
+            out float bonusDamage)
+        {
+            return TryIgniteTarAt(firePos, fireRadius, nowSec, igniterSteamId: 0UL, out ignitedCenter, out bonusDamage, out _);
+        }
+
+        public bool TryIgniteTarAt(
+            Vector3 firePos,
+            float fireRadius,
+            float nowSec,
+            ulong igniterSteamId,
+            out Vector3 ignitedCenter,
+            out float bonusDamage,
+            out int ignitedPuddleId)
+        {
+            ignitedCenter = Vector3.zero;
+            bonusDamage = 0f;
+            ignitedPuddleId = 0;
+
+            Tick(nowSec);
+
+            float clampedFireRadius = Math.Max(0f, fireRadius);
+            for (int i = 0; i < _puddles.Count; i++)
+            {
+                TarPuddleState p = _puddles[i];
+                if (p.IsIgnited || nowSec >= p.ExpiresAtSec)
+                {
+                    continue;
+                }
+
+                if (Math.Abs(firePos.y - p.Center.y) > MaxFireVerticalDeltaMeters)
+                {
+                    continue;
+                }
+
+                float dx = firePos.x - p.Center.x;
+                float dz = firePos.z - p.Center.z;
+                float combinedRadius = p.Radius + clampedFireRadius;
+                if (dx * dx + dz * dz <= combinedRadius * combinedRadius)
+                {
+                    p.IsIgnited = true;
+                    p.IgnitedAtSec = nowSec;
+                    p.IgniterSteamId = igniterSteamId != 0UL ? igniterSteamId : p.ThrowerSteamId;
+                    p.ExpiresAtSec = Math.Max(p.ExpiresAtSec, nowSec + TarFlaskIgnitedDurationSec);
+
+                    ignitedCenter = p.Center;
+                    bonusDamage = TarFlaskIgnitionBonusDamage;
+                    ignitedPuddleId = p.PuddleId;
+                    return true;
+                }
+            }
+
+            return false;
+        }
+
+        public bool IsPlayerInIgnitedTar(Vector3 pos, float nowSec, out float burnDps, out ulong igniterSteamId)
+        {
+            burnDps = 0f;
+            igniterSteamId = 0UL;
+
+            for (int i = 0; i < _puddles.Count; i++)
+            {
+                TarPuddleState p = _puddles[i];
+                if (!p.IsIgnited || nowSec < p.IgnitedAtSec || nowSec >= p.ExpiresAtSec)
+                {
+                    continue;
+                }
+
+                if (Math.Abs(pos.y - p.Center.y) > MaxPlayerVerticalDeltaMeters)
+                {
+                    continue;
+                }
+
+                float dx = pos.x - p.Center.x;
+                float dz = pos.z - p.Center.z;
+                if (dx * dx + dz * dz <= p.Radius * p.Radius)
+                {
+                    burnDps = TarFlaskIgnitionBurnDps;
+                    igniterSteamId = p.IgniterSteamId;
+                    return true;
+                }
+            }
+
+            return false;
+        }
+
+        public void Tick(float nowSec)
+        {
+            for (int i = _puddles.Count - 1; i >= 0; i--)
+            {
+                if (nowSec >= _puddles[i].ExpiresAtSec)
+                {
+                    _puddles.RemoveAt(i);
+                }
+            }
+        }
+
+        public void Reset()
+        {
+            _puddles.Clear();
+            _nextPuddleId = 1;
+        }
+    }
+
+    /// <summary>
+    /// Pure-C# server-RAM-only state for Loki's Framing Vial.
+    /// When a Traitor tags an Innocent within 45s prior to scoring a kill, corpse DNA spoofs the
+    /// framed Innocent's SteamId for the first 40s after death, then cleanly decays back to the
+    /// true killer's SteamId. Never writes any framing or killer key to any ZDO.
+    /// </summary>
+    public sealed class FramingVialEngine
+    {
+        public const float DefaultArmWindowSec = 45f;
+        public const float DefaultFalseDnaDurationSec = 40f;
+        public const float DefaultTagRangeMeters = 3.0f;
+
+        private readonly struct FrameTagRecord
+        {
+            public readonly ulong FramedInnocentSteamId;
+            public readonly float TaggedAtSec;
+            public readonly float ExpiresAtSec;
+
+            public FrameTagRecord(ulong framedInnocentSteamId, float taggedAtSec, float expiresAtSec)
+            {
+                FramedInnocentSteamId = framedInnocentSteamId;
+                TaggedAtSec = taggedAtSec;
+                ExpiresAtSec = expiresAtSec;
+            }
+        }
+
+        private readonly struct CorpseFrameSnapshot
+        {
+            public readonly ulong TrueKillerSteamId;
+            public readonly ulong FramedInnocentSteamId;
+            public readonly float KillTimeSec;
+            public readonly float FrameExpiresAtSec;
+
+            public CorpseFrameSnapshot(
+                ulong trueKillerSteamId,
+                ulong framedInnocentSteamId,
+                float killTimeSec,
+                float frameExpiresAtSec)
+            {
+                TrueKillerSteamId = trueKillerSteamId;
+                FramedInnocentSteamId = framedInnocentSteamId;
+                KillTimeSec = killTimeSec;
+                FrameExpiresAtSec = frameExpiresAtSec;
+            }
+        }
+
+        private readonly Dictionary<ulong, FrameTagRecord> _activeTagsByTraitor = new Dictionary<ulong, FrameTagRecord>();
+        private readonly Dictionary<int, CorpseFrameSnapshot> _corpseFramesByUid = new Dictionary<int, CorpseFrameSnapshot>();
+
+        public bool TryApplyFrameTag(
+            ulong traitorSteamId,
+            ulong victimInnocentSteamId,
+            float nowSec,
+            float windowSec = DefaultArmWindowSec)
+        {
+            if (traitorSteamId == 0UL ||
+                victimInnocentSteamId == 0UL ||
+                traitorSteamId == victimInnocentSteamId ||
+                windowSec <= 0f)
+            {
+                return false;
+            }
+
+            _activeTagsByTraitor[traitorSteamId] = new FrameTagRecord(
+                victimInnocentSteamId,
+                nowSec,
+                nowSec + windowSec);
+            return true;
+        }
+
+        public bool HasActiveFrameTag(ulong traitorSteamId, float nowSec, out ulong framedInnocentSteamId)
+        {
+            framedInnocentSteamId = 0UL;
+            if (!_activeTagsByTraitor.TryGetValue(traitorSteamId, out FrameTagRecord tag))
+            {
+                return false;
+            }
+
+            if (nowSec < tag.TaggedAtSec || nowSec > tag.ExpiresAtSec)
+            {
+                return false;
+            }
+
+            framedInnocentSteamId = tag.FramedInnocentSteamId;
+            return true;
+        }
+
+        public ulong ResolveEffectiveCorpseDnaKiller(
+            ulong trueKillerSteamId,
+            float killTimeSec,
+            float queryTimeSec,
+            out bool isFramed)
+        {
+            return ResolveEffectiveCorpseDnaKiller(
+                trueKillerSteamId,
+                killTimeSec,
+                queryTimeSec,
+                DefaultFalseDnaDurationSec,
+                out isFramed);
+        }
+
+        public ulong ResolveEffectiveCorpseDnaKiller(
+            ulong trueKillerSteamId,
+            float killTimeSec,
+            float queryTimeSec,
+            float falseDnaDurationSec,
+            out bool isFramed)
+        {
+            isFramed = false;
+            if (trueKillerSteamId == 0UL || falseDnaDurationSec <= 0f)
+            {
+                return trueKillerSteamId;
+            }
+
+            if (!_activeTagsByTraitor.TryGetValue(trueKillerSteamId, out FrameTagRecord tag))
+            {
+                return trueKillerSteamId;
+            }
+
+            // Kill must have occurred within the Traitor's armed framing window.
+            if (killTimeSec < tag.TaggedAtSec || killTimeSec > tag.ExpiresAtSec)
+            {
+                return trueKillerSteamId;
+            }
+
+            float elapsedSinceKill = queryTimeSec - killTimeSec;
+            if (elapsedSinceKill >= 0f && elapsedSinceKill < falseDnaDurationSec)
+            {
+                isFramed = true;
+                return tag.FramedInnocentSteamId;
+            }
+
+            return trueKillerSteamId;
+        }
+
+        public bool TryConsumeFrameForCorpseKill(
+            int corpseUid,
+            ulong trueKillerSteamId,
+            float killTimeSec,
+            float falseDnaDurationSec = DefaultFalseDnaDurationSec)
+        {
+            if (corpseUid <= 0 || trueKillerSteamId == 0UL || falseDnaDurationSec <= 0f)
+            {
+                return false;
+            }
+
+            if (!_activeTagsByTraitor.TryGetValue(trueKillerSteamId, out FrameTagRecord tag))
+            {
+                return false;
+            }
+
+            if (killTimeSec < tag.TaggedAtSec || killTimeSec > tag.ExpiresAtSec)
+            {
+                return false;
+            }
+
+            _activeTagsByTraitor.Remove(trueKillerSteamId);
+            _corpseFramesByUid[corpseUid] = new CorpseFrameSnapshot(
+                trueKillerSteamId,
+                tag.FramedInnocentSteamId,
+                killTimeSec,
+                killTimeSec + falseDnaDurationSec);
+            return true;
+        }
+
+        public ulong ResolveCorpseDnaByUid(int corpseUid, ulong fallbackTrueKillerSteamId, float queryTimeSec, out bool isFramed)
+        {
+            isFramed = false;
+            if (!_corpseFramesByUid.TryGetValue(corpseUid, out CorpseFrameSnapshot snap))
+            {
+                return fallbackTrueKillerSteamId;
+            }
+
+            if (queryTimeSec >= snap.KillTimeSec && queryTimeSec < snap.FrameExpiresAtSec)
+            {
+                isFramed = true;
+                return snap.FramedInnocentSteamId;
+            }
+
+            return snap.TrueKillerSteamId;
+        }
+
+        public void Reset()
+        {
+            _activeTagsByTraitor.Clear();
+            _corpseFramesByUid.Clear();
+        }
+    }
+
+    /// <summary>
+    /// Pure-C# Meadhall Hearth Rested Social Hub tracker.
+    /// Vikings who gather peacefully near a lit hearth with at least 1 other living Viking for 6s
+    /// gain Hearth Rested (+15% stamina regen and +4m fog piercing during NiflheimDenseMist).
+    /// </summary>
+    public sealed class HearthSocialHubEngine
+    {
+        public const float HearthGatherRadiusMeters = 4.5f;
+        public const float DefaultRequiredGatherSec = 6.0f;
+        public const float DefaultRestedBuffDurationSec = 25.0f;
+        public const float HearthRestedStaminaRegenBonus = 0.15f;
+        public const float HearthRestedStaminaRegenMultiplier = 1.15f;
+        public const float HearthRestedFogPierceMeters = 4.0f;
+
+        private sealed class HearthPlayerState
+        {
+            public float GatherProgressSec;
+            public float RestedRemainingSec;
+        }
+
+        private readonly Dictionary<ulong, HearthPlayerState> _players = new Dictionary<ulong, HearthPlayerState>();
+        private readonly float _restedBuffDurationSec;
+
+        public HearthSocialHubEngine(float restedBuffDurationSec = DefaultRestedBuffDurationSec)
+        {
+            _restedBuffDurationSec = Math.Max(1.0f, restedBuffDurationSec);
+        }
+
+        public bool UpdatePlayerHearthProximity(
+            ulong steamId,
+            bool nearLitHearth,
+            int nearbyLivingVikings,
+            float dt,
+            float requiredGatherSec = DefaultRequiredGatherSec)
+        {
+            if (steamId == 0UL)
+            {
+                return false;
+            }
+
+            if (!_players.TryGetValue(steamId, out HearthPlayerState state))
+            {
+                state = new HearthPlayerState();
+                _players[steamId] = state;
+            }
+
+            if (dt <= 0f)
+            {
+                return state.RestedRemainingSec > 0f;
+            }
+
+            float required = Math.Max(0.1f, requiredGatherSec);
+            if (nearLitHearth && nearbyLivingVikings >= 1)
+            {
+                state.GatherProgressSec = Math.Min(required, state.GatherProgressSec + dt);
+                if (state.GatherProgressSec >= required)
+                {
+                    state.RestedRemainingSec = _restedBuffDurationSec;
+                }
+            }
+            else
+            {
+                state.GatherProgressSec = Math.Max(0f, state.GatherProgressSec - dt * 2.0f);
+                if (state.RestedRemainingSec > 0f)
+                {
+                    state.RestedRemainingSec = Math.Max(0f, state.RestedRemainingSec - dt);
+                }
+            }
+
+            return state.RestedRemainingSec > 0f;
+        }
+
+        public bool IsHearthRested(ulong steamId)
+        {
+            return steamId != 0UL &&
+                   _players.TryGetValue(steamId, out HearthPlayerState state) &&
+                   state.RestedRemainingSec > 0f;
+        }
+
+        public float GetGatherProgressSeconds(ulong steamId)
+        {
+            return steamId != 0UL && _players.TryGetValue(steamId, out HearthPlayerState state)
+                ? state.GatherProgressSec
+                : 0f;
+        }
+
+        public float GetRestedRemainingSeconds(ulong steamId)
+        {
+            return steamId != 0UL && _players.TryGetValue(steamId, out HearthPlayerState state)
+                ? state.RestedRemainingSec
+                : 0f;
+        }
+
+        public float GetStaminaRegenMultiplier(ulong steamId)
+        {
+            return IsHearthRested(steamId) ? HearthRestedStaminaRegenMultiplier : 1.0f;
+        }
+
+        public float GetFogPierceBonusMeters(ulong steamId, RoundMutator activeMutators)
+        {
+            return IsHearthRested(steamId) && (activeMutators & RoundMutator.NiflheimDenseMist) != 0
+                ? HearthRestedFogPierceMeters
+                : 0f;
+        }
+
+        public void NotifyCombatInterrupt(ulong steamId)
+        {
+            if (steamId != 0UL && _players.TryGetValue(steamId, out HearthPlayerState state))
+            {
+                state.GatherProgressSec = 0f;
+            }
+        }
+
+        public void RemovePlayer(ulong steamId)
+        {
+            if (steamId != 0UL)
+            {
+                _players.Remove(steamId);
+            }
+        }
+
+        public void Reset()
+        {
+            _players.Clear();
+        }
+    }
+
+    /// <summary>
+    /// Valheim 1.0 3-method Hoverable + Interactable visual marker attached to client-side
+    /// zero-ZDO Bifrost Pocket Portal rings.
+    /// </summary>
+    public sealed class BifrostPocketPortalVisual : MonoBehaviour, Hoverable, Interactable
+    {
+        public int PairId { get; set; }
+        public string RingLabel { get; set; } = "A";
+
+        public string GetHoverText() =>
+            $"Bifrost Pocket Portal ({RingLabel})\n[<color=yellow><b>E</b></color>] Step Through (2-Way)";
+
+        public string GetHoverName() => "Bifrost Pocket Portal";
+
+        public float GetHoverOffset() => 0.5f;
+
+        public bool Interact(Humanoid user, bool hold, bool alt)
+        {
+            if (hold || user == null || user != Player.m_localPlayer)
+            {
+                return false;
+            }
+
+            if (TttValheimTwistsRuntime.PocketPortals.TryTransitEntity(
+                (ulong)user.GetInstanceID(),
+                user.transform.position,
+                Time.time,
+                out Vector3 exitPos,
+                out bool expired,
+                out int pairId))
+            {
+                user.transform.position = exitPos + Vector3.up * 0.25f;
+                TttValheimTwistsRuntime.SpawnClientTransientVfx(exitPos, "vfx_portal_teleport", "sfx_portal_teleport", 2.0f);
+                if (expired && pairId > 0)
+                {
+                    TttValheimTwistsRuntime.RemoveClientPortalPairVisual(pairId);
+                }
+
+                return true;
+            }
+
+            return false;
+        }
+
+        public bool UseItem(Humanoid user, ItemDrop.ItemData item) => false;
+    }
+
+    /// <summary>
+    /// Self-contained Valheim 1.0 runtime bridge and zero-ZDO client visual renderer for all four
+    /// ValheimTTT v3.5.0 twists (Paired Bifrost Pocket Portals, Gjall Tar Flask + Fire Ignition,
+    /// Loki's Framing Vial, and Meadhall Hearth Rested Social Hub).
+    /// Zero ZDO writes; all client visuals are guarded behind !GUIManager.IsHeadless() and
+    /// ZNetView.m_forceDisableInit = true in try/finally blocks.
+    /// </summary>
+    public static class TttValheimTwistsRuntime
+    {
+        public static PocketPortalPairEngine PocketPortals { get; } = new PocketPortalPairEngine();
+        public static TarFlaskHazardEngine TarHazards { get; } = new TarFlaskHazardEngine();
+        public static FramingVialEngine FramingVials { get; } = new FramingVialEngine();
+        public static HearthSocialHubEngine HearthSocialHub { get; } = new HearthSocialHubEngine();
+
+        private static readonly Dictionary<int, (GameObject RingA, GameObject RingB)> ClientPortalVisuals =
+            new Dictionary<int, (GameObject RingA, GameObject RingB)>();
+
+        private static readonly Dictionary<int, GameObject> ClientTarPuddleVisuals =
+            new Dictionary<int, GameObject>();
+
+        private static GameObject? _visualRoot;
+        private static GameObject? _inactiveStagingHolder;
+        private static Material? _tarMaterial;
+        private static Material? _ignitedTarMaterial;
+        private static Material? _portalFallbackMaterial;
+
+        public static void ResetAll()
+        {
+            PocketPortals.Reset();
+            TarHazards.Reset();
+            FramingVials.Reset();
+            HearthSocialHub.Reset();
+            ClearClientVisuals();
+        }
+
+        public static void TickServerEngines(float nowSec)
+        {
+            if (ZNet.instance == null || !ZNet.instance.IsServer())
+            {
+                return;
+            }
+
+            PocketPortals.Tick(nowSec);
+            TarHazards.Tick(nowSec);
+        }
+
+        public static bool IsNearLitArenaHearth(Vector3 worldPos, float radiusMeters = HearthSocialHubEngine.HearthGatherRadiusMeters)
+        {
+            if (ZNetScene.instance == null)
+            {
+                return false;
+            }
+
+            float radiusSq = radiusMeters * radiusMeters;
+            foreach (var kvp in ZNetScene.instance.m_instances)
+            {
+                ZNetView? view = kvp.Value;
+                if (view == null)
+                {
+                    continue;
+                }
+
+                Fireplace? fp = view.GetComponent<Fireplace>();
+                if (fp == null || !fp.IsBurning())
+                {
+                    continue;
+                }
+
+                Vector3 delta = view.transform.position - worldPos;
+                if (delta.sqrMagnitude <= radiusSq)
+                {
+                    return true;
+                }
+            }
+
+            return false;
+        }
+
+        public static void SpawnClientPortalPairVisual(int pairId, Vector3 anchorA, Vector3 anchorB)
+        {
+            if (GUIManager.IsHeadless())
+            {
+                return;
+            }
+
+            RemoveClientPortalPairVisual(pairId);
+            EnsureVisualContainers();
+
+            GameObject ringA = CreatePortalRingVisualObject(pairId, "A", anchorA);
+            GameObject ringB = CreatePortalRingVisualObject(pairId, "B", anchorB);
+            ClientPortalVisuals[pairId] = (ringA, ringB);
+
+            SpawnClientTransientVfx(anchorA, "vfx_portal_teleport", "sfx_portal_teleport", 2.0f);
+            SpawnClientTransientVfx(anchorB, "vfx_portal_teleport", "sfx_portal_teleport", 2.0f);
+        }
+
+        public static void RemoveClientPortalPairVisual(int pairId)
+        {
+            if (!ClientPortalVisuals.TryGetValue(pairId, out var pair))
+            {
+                return;
+            }
+
+            ClientPortalVisuals.Remove(pairId);
+            if (pair.RingA != null)
+            {
+                UnityEngine.Object.Destroy(pair.RingA);
+            }
+
+            if (pair.RingB != null)
+            {
+                UnityEngine.Object.Destroy(pair.RingB);
+            }
+        }
+
+        public static void SpawnClientTarPuddleVisual(int puddleId, Vector3 center, float radius = TarFlaskHazardEngine.TarFlaskDefaultRadiusMeters)
+        {
+            if (GUIManager.IsHeadless())
+            {
+                return;
+            }
+
+            RemoveClientTarPuddleVisual(puddleId);
+            EnsureVisualContainers();
+
+            float clampedRadius = Mathf.Max(0.5f, radius);
+            var puddleGo = GameObject.CreatePrimitive(PrimitiveType.Cylinder);
+            puddleGo.name = $"TTT_TarPuddleVisual_{puddleId}";
+            puddleGo.transform.SetParent(_visualRoot!.transform, worldPositionStays: false);
+            puddleGo.transform.position = center + new Vector3(0f, 0.03f, 0f);
+            puddleGo.transform.localScale = new Vector3(clampedRadius * 2.0f, 0.03f, clampedRadius * 2.0f);
+
+            Collider? col = puddleGo.GetComponent<Collider>();
+            if (col != null)
+            {
+                UnityEngine.Object.Destroy(col);
+            }
+
+            Renderer? renderer = puddleGo.GetComponent<Renderer>();
+            Material? tarMat = GetOrCreateTarMaterial(ignited: false);
+            if (renderer != null && tarMat != null)
+            {
+                renderer.sharedMaterial = tarMat;
+            }
+
+            ClientTarPuddleVisuals[puddleId] = puddleGo;
+            SpawnClientTransientVfx(center, "vfx_tar_hit", "sfx_oozebomb_explode", 2.5f);
+        }
+
+        public static void IgniteClientTarPuddleVisual(int puddleId, Vector3 center)
+        {
+            if (GUIManager.IsHeadless())
+            {
+                return;
+            }
+
+            if (ClientTarPuddleVisuals.TryGetValue(puddleId, out GameObject puddleGo) && puddleGo != null)
+            {
+                Renderer? renderer = puddleGo.GetComponent<Renderer>();
+                Material? ignitedMat = GetOrCreateTarMaterial(ignited: true);
+                if (renderer != null && ignitedMat != null)
+                {
+                    renderer.sharedMaterial = ignitedMat;
+                }
+            }
+
+            SpawnClientTransientVfx(center, "vfx_fireball_explode", "vfx_surtlingfire_hit", 3.0f);
+        }
+
+        public static void RemoveClientTarPuddleVisual(int puddleId)
+        {
+            if (!ClientTarPuddleVisuals.TryGetValue(puddleId, out GameObject puddleGo))
+            {
+                return;
+            }
+
+            ClientTarPuddleVisuals.Remove(puddleId);
+            if (puddleGo != null)
+            {
+                UnityEngine.Object.Destroy(puddleGo);
+            }
+        }
+
+        public static void SpawnClientTransientVfx(Vector3 pos, string primaryPrefab, string fallbackPrefab, float destroyAfterSec)
+        {
+            if (GUIManager.IsHeadless() || ZNetScene.instance == null)
+            {
+                return;
+            }
+
+            GameObject? prefab = ZNetScene.instance.GetPrefab(primaryPrefab);
+            if (prefab == null && !string.IsNullOrEmpty(fallbackPrefab))
+            {
+                prefab = ZNetScene.instance.GetPrefab(fallbackPrefab);
+            }
+
+            if (prefab == null)
+            {
+                return;
+            }
+
+            EnsureVisualContainers();
+
+            GameObject? clone = null;
+            ZNetView.m_forceDisableInit = true;
+            try
+            {
+                clone = UnityEngine.Object.Instantiate(prefab, pos, Quaternion.identity, _inactiveStagingHolder!.transform);
+            }
+            finally
+            {
+                ZNetView.m_forceDisableInit = false;
+            }
+
+            if (clone == null)
+            {
+                return;
+            }
+
+            StripNetworkAndPhysicsComponents(clone);
+            clone.transform.SetParent(_visualRoot!.transform, worldPositionStays: true);
+            clone.SetActive(true);
+            UnityEngine.Object.Destroy(clone, Mathf.Max(0.25f, destroyAfterSec));
+        }
+
+        public static void ClearClientVisuals()
+        {
+            if (ClientPortalVisuals.Count > 0)
+            {
+                foreach (var kvp in ClientPortalVisuals)
+                {
+                    if (kvp.Value.RingA != null)
+                    {
+                        UnityEngine.Object.Destroy(kvp.Value.RingA);
+                    }
+
+                    if (kvp.Value.RingB != null)
+                    {
+                        UnityEngine.Object.Destroy(kvp.Value.RingB);
+                    }
+                }
+
+                ClientPortalVisuals.Clear();
+            }
+
+            if (ClientTarPuddleVisuals.Count > 0)
+            {
+                foreach (var kvp in ClientTarPuddleVisuals)
+                {
+                    if (kvp.Value != null)
+                    {
+                        UnityEngine.Object.Destroy(kvp.Value);
+                    }
+                }
+
+                ClientTarPuddleVisuals.Clear();
+            }
+
+            if (_visualRoot != null)
+            {
+                UnityEngine.Object.Destroy(_visualRoot);
+                _visualRoot = null;
+            }
+
+            if (_inactiveStagingHolder != null)
+            {
+                UnityEngine.Object.Destroy(_inactiveStagingHolder);
+                _inactiveStagingHolder = null;
+            }
+
+            if (_tarMaterial != null)
+            {
+                UnityEngine.Object.Destroy(_tarMaterial);
+                _tarMaterial = null;
+            }
+
+            if (_ignitedTarMaterial != null)
+            {
+                UnityEngine.Object.Destroy(_ignitedTarMaterial);
+                _ignitedTarMaterial = null;
+            }
+
+            if (_portalFallbackMaterial != null)
+            {
+                UnityEngine.Object.Destroy(_portalFallbackMaterial);
+                _portalFallbackMaterial = null;
+            }
+        }
+
+        private static GameObject CreatePortalRingVisualObject(int pairId, string ringLabel, Vector3 position)
+        {
+            GameObject? portalPrefab = ZNetScene.instance != null ? ZNetScene.instance.GetPrefab("portal_wood") : null;
+            GameObject? visual = null;
+
+            if (portalPrefab != null)
+            {
+                ZNetView.m_forceDisableInit = true;
+                try
+                {
+                    visual = UnityEngine.Object.Instantiate(portalPrefab, position, Quaternion.identity, _inactiveStagingHolder!.transform);
+                }
+                finally
+                {
+                    ZNetView.m_forceDisableInit = false;
+                }
+
+                if (visual != null)
+                {
+                    visual.name = $"TTT_BifrostPortal_{pairId}_{ringLabel}";
+                    StripNetworkAndPhysicsComponents(visual);
+                    visual.transform.localScale = Vector3.one * 0.55f;
+                    visual.transform.SetParent(_visualRoot!.transform, worldPositionStays: true);
+                    visual.SetActive(true);
+                }
+            }
+
+            if (visual == null)
+            {
+                visual = GameObject.CreatePrimitive(PrimitiveType.Cylinder);
+                visual.name = $"TTT_BifrostPortalFallback_{pairId}_{ringLabel}";
+                visual.transform.SetParent(_visualRoot!.transform, worldPositionStays: false);
+                visual.transform.position = position + new Vector3(0f, 1.0f, 0f);
+                visual.transform.localScale = new Vector3(1.4f, 0.08f, 1.4f);
+
+                Collider? primCol = visual.GetComponent<Collider>();
+                if (primCol != null)
+                {
+                    UnityEngine.Object.Destroy(primCol);
+                }
+
+                Renderer? rend = visual.GetComponent<Renderer>();
+                Material? portalMat = GetOrCreatePortalFallbackMaterial();
+                if (rend != null && portalMat != null)
+                {
+                    rend.sharedMaterial = portalMat;
+                }
+            }
+
+            SphereCollider hoverTrigger = visual.AddComponent<SphereCollider>();
+            hoverTrigger.isTrigger = true;
+            hoverTrigger.center = new Vector3(0f, 1.0f, 0f);
+            hoverTrigger.radius = 1.1f;
+
+            Light glow = visual.AddComponent<Light>();
+            glow.type = LightType.Point;
+            glow.color = new Color(0.25f, 0.85f, 1.0f);
+            glow.intensity = 2.2f;
+            glow.range = 6.0f;
+
+            BifrostPocketPortalVisual hoverComp = visual.AddComponent<BifrostPocketPortalVisual>();
+            hoverComp.PairId = pairId;
+            hoverComp.RingLabel = ringLabel;
+
+            return visual;
+        }
+
+        private static void EnsureVisualContainers()
+        {
+            if (_visualRoot == null)
+            {
+                _visualRoot = new GameObject("ValheimTTT_TwistsVisualRoot");
+                UnityEngine.Object.DontDestroyOnLoad(_visualRoot);
+            }
+
+            if (_inactiveStagingHolder == null)
+            {
+                _inactiveStagingHolder = new GameObject("ValheimTTT_TwistsStagingHolder");
+                _inactiveStagingHolder.SetActive(false);
+                _inactiveStagingHolder.hideFlags = HideFlags.HideAndDontSave;
+                UnityEngine.Object.DontDestroyOnLoad(_inactiveStagingHolder);
+            }
+        }
+
+        private static void StripNetworkAndPhysicsComponents(GameObject root)
+        {
+            StripComponentsImmediate<TeleportWorld>(root);
+            StripComponentsImmediate<WearNTear>(root);
+            StripComponentsImmediate<Piece>(root);
+            StripComponentsImmediate<ZSyncTransform>(root);
+            StripComponentsImmediate<ZNetView>(root);
+            StripComponentsImmediate<Collider>(root);
+            StripComponentsImmediate<Rigidbody>(root);
+        }
+
+        private static void StripComponentsImmediate<T>(GameObject root) where T : Component
+        {
+            T[] components = root.GetComponentsInChildren<T>(true);
+            for (int i = 0; i < components.Length; i++)
+            {
+                if (components[i] != null)
+                {
+                    UnityEngine.Object.DestroyImmediate(components[i]);
+                }
+            }
+        }
+
+        private static Material? GetOrCreateTarMaterial(bool ignited)
+        {
+            if (ignited)
+            {
+                if (_ignitedTarMaterial == null)
+                {
+                    Shader? shader = Shader.Find("Standard") ?? Shader.Find("Unlit/Color") ?? Shader.Find("Sprites/Default");
+                    if (shader != null)
+                    {
+                        _ignitedTarMaterial = new Material(shader)
+                        {
+                            color = new Color(0.95f, 0.32f, 0.05f, 0.92f)
+                        };
+                    }
+                }
+
+                return _ignitedTarMaterial;
+            }
+
+            if (_tarMaterial == null)
+            {
+                Shader? shader = Shader.Find("Standard") ?? Shader.Find("Unlit/Color") ?? Shader.Find("Sprites/Default");
+                if (shader != null)
+                {
+                    _tarMaterial = new Material(shader)
+                    {
+                        color = new Color(0.06f, 0.05f, 0.07f, 0.94f)
+                    };
+                }
+            }
+
+            return _tarMaterial;
+        }
+
+        private static Material? GetOrCreatePortalFallbackMaterial()
+        {
+            if (_portalFallbackMaterial == null)
+            {
+                Shader? shader = Shader.Find("Standard") ?? Shader.Find("Unlit/Color") ?? Shader.Find("Sprites/Default");
+                if (shader != null)
+                {
+                    _portalFallbackMaterial = new Material(shader)
+                    {
+                        color = new Color(0.20f, 0.80f, 1.0f, 0.85f)
+                    };
+                }
+            }
+
+            return _portalFallbackMaterial;
+        }
+    }
+}

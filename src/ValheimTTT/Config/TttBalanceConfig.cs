@@ -64,8 +64,8 @@ namespace ValheimTTT.Config
     }
 
     /// <summary>
-    /// Live-editable weapon, gadget, role, and mutator balance parameters for ValheimTTT v3.4.0.
-    /// Defaults preserve backward compatibility with existing v3.3 gameplay tests (with MeadPoisonDps = 10.5f).
+    /// Live-editable weapon, gadget, role, and mutator balance parameters for ValheimTTT v3.5.0.
+    /// Defaults preserve backward compatibility with existing v3.3/v3.4 gameplay tests (with MeadPoisonDps = 10.5f).
     /// </summary>
     public sealed class TttBalanceData
     {
@@ -111,6 +111,23 @@ namespace ValheimTTT.Config
         // Jackal Role
         public int JackalKillsPerCredit { get; set; } = 2;
         public List<string> JackalAllowedShopItemIds { get; set; } = CreateDefaultJackalShopItems();
+
+        // v3.5.0 Valheim Twists & Polish Toggles
+        public float PocketPortalDurationSec { get; set; } = 25.0f;
+        public int PocketPortalMaxTransits { get; set; } = 4;
+        public float TarFlaskSlowMultiplier { get; set; } = 0.65f;
+        public float TarFlaskDurationSec { get; set; } = 5.0f;
+        public float TarFlaskRadiusMeters { get; set; } = 4.0f;
+        public float TarFlaskIgnitionBonusDamage { get; set; } = 45.0f;
+        public float FramingVialTagRangeMeters { get; set; } = 3.0f;
+        public float FramingVialTagWindowSec { get; set; } = 45.0f;
+        public float FramingVialFalseDnaDurationSec { get; set; } = 40.0f;
+        public float HearthRestedRadiusMeters { get; set; } = 4.5f;
+        public float HearthRestedGatherSec { get; set; } = 6.0f;
+        public float HearthRestedMistPierceMeters { get; set; } = 4.0f;
+        public bool HearthRestedEnabled { get; set; } = true;
+        public bool MusicStingersEnabled { get; set; } = true;
+        public bool TacticalRadarEnabled { get; set; } = true;
 
         public static List<string> CreateDefaultJackalShopItems()
         {
@@ -172,6 +189,21 @@ namespace ValheimTTT.Config
                 DraugrRiseDelaySec = DraugrRiseDelaySec,
                 DraugrMaxThralls = DraugrMaxThralls,
                 JackalKillsPerCredit = JackalKillsPerCredit,
+                PocketPortalDurationSec = PocketPortalDurationSec,
+                PocketPortalMaxTransits = PocketPortalMaxTransits,
+                TarFlaskSlowMultiplier = TarFlaskSlowMultiplier,
+                TarFlaskDurationSec = TarFlaskDurationSec,
+                TarFlaskRadiusMeters = TarFlaskRadiusMeters,
+                TarFlaskIgnitionBonusDamage = TarFlaskIgnitionBonusDamage,
+                FramingVialTagRangeMeters = FramingVialTagRangeMeters,
+                FramingVialTagWindowSec = FramingVialTagWindowSec,
+                FramingVialFalseDnaDurationSec = FramingVialFalseDnaDurationSec,
+                HearthRestedRadiusMeters = HearthRestedRadiusMeters,
+                HearthRestedGatherSec = HearthRestedGatherSec,
+                HearthRestedMistPierceMeters = HearthRestedMistPierceMeters,
+                HearthRestedEnabled = HearthRestedEnabled,
+                MusicStingersEnabled = MusicStingersEnabled,
+                TacticalRadarEnabled = TacticalRadarEnabled,
                 Weapons = new Dictionary<string, WeaponBalanceOverride>(StringComparer.OrdinalIgnoreCase),
                 JackalAllowedShopItemIds = JackalAllowedShopItemIds != null
                     ? new List<string>(JackalAllowedShopItemIds)
@@ -578,7 +610,7 @@ namespace ValheimTTT.Config
             sb.Append("{\n");
             if (includeComments)
             {
-                sb.Append(indent1).Append("\"_comment\": \"ValheimTTT v3.4.0 Live Balance Studio. Edit any number and save to hot-reload live; invalid/negative values are clamped safely.\",\n");
+                sb.Append(indent1).Append("\"_comment\": \"ValheimTTT v3.5.0 Live Balance Studio. Edit any number and save to hot-reload live; invalid/negative values are clamped safely.\",\n");
             }
 
             sb.Append(indent1).Append("\"SchemaVersion\": ").Append(sanitized.SchemaVersion.ToString(CultureInfo.InvariantCulture)).Append(",\n");
@@ -605,6 +637,21 @@ namespace ValheimTTT.Config
             WriteFloatField(sb, indent2, "DraugrRiseDelaySec", sanitized.DraugrRiseDelaySec, trailingComma: true);
             WriteIntField(sb, indent2, "DraugrMaxThralls", sanitized.DraugrMaxThralls, trailingComma: true);
             WriteIntField(sb, indent2, "JackalKillsPerCredit", sanitized.JackalKillsPerCredit, trailingComma: true);
+            WriteFloatField(sb, indent2, "PocketPortalDurationSec", sanitized.PocketPortalDurationSec, trailingComma: true);
+            WriteIntField(sb, indent2, "PocketPortalMaxTransits", sanitized.PocketPortalMaxTransits, trailingComma: true);
+            WriteFloatField(sb, indent2, "TarFlaskSlowMultiplier", sanitized.TarFlaskSlowMultiplier, trailingComma: true);
+            WriteFloatField(sb, indent2, "TarFlaskDurationSec", sanitized.TarFlaskDurationSec, trailingComma: true);
+            WriteFloatField(sb, indent2, "TarFlaskRadiusMeters", sanitized.TarFlaskRadiusMeters, trailingComma: true);
+            WriteFloatField(sb, indent2, "TarFlaskIgnitionBonusDamage", sanitized.TarFlaskIgnitionBonusDamage, trailingComma: true);
+            WriteFloatField(sb, indent2, "FramingVialTagRangeMeters", sanitized.FramingVialTagRangeMeters, trailingComma: true);
+            WriteFloatField(sb, indent2, "FramingVialTagWindowSec", sanitized.FramingVialTagWindowSec, trailingComma: true);
+            WriteFloatField(sb, indent2, "FramingVialFalseDnaDurationSec", sanitized.FramingVialFalseDnaDurationSec, trailingComma: true);
+            WriteFloatField(sb, indent2, "HearthRestedRadiusMeters", sanitized.HearthRestedRadiusMeters, trailingComma: true);
+            WriteFloatField(sb, indent2, "HearthRestedGatherSec", sanitized.HearthRestedGatherSec, trailingComma: true);
+            WriteFloatField(sb, indent2, "HearthRestedMistPierceMeters", sanitized.HearthRestedMistPierceMeters, trailingComma: true);
+            WriteBoolField(sb, indent2, "HearthRestedEnabled", sanitized.HearthRestedEnabled, trailingComma: true);
+            WriteBoolField(sb, indent2, "MusicStingersEnabled", sanitized.MusicStingersEnabled, trailingComma: true);
+            WriteBoolField(sb, indent2, "TacticalRadarEnabled", sanitized.TacticalRadarEnabled, trailingComma: true);
 
             sb.Append(indent2).Append("\"JackalAllowedShopItemIds\": [");
             for (int i = 0; i < sanitized.JackalAllowedShopItemIds.Count; i++)
@@ -774,6 +821,21 @@ namespace ValheimTTT.Config
             if (TryGetFloat(source, "DraugrRiseDelaySec", out float draugrDelay)) data.DraugrRiseDelaySec = draugrDelay;
             if (TryGetInt(source, "DraugrMaxThralls", out int draugrMax)) data.DraugrMaxThralls = draugrMax;
             if (TryGetInt(source, "JackalKillsPerCredit", out int jackalKills)) data.JackalKillsPerCredit = jackalKills;
+            if (TryGetFloat(source, "PocketPortalDurationSec", out float portalDur)) data.PocketPortalDurationSec = portalDur;
+            if (TryGetInt(source, "PocketPortalMaxTransits", out int portalTransits)) data.PocketPortalMaxTransits = portalTransits;
+            if (TryGetFloat(source, "TarFlaskSlowMultiplier", out float tarSlow)) data.TarFlaskSlowMultiplier = tarSlow;
+            if (TryGetFloat(source, "TarFlaskDurationSec", out float tarDur)) data.TarFlaskDurationSec = tarDur;
+            if (TryGetFloat(source, "TarFlaskRadiusMeters", out float tarRadius)) data.TarFlaskRadiusMeters = tarRadius;
+            if (TryGetFloat(source, "TarFlaskIgnitionBonusDamage", out float tarBonusDmg)) data.TarFlaskIgnitionBonusDamage = tarBonusDmg;
+            if (TryGetFloat(source, "FramingVialTagRangeMeters", out float framingRange)) data.FramingVialTagRangeMeters = framingRange;
+            if (TryGetFloat(source, "FramingVialTagWindowSec", out float framingWindow)) data.FramingVialTagWindowSec = framingWindow;
+            if (TryGetFloat(source, "FramingVialFalseDnaDurationSec", out float framingFalseDna)) data.FramingVialFalseDnaDurationSec = framingFalseDna;
+            if (TryGetFloat(source, "HearthRestedRadiusMeters", out float hearthRadius)) data.HearthRestedRadiusMeters = hearthRadius;
+            if (TryGetFloat(source, "HearthRestedGatherSec", out float hearthGather)) data.HearthRestedGatherSec = hearthGather;
+            if (TryGetFloat(source, "HearthRestedMistPierceMeters", out float hearthMistPierce)) data.HearthRestedMistPierceMeters = hearthMistPierce;
+            if (TryGetBool(source, "HearthRestedEnabled", out bool hearthEnabled)) data.HearthRestedEnabled = hearthEnabled;
+            if (TryGetBool(source, "MusicStingersEnabled", out bool musicStingers)) data.MusicStingersEnabled = musicStingers;
+            if (TryGetBool(source, "TacticalRadarEnabled", out bool tacticalRadar)) data.TacticalRadarEnabled = tacticalRadar;
 
             if (source.TryGetValue("JackalAllowedShopItemIds", out object? rawList) && rawList is List<object?> array)
             {
@@ -817,6 +879,21 @@ namespace ValheimTTT.Config
                 DraugrRiseDelaySec = ClampFloat(src.DraugrRiseDelaySec, 3f, 300f, 45f),
                 DraugrMaxThralls = ClampInt(src.DraugrMaxThralls, 0, 20),
                 JackalKillsPerCredit = ClampInt(src.JackalKillsPerCredit, 1, 20),
+                PocketPortalDurationSec = ClampFloat(src.PocketPortalDurationSec, 5f, 180f, 25.0f),
+                PocketPortalMaxTransits = ClampInt(src.PocketPortalMaxTransits, 1, 32),
+                TarFlaskSlowMultiplier = ClampFloat(src.TarFlaskSlowMultiplier, 0.20f, 1.0f, 0.65f),
+                TarFlaskDurationSec = ClampFloat(src.TarFlaskDurationSec, 1f, 30f, 5.0f),
+                TarFlaskRadiusMeters = ClampFloat(src.TarFlaskRadiusMeters, 1f, 15f, 4.0f),
+                TarFlaskIgnitionBonusDamage = ClampFloat(src.TarFlaskIgnitionBonusDamage, 0f, 150f, 45.0f),
+                FramingVialTagRangeMeters = ClampFloat(src.FramingVialTagRangeMeters, 1f, 12f, 3.0f),
+                FramingVialTagWindowSec = ClampFloat(src.FramingVialTagWindowSec, 5f, 180f, 45.0f),
+                FramingVialFalseDnaDurationSec = ClampFloat(src.FramingVialFalseDnaDurationSec, 5f, 180f, 40.0f),
+                HearthRestedRadiusMeters = ClampFloat(src.HearthRestedRadiusMeters, 1.5f, 20f, 4.5f),
+                HearthRestedGatherSec = ClampFloat(src.HearthRestedGatherSec, 1f, 60f, 6.0f),
+                HearthRestedMistPierceMeters = ClampFloat(src.HearthRestedMistPierceMeters, 0f, 30f, 4.0f),
+                HearthRestedEnabled = src.HearthRestedEnabled,
+                MusicStingersEnabled = src.MusicStingersEnabled,
+                TacticalRadarEnabled = src.TacticalRadarEnabled,
                 Weapons = new Dictionary<string, WeaponBalanceOverride>(StringComparer.OrdinalIgnoreCase),
                 JackalAllowedShopItemIds = new List<string>()
             };
@@ -1136,6 +1213,59 @@ namespace ValheimTTT.Config
             }
 
             return false;
+        }
+
+        private static bool TryGetBool(Dictionary<string, object?> dict, string key, out bool value)
+        {
+            value = false;
+            if (!dict.TryGetValue(key, out object? raw) || raw == null)
+            {
+                return false;
+            }
+
+            if (raw is bool b)
+            {
+                value = b;
+                return true;
+            }
+
+            if (raw is long l)
+            {
+                value = l != 0L;
+                return true;
+            }
+
+            if (raw is double d)
+            {
+                if (double.IsNaN(d) || double.IsInfinity(d))
+                {
+                    return false;
+                }
+
+                value = Math.Abs(d) > double.Epsilon;
+                return true;
+            }
+
+            if (raw is string s && bool.TryParse(s.Trim(), out bool parsed))
+            {
+                value = parsed;
+                return true;
+            }
+
+            return false;
+        }
+
+        private static void WriteBoolField(StringBuilder sb, string indent, string name, bool value, bool trailingComma)
+        {
+            sb.Append(indent);
+            MiniJson.WriteEscapedString(sb, name);
+            sb.Append(": ").Append(value ? "true" : "false");
+            if (trailingComma)
+            {
+                sb.Append(',');
+            }
+
+            sb.Append('\n');
         }
 
         private static void WriteFloatField(StringBuilder sb, string indent, string name, float value, bool trailingComma)

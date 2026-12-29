@@ -3158,6 +3158,11 @@ namespace ValheimTTT.Network
                 writer.Write(snapshot.TraitorRatio);
                 writer.Write(snapshot.TraitorStartingCredits);
                 writer.Write(snapshot.DetectiveStartingCredits);
+
+                // Trailing v3.5 fields: bot combat toggle, spectator role visibility, server profile list CSV
+                writer.Write(snapshot.BotCombatInClassic);
+                writer.Write(snapshot.SpectatorsSeeAllRoles);
+                writer.Write(ClampString(snapshot.ServerProfileNamesCsv, 2048));
             }
 
             return stream.ToArray();
@@ -3337,6 +3342,21 @@ namespace ValheimTTT.Network
             if (stream.Position + 4 <= stream.Length)
             {
                 snapshot.DetectiveStartingCredits = reader.ReadInt32();
+            }
+
+            if (stream.Position < stream.Length)
+            {
+                snapshot.BotCombatInClassic = reader.ReadBoolean();
+            }
+
+            if (stream.Position < stream.Length)
+            {
+                snapshot.SpectatorsSeeAllRoles = reader.ReadBoolean();
+            }
+
+            if (stream.Position < stream.Length)
+            {
+                snapshot.ServerProfileNamesCsv = ClampString(reader.ReadString(), 2048);
             }
 
             return snapshot;

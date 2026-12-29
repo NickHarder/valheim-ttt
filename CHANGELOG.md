@@ -5,6 +5,31 @@ All notable changes to **ValheimTTT** are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [3.5.0]
+
+### Added
+- **AI 2.0 Overhaul (`VisEquipment` Avatars, `Y = 5600m` Sky NavMesh & Zero-RDM Brains)**:
+  - **`VikingVisualCloneFactory` & `TttBotOutfitCatalog`**: Upgraded bot avatars from primitive mannequins to zero-ZDO skinned Valheim 1.0 Viking models with `VisEquipment` armor, helmets, capes, beards, hair, live equipped weapons, and real `Animator` locomotion/combat triggers — matching `TttCorpsePrefab` ragdolls 1:1 on death.
+  - **`SkyArenaPathfindingPatches`**: Guarded 12-line Harmony postfix on `Pathfinding.GetTilePos` and `Pathfinding.IsUnderTerrain` unlocking Valheim Recast NavMesh baking at `Y = 5600m` strictly inside the active SW sky arena quadrant (zero impact on survival-world pathfinding).
+  - **Zero-RDM Evidence-Driven `TttBotSuspicionEngine`**: Replaced omniscient role peeking with a per-observer suspicion matrix (`HostileThreshold = 80`). Innocent and Detective bots never engage unrevealed Traitors without evidence; witnessed unprovoked violence (`+100`), openly held contraband (`+85`), C4 planting / corpse tampering (`+95`), Dvergr Tester red flash (`+100`), Detective radio callouts (`+70`), DNA confirmation (`+100`), and self-defense (`+100`) authorize engagement, while Dvergr Tester green flash (`-100`) clears suspicion.
+  - **Detective & Traitor Playbooks, `[Z]` Callouts & Ranged Combat**: Bots investigate corpses/sample DNA, operate Dvergr Testers, deploy Healing Stations/Ward Stones/Defusers, covertly plant Runic C4/lace Banquet Mead/trigger Traitor Buttons & Fenrir Eclipse, issue cooldown-gated `[Z]` quick-callouts, seek roof cover during `AshlandsCinderStorm`, fall with gravity through open trapdoors, and fire `TTT_HuntsmanBow` / `TTT_Arbalest` / `TTT_DvergrRepeater` at up to `18m` with LOS raycasts.
+- **4 Authentic Valheim 1.0 Signature Twists (Toggleable in `WeaponAndGadgetBalance.json` & `[F6]`, 25-Item Shop)**:
+  - **Paired 2-Way Bifrost Pocket Portals (`TTT_BifrostPortals`, 1 CR Traitor & Detective)**: Place Ring A and Ring B (`>= 4m` apart) for instant 2-way warp of players, thrown bombs, and dragged corpses (`25s` lifetime or `4` total transits, `1.5s` bounce cooldown, custom 3-method `Hoverable`).
+  - **Gjall Tar Flask (`TTT_GjallTarFlask`, 1 CR Traitor & Detective)**: Non-lethal `3.8m` sticky tar puddle (`0.65x` speed slow for `5s`); igniting the puddle with `FireBomb`, `FlareGun`, or Traitor fire jets detonates for `45` burst fire damage + `12 DPS` burn.
+  - **Loki's Framing Vial (`TTT_FramingVial`, 1 CR Traitor)**: Silently tags a living Innocent within `3m` in server RAM (zero ZDO secret writes); the Traitor's next kill within `45s` plants the framed Innocent's DNA on the corpse for `40s` before decaying back to the true killer's DNA.
+  - **Meadhall Hearth Rested Social Hub**: Peaceful gathering within `4.5m` of a lit arena hearth with `>= 1` other living Viking for `6s` grants a `Rested` social-hub buff (`+15%` stamina regen and `+4m` fog piercing in `NiflheimDenseMist`).
+- **Atmosphere Polish & Zero-Leak `128×128` Tactical Minimap Radar**:
+  - Added `MusicMan` tension cues during final `30s` Haste / Duel / JackalHunt showdowns and `AudioMan.SetIndoor(true)` sky-wind suppression inside enclosed arenas with clean exit restore (`EnableDynamicMusicAndIndoorAudio`).
+  - Added a `4 Hz` zero-allocation `128×128` Tactical Minimap Radar (`EnableTacticalMinimapRadar`) displaying strictly client-known tactical info (confirmed corpses, Detective Ward Stone sonar rings, DNA/Radar blips, lit hearths, and known Pocket Portals) with zero role leaks.
+- **`ValheimPartyHub` Coordinator Bridge (`PartyHubBridge`)**:
+  - Pure-BCL zero-dependency `AppDomain` bus adapter registering `"TTT"` under `ValheimPartyMods.Providers`, supporting runtime activation/deactivation via `TttSessionGate` on shared survival worlds and publishing human-only round summaries to `ValheimPartyMods.OnRoundCompleted`.
+
+### Fixed
+- **P0 `[Z]` Quick-Callout Wheel ID Scramble (`TttCalloutCatalog`)**: Unified `TttQuickCalloutWheel` and `RoundStateMachine` onto a single canonical `TttCalloutCatalog` for IDs `1..8`, fixing the severe mismatch where clicking `[2] PROVEN INNOCENT` broadcast `"{target} is a Traitor!"` and `[3] TRAITOR!` broadcast `"{target} is Innocent!"`.
+- **P1 `JackalHunt` Traitor Buttons & Dvergr Testers**: Added `FgdEntityRuntime.IsClassicTttFamily` (`ClassicTtt` + `JackalHunt`) across all arena entity checks so Traitor Buttons and Dvergr Testers work identically in `JackalHunt`.
+- **P1 `/ttt config reload` & Remote `[F6]` Sync**: `/ttt config reload` now reloads `WeaponAndGadgetBalance.json` from disk and broadcasts `TTT_BalanceSync`; `TttConfigSnapshotPacket` now syncs `BotCombatInClassic`, `SpectatorsSeeAllRoles`, and server `ProfileNames[]` to remote `[F6]` admins.
+- **P1 Survival Map Fog-of-War Protection**: Patched `Minimap.UpdateExplore(float, Player)` to suppress map exploration while a TTT session is active so SW sky arena `(-4096, -4096)` and NE Holding Cell `(5504, 5504)` visits never paint permanent fog-of-war onto survival maps.
+
 ## [3.4.0]
 
 ### Added

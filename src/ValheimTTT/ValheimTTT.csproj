@@ -6,7 +6,7 @@
     <TargetFramework>net48</TargetFramework>
     <AssemblyName>ValheimTTT</AssemblyName>
     <RootNamespace>ValheimTTT</RootNamespace>
-    <Version>3.4.0</Version>
+    <Version>3.5.0</Version>
     <LangVersion>latest</LangVersion>
     <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
     <Nullable>enable</Nullable>

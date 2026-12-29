@@ -47,6 +47,9 @@ namespace ValheimTTT.Config
         public static float HealingStationTickHp => Current.HealingStationTickHp;
         public static float NameplateMaxDistance => Current.NameplateMaxDistance;
         public static float NameplateMinAimDot => Current.NameplateMinAimDot;
+        public static bool BotCombatInClassic => Current.BotCombatInClassic;
+        public static bool SpectatorsSeeAllRoles => Current.SpectatorsSeeAllRoles;
+        public static string ServerProfileNamesCsv => Current.ServerProfileNamesCsv;
 
         public static event Action<TttConfigSnapshotPacket>? OnEffectiveConfigChanged;
 
@@ -72,9 +75,17 @@ namespace ValheimTTT.Config
 
         public static TttConfigSnapshotPacket BuildSnapshotFromLocalConfig(uint revision = 0)
         {
-            return TttConfig.Instance != null
-                ? TttConfig.Instance.BuildSnapshot(revision)
-                : CreateDefaultSnapshot();
+            if (TttConfig.Instance == null)
+            {
+                return CreateDefaultSnapshot();
+            }
+
+            TttConfigSnapshotPacket snapshot = TttConfig.Instance.BuildSnapshot(revision);
+            snapshot.BotCombatInClassic = TttConfig.Instance.BotCombatInClassic.Value;
+            snapshot.SpectatorsSeeAllRoles = TttConfig.Instance.SpectatorsSeeAllRoles.Value;
+            List<string> profiles = TttProfileManager.ListProfiles();
+            snapshot.ServerProfileNamesCsv = profiles.Count > 0 ? string.Join(",", profiles) : string.Empty;
+            return snapshot;
         }
 
         public static void RefreshFromLocalConfig()
@@ -204,7 +215,10 @@ namespace ValheimTTT.Config
                 RoundPaused = src.RoundPaused,
                 TraitorRatio = src.TraitorRatio,
                 TraitorStartingCredits = src.TraitorStartingCredits,
-                DetectiveStartingCredits = src.DetectiveStartingCredits
+                DetectiveStartingCredits = src.DetectiveStartingCredits,
+                BotCombatInClassic = src.BotCombatInClassic,
+                SpectatorsSeeAllRoles = src.SpectatorsSeeAllRoles,
+                ServerProfileNamesCsv = src.ServerProfileNamesCsv ?? string.Empty
             };
         }
 

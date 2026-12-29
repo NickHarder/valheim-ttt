@@ -1070,6 +1070,12 @@ namespace ValheimTTT.Server
                     TttBalanceConfig.Current,
                     out string saveFeedback,
                     configRoot);
+                if (saved)
+                {
+                    fsm.MarkConfigDirty();
+                    fsm.BroadcastConfigSnapshotToAll();
+                }
+
                 return (saved, saveFeedback);
             }
 
@@ -1209,10 +1215,19 @@ namespace ValheimTTT.Server
                     ReloadLiveConfigSafe();
                 }
 
+                bool balanceReloaded = TttBalanceConfig.ReloadFromDisk(out string balanceStatus);
                 fsm.SyncSettingsFromConfigNow();
                 fsm.MarkConfigDirty();
-                fsm.BroadcastConfigSync();
-                return (true, $"Reloaded config from disk (rev {fsm.ConfigRevision}).");
+                fsm.BroadcastConfigSnapshotToAll();
+                if (fsm.CanSendNetwork)
+                {
+                    BroadcastBalanceSyncSafe(TttBalanceConfig.ToCompressedBytes());
+                }
+
+                string msg = balanceReloaded
+                    ? $"Reloaded config and WeaponAndGadgetBalance.json from disk (rev {fsm.ConfigRevision})."
+                    : $"Reloaded config from disk (rev {fsm.ConfigRevision}). {balanceStatus}";
+                return (true, msg);
             }
 
             if (string.Equals(sub, "reset", StringComparison.OrdinalIgnoreCase))

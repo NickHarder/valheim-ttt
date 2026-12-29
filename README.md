@@ -1,6 +1,6 @@
-# ValheimTTT (`v3.4.0`) — Trouble in Terrorist Town for Valheim 1.0
+# ValheimTTT (`v3.5.0`) — Trouble in Terrorist Town for Valheim 1.0
 
-Native **Trouble in Terrorist Town (TTT)** total-conversion multiplayer mod for **Valheim 1.0** featuring **zero-console `[F6]` host setup & `[Z]` social-deduction quick-callouts**, zero-leak two-plane networking, silent deaths with persistent inspectable corpses, in-hand Odin's Rune DNA scanning, zero-blackout 6-DOF spectator drones, embedded 3D spatialized `Concentus` Opus proximity/radio voice chat (`2458/UDP`), normalized first-person Viking combat, **6 built-in `Y = 5600m` sky arenas** with a **`Wait` warmup lobby** and in-game Arena Builder, **6 playable game modes**, **8 Chaos round mutators**, **4 turnkey server presets** with live hot-reload & config sync, **12 total roles** (all individually toggleable), a **22-item equipment shop** with authentic Valheim-themed gadgets & environmental Traitor sabotage, and **network-replicated multiplayer bots**.
+Native **Trouble in Terrorist Town (TTT)** total-conversion multiplayer mod for **Valheim 1.0** featuring **zero-console `[F6]` host setup & `[Z]` social-deduction quick-callouts**, zero-leak two-plane networking, silent deaths with persistent inspectable corpses, in-hand Odin's Rune DNA scanning, zero-blackout 6-DOF spectator drones, embedded 3D spatialized `Concentus` Opus proximity/radio voice chat (`2458/UDP`), normalized first-person Viking combat, **6 built-in `Y = 5600m` sky arenas** with a **`Wait` warmup lobby** and in-game Arena Builder, **6 playable game modes**, **8 Chaos round mutators**, **4 turnkey server presets** with live hot-reload & config sync, **12 total roles** (all individually toggleable), a **25-item equipment shop** with authentic Valheim 1.0 signature twists & environmental Traitor sabotage, **AI 2.0 `VisEquipment` zero-RDM bots with `Y = 5600m` Sky NavMesh**, a **zero-leak `128×128` Tactical Minimap Radar**, and **`ValheimPartyHub` `[F2]` playlist integration**.
 
 ## Documentation
 
@@ -10,7 +10,26 @@ Native **Trouble in Terrorist Town (TTT)** total-conversion multiplayer mod for 
 
 ---
 
-## What's New in `v3.4.0` — Live Balance Studio, Dynamic Firewall Ceilings & Post-Audit Hardening
+## What's New in `v3.5.0` — AI 2.0 Zero-RDM Bots, Valheim 1.0 Twists, Tactical Radar, PartyHub Bridge & P0/P1 Hardening
+
+- **P0/P1 Multiplayer Hardening**:
+  - **Fixed `[Z]` Quick-Callout Wheel ID Scramble (`TttCalloutCatalog`)**: Unified client wheel labels and server broadcasts for IDs `1..8` onto a single canonical catalog so `[2] PROVEN INNOCENT` and `[3] TRAITOR!` (and all 8 options) match 1:1.
+  - **Fixed `JackalHunt` Traitor Buttons & Dvergr Testers**: `FgdEntityRuntime.IsClassicTttFamily` now enables Traitor Buttons and Dvergr Testers across both `ClassicTtt` and `JackalHunt`.
+  - **Complete `/ttt config reload` & Remote `[F6]` Sync**: `/ttt config reload` now reloads `WeaponAndGadgetBalance.json` and broadcasts `TTT_BalanceSync`; `TttConfigSnapshotPacket` syncs `BotCombatInClassic`, `SpectatorsSeeAllRoles`, and server `ProfileNames[]` to remote `[F6]` admins.
+  - **Survival Map Fog-of-War Guard**: Patched `Minimap.UpdateExplore(float, Player)` so sky arena and holding-cell sessions never permanently paint explored circles onto survival maps.
+- **AI 2.0 Overhaul (`VisEquipment` Avatars, Sky NavMesh & Zero-RDM Tactical Brains)**:
+  - Zero-ZDO skinned Valheim 1.0 Viking bot avatars (`VikingVisualCloneFactory` + `TttBotOutfitCatalog`) matching corpse ragdolls 1:1 on death, backed by `SkyArenaPathfindingPatches` unlocking Recast NavMesh at `Y = 5600m`.
+  - Evidence-driven zero-RDM `TttBotSuspicionEngine`: Innocent/Detective bots never attack unrevealed Traitors without evidence (`+100` witnessed attack / Tester red / DNA lock / self-defense, `+85` contraband held, `+95` C4/corpse tamper, `-100` Tester green clear).
+  - Full Detective & Traitor playbooks (corpse ID & DNA sampling, Tester operation, Healing Stations/Ward Stones/Defusers, covert C4/Venom Mead/Traitor Buttons/Fenrir Eclipse), `[Z]` quick-callouts, `18m` LOS ranged combat, Cinder Storm roof seeking, and live trapdoor gravity.
+- **4 Authentic Valheim 1.0 Signature Twists (Toggleable in `WeaponAndGadgetBalance.json` & `[F6]`, 25-Item Shop)**:
+  - **Paired 2-Way Bifrost Pocket Portals (`TTT_BifrostPortals`, 1 CR Traitor & Detective)**: 2-anchor portable warp (`25s` lifetime or `4` transits) carrying players, thrown bombs, and dragged corpses.
+  - **Gjall Tar Flask (`TTT_GjallTarFlask`, 1 CR Traitor & Detective)**: Non-lethal `3.8m` sticky slow (`0.65x`, `5s`); igniting with `FireBomb`, `FlareGun`, or Traitor fire jets triggers `45` burst fire damage + `12 DPS` burn.
+  - **Loki's Framing Vial (`TTT_FramingVial`, 1 CR Traitor)**: Silently frames a living Innocent (`<= 3m`, server-RAM only, zero ZDO leaks) so the next kill's corpse DNA points to the framed Innocent for `40s` before decaying back to the true killer.
+  - **Meadhall Hearth Rested Social Hub**: Huddling peacefully near a lit arena hearth (`<= 4.5m`) with `>= 1` other living Viking for `6s` grants `+15%` stamina regen and `+4m` fog piercing in `NiflheimDenseMist`.
+- **Atmosphere Polish, Tactical Radar & `ValheimPartyHub` Bridge**:
+  - Added `MusicMan` tension cues + `AudioMan.SetIndoor(true)` sky-wind suppression, a zero-leak `4 Hz` `128×128` Tactical Minimap Radar (showing only client-known corpses, Ward pings, DNA/Radar blips, lit hearths, and known Pocket Portals), and `PartyHubBridge` pure-BCL `AppDomain` integration for `ValheimPartyHub` (`[F2]`).
+
+### Highlights From `v3.4.0` — Live Balance Studio, Dynamic Firewall Ceilings & Post-Audit Hardening
 
 - **Live Balance Studio (`WeaponAndGadgetBalance.json` + Named Profiles)**: Auto-generated, hot-reloadable JSON balance config (`BepInEx/config/ValheimTTT/WeaponAndGadgetBalance.json`) synced to clients via `TTT_BalanceSync` covering all 31 weapon profiles plus Mead, Raven Horn, Ward Stone, C4, Medium, Cinder Storm, Draugr Pact, and Jackal parameters — paired with `/ttt profile <save|load|list|reset> [name]` and an overhauled **`[F6]` Host Setup Wizard** (`[-]`/`[+]` live steppers, multi-flag mutator toggles, custom `.blueprint` arena discovery, synced pause state, and Profile Save/Load bar).
 - **Dynamic Anti-Cheat Envelopes**: `WeaponStatRegistry`, `HandleRoutedRpcFirewall`, and `TttBotManager` compute melee, ranged, Harpoon, and bot-hit damage/range ceilings directly from live weapon profiles (fixing `CompetitiveHardcore` & `Chaos` Harpoon headshot drops and keeping custom JSON weapon tuning friction-free).
@@ -37,9 +56,10 @@ ValheimTTT is **dormant by default** on non-`TTT*` worlds so you never have to u
 - **`WorldActivationMode = TttWorldNamesOnly`** *(default under `[General]` in `com.valheimttt.mod.cfg`; options: `TttWorldNamesOnly`, `TttWorldsOnly`, `DedicatedOnly`, `Always`)*:
   - **Normal survival & dual-mod worlds** (any world not named `TTT*`, even on a shared dedicated server): ValheimTTT stays completely dormant — zero sky-arena teleports, zero combat/HUD overrides, and **dormant-safe microphone** (zero mic capture or `2458/UDP` audio traffic while inactive).
   - **Automatic & On-Demand Activation**: Activates automatically on worlds whose name starts with **`TTT`** (e.g. `TTT_Arena`), when launched with **`--ttt`** (or `VALHEIMTTT_ENABLE=1` / `VALHEIM_TTT=1`), or live in-game via **`[F6]`** / **`/ttt enable`** (and cleanly deactivates with **`/ttt disable`**).
-- **Zero Collisions with `ValheimPropHunt v1.2.0`**:
-  - Sky arena origin **`(-4096, 5600, -4096)`** (Prop Hunt uses `(4096, 5600, 4096)`).
-  - Completely disjoint default hotkeys (`F6`, `F1`, `M`, `Y`, `Z`, `V`, `B`, `H`, `J`, `I` vs Prop Hunt's `F4`, `F3`, `G`, `C`, `Q`, `E`, `F`, `T`, `X`, `R`).
+- **Zero Collisions with the 5-Mod Party Suite (`ValheimPropHunt`, `ValheimFlood`, `ValheimDeathrun`, `ValheimPartyHub`)**:
+  - Sky arena origin **`(-4096, 5600, -4096)`** (Prop Hunt uses `(4096, 5600, 4096)`, Flood uses `(-4096, 5600, 4096)`, Deathrun uses `(4096, 5600, -4096)`).
+  - Completely disjoint default hotkeys (`F6`, `F1`, `M`, `Y`, `Z`, `V`, `B`, `H`, `J`, `I` — zero overlap across all 31 suite hotkeys).
+  - Pure-BCL `PartyHubBridge` registers `"TTT"` with `ValheimPartyHub` (`[F2]`) for seamless multi-mod playlist rotation and runtime `TttSessionGate` activation/deactivation on shared survival worlds.
 - **`.fch` Character & World Save Protection**: While a TTT session is active (`BlockWorldSavesInTtt = true` by default), ValheimTTT blocks destructive `.fch` character profile and survival world overwrites so TTT arena loadouts never clobber your Viking's survival gear or skills.
 
 ---
@@ -51,10 +71,10 @@ ValheimTTT is **dormant by default** on non-`TTT*` worlds so you never have to u
 From the parent `valheim-mods` workspace root (PowerShell 5.1+ or 7), auto-discover your r2modman / Gale profile or Steam Valheim install:
 
 ```powershell
-# Install/update ValheimTTT v3.4.0 alone:
+# Install/update ValheimTTT v3.5.0 alone:
 .\scripts\install-windows.ps1 -Mods TTT
 
-# Or install BOTH ValheimTTT v3.4.0 + ValheimPropHunt together:
+# Or install the full Valheim Party Suite together:
 .\scripts\install-windows.ps1 -Mods All
 ```
 
@@ -64,7 +84,7 @@ From the parent `valheim-mods` workspace root (PowerShell 5.1+ or 7), auto-disco
 2. Install the two required Thunderstore dependencies:
    - `denikson-BepInExPack_Valheim` (`5.4.2360+`)
    - `ValheimModding-Jotunn` (`2.30.3+`)
-3. Import `dist/ValheimTTT-3.3.0.zip` via **Settings -> Import local mod** (or run `.\scripts\install-windows.ps1 -Mods TTT`).
+3. Import `dist/ValheimTTT-3.5.0.zip` via **Settings -> Import local mod** (or run `.\scripts\install-windows.ps1 -Mods TTT`).
 4. **1-Click Friend Sharing (`.r2z` Profile File)**:
    > **Important:** r2modman/Gale **Profile Codes** do **not** include locally imported `.zip` mods! Instead, export your finished profile via **Settings -> Export profile as a file** (`.r2z`) and send that `.r2z` file to your friends so they import everything in 1 click — OR have everyone run `.\scripts\install-windows.ps1 -Mods All`.
 5. Launch Valheim through the mod manager, join the server via IP/Steam, and check the **Voice HUD status indicator** (`HELLO_ACK`) to verify `2458/UDP` audio connectivity.
@@ -72,11 +92,11 @@ From the parent `valheim-mods` workspace root (PowerShell 5.1+ or 7), auto-disco
 ### Manual BepInEx Installation (Client or Server)
 
 1. Install `BepInExPack_Valheim` (`5.4.2360+`) and `Jotunn` (`2.30.3+`) into your Valheim or Valheim Dedicated Server directory.
-2. Extract **only `plugins/ValheimTTT.dll`** from `dist/ValheimTTT-3.3.0.zip` and place it at:
+2. Extract **only `plugins/ValheimTTT.dll`** from `dist/ValheimTTT-3.5.0.zip` and place it at:
    ```text
    <ValheimRoot>/BepInEx/plugins/ValheimTTT/ValheimTTT.dll
    ```
-   > **Warning:** Do **NOT** extract `ValheimTTT-3.3.0.zip` directly into the Valheim game root! Thunderstore archives package DLLs under `plugins/ValheimTTT.dll` (which mod managers map into `BepInEx/plugins/`), not `BepInEx/plugins/...`.
+   > **Warning:** Do **NOT** extract `ValheimTTT-3.5.0.zip` directly into the Valheim game root! Thunderstore archives package DLLs under `plugins/ValheimTTT.dll` (which mod managers map into `BepInEx/plugins/`), not `BepInEx/plugins/...`.
 
 ### Linux Dedicated Server
 
@@ -210,7 +230,7 @@ All server-authoritative settings automatically replicate to connected clients v
 
 ---
 
-## Weapon Arsenal (`1.0x` Exact Damage) & 22-Item Shop
+## Weapon Arsenal (`1.0x` Exact Damage) & 25-Item Shop
 
 All players spawn normalized at **`100 HP` / `100 Stamina` / `0 Eitr`** with **`0` base armor** (`+20` with Body Armor vest) and **`2.0x` headshot multiplier** (`WeaponDamageMultiplier` and `HeadshotMultiplier` are live-tunable under `[Combat]`).
 
@@ -230,14 +250,15 @@ All players spawn normalized at **`100 HP` / `100 Stamina` / `0 Eitr`** with **`
 | `TTT_SmokeBomb` | Smoke Bomb | LOS screen (`14s`) | Dense smoke cloud to mask escapes or revives. |
 | `TTT_FireBomb` | Fire Bomb | `15 HP/s` (`7s`) | Area-denial incendiary pool. |
 
-### 22-Item Traitor, Detective & Jackal Buy Menu (`M`)
+### 25-Item Traitor, Detective & Jackal Buy Menu (`M`)
 
 Detectives automatically receive a **free starter `TTT_DnaScanner`** at the start of every Active round — equip it and press **`LMB`** on any corpse to pull DNA, freeing their shop slots for **`TTT_FrostCrossbow`**, **`TTT_WardStone`**, and **`TTT_OdinRavenHorn`**. The independent **Jackal** role accesses a curated **8-item shop** (`BodyArmor`, `Radar`, `Teleporter`, `AssassinDagger`, `SilencedBow`, `FlareGun`, `Disguiser`, `OdinRavenHorn`). Individual item costs, caps, or bans can be tuned live via `ShopOverridesCsv` under `[Combat]` (and Eclipse sabotage & banquet tankards via `EnableSabotageEvents`, `EclipseDurationSeconds`, `EclipseCooldownSeconds`, `EnableMeadHallFeast`, and **`[F6]`**).
 
-#### Traitor-Only Equipment (12 Items)
+#### Traitor-Only Equipment (13 Items)
 
 | Item ID | Display Name | Cost | Effect |
 | --- | --- | --- | --- |
+| `TTT_FramingVial` | Loki's Framing Vial | 1 | Silently tags a living Innocent (`<= 3m`, server RAM only — zero ZDO leaks); your next kill within `45s` spoofs the corpse's DNA to the framed Innocent for `40s` before decaying back to true killer DNA. |
 | `TTT_EclipseBlackout` | Fenrir Eclipse Blackout | 1 | Environmental sabotage (max `1`/round): plunges the sky arena into a `20s` dark eclipse with initial lightning flash, `EnvMan.m_dirLight` sun dimming, thunder, and pulsing HUD banner/vignette (`60s` global cooldown). |
 | `TTT_PoisonedMead` | Venom-Laced Banquet Mead | 1 | Covertly lace an existing Mead Hall Feast tankard (zero ZDO secret keys) or deploy an identical poisoned one: grants `+15 HP` alibi immediately, then `8s` later inflicts `8 HP/s` silent Ooze Venom for `10s` (`80` dmg, curable at a `Runic Healing Station`). |
 | `TTT_AssassinDagger` | Runic Assassin Dagger | 1 | Single-use silent backstab (`999` pierce when `Dot < -0.35`). |
@@ -251,10 +272,12 @@ Detectives automatically receive a **free starter `TTT_DnaScanner`** at the star
 | `TTT_CorpseMine` | Draugr Corpse Booby-Trap | 1 | Rig an unconfirmed corpse (`<= 4.5m`) to detonate when searched. |
 | `TTT_Harpoon` | Kraken Abyssal Harpoon | 1 | Single-use `250`-damage throwable heavy harpoon (`MMB` throw; `28` melee). |
 
-#### Shared Traitor & Detective Equipment (3 Items)
+#### Shared Traitor & Detective Equipment (5 Items)
 
 | Item ID | Display Name | Cost | Effect |
 | --- | --- | --- | --- |
+| `TTT_BifrostPortals` | Bifrost Pocket Portals | 1 | Deployable 2-way paired portals (`>= 4m` apart) warping players, thrown bombs, and dragged corpses (`25s` lifetime or `4` total transits, `1.5s` bounce cooldown). |
+| `TTT_GjallTarFlask` | Gjall Tar Flask | 1 | Non-lethal `3.8m` sticky tar puddle (`0.65x` movement slow for `5s`); igniting with `FireBomb`, `FlareGun`, or Traitor fire jets triggers `45` burst fire damage + `12 DPS` burn. |
 | `TTT_BodyArmor` | Body Armor Vest | 1 | Passive `+20` body armor (`BodyArmorValue`, ~30% non-headshot mitigation). |
 | `TTT_Radar` | Odin's Raven Radar | 1 | Passive periodic pulse (`RadarIntervalSeconds`, default `30s`) revealing living player positions. |
 | `TTT_Teleporter` | Bifrost Rune Teleporter | 1 | 3-charge mark (`RMB`) and recall (`LMB`) rune stone (`20s` cooldown). |
@@ -362,7 +385,7 @@ dotnet build ValheimTTT.sln -c Release
 dotnet test tests/ValheimTTT.Tests/ValheimTTT.Tests.csproj -c Release --no-build
 ```
 
-The Release build automatically merges `Concentus.dll` into `ValheimTTT.dll` via `ILRepack`, producing a single drop-in plugin DLL (`0` build warnings/errors, `0` unauthorized `zdo.Set(` writes). The xUnit suite (`3,811 / 3,811` passing tests) runs:
+The Release build automatically merges `Concentus.dll` into `ValheimTTT.dll` via `ILRepack`, producing a single drop-in plugin DLL (`0` build warnings/errors, `0` unauthorized `zdo.Set(` writes). The xUnit suite runs:
 - **Mono.Cecil 0.11.6 Harmony & CIL Audit** (`HookCheckTests`) — verifies every `[HarmonyPatch]` target signature, `assembly_*` member reference, direct `GetServerPeerID()` guards on client RPC handlers, and static zero-leak ZDO enforcement against Valheim 1.0 Managed DLLs.
 - **Core Logic, Modes, Combat, Voice & Security Suites** — role/karma math, custom roles, game modes & Chaos mutators, presets & config sync, combat/weapon stats, 3D voice routing matrix, RPC firewall & anti-exploit boundaries, arena builder export, and round FSM fuzzing.
 
@@ -372,7 +395,7 @@ The Release build automatically merges `Concentus.dll` into `ValheimTTT.dll` via
 ./scripts/package.sh
 ```
 
-`scripts/package.sh` reads `version_number` from [packaging/manifest.json](packaging/manifest.json), stages `manifest.json`, `icon.png`, `README.md`, and `plugins/ValheimTTT.dll`, writes `dist/ValheimTTT-3.3.0.zip` with strict POSIX forward slashes, and verifies all 4 entries, zero backslashes, and matching `SHA-256` against `src/ValheimTTT/bin/Release/net48/ValheimTTT.dll`.
+`scripts/package.sh` reads `version_number` from [packaging/manifest.json](packaging/manifest.json), stages `manifest.json`, `icon.png`, `README.md`, and `plugins/ValheimTTT.dll`, writes `dist/ValheimTTT-3.5.0.zip` with strict POSIX forward slashes, and verifies all 4 entries, zero backslashes, and matching `SHA-256` against `src/ValheimTTT/bin/Release/net48/ValheimTTT.dll`.
 
 ### 4. Zero-Leak Static Audit
 

@@ -130,7 +130,7 @@ namespace ValheimTTT.Core
     {
         public const string PluginGuid = "com.valheimttt.mod";
         public const string PluginName = "ValheimTTT";
-        public const string PluginVersion = "3.4.0";
+        public const string PluginVersion = "3.5.0";
         public const float DefaultArenaCenterX = -4096f;
         public const float DefaultArenaCenterZ = -4096f;
         public const float ArenaElevationY = 5600f;
@@ -525,6 +525,9 @@ namespace ValheimTTT.Core
         public float TraitorRatio { get; set; } = 0.25f;
         public int TraitorStartingCredits { get; set; } = 2;
         public int DetectiveStartingCredits { get; set; } = 1;
+        public bool BotCombatInClassic { get; set; }
+        public bool SpectatorsSeeAllRoles { get; set; }
+        public string ServerProfileNamesCsv { get; set; } = string.Empty;
     }
 
     public sealed class MidRoundRespawnPacket

@@ -30,18 +30,6 @@ namespace ValheimTTT.UI
             public float ExpireTime;
         }
 
-        private static readonly string[] CalloutShortLabels =
-        {
-            "SUSPICIOUS",
-            "PROVEN INNOCENT",
-            "TRAITOR!",
-            "CORPSE / HAZARD",
-            "TO TESTER",
-            "STICKING WITH",
-            "HELP! UNDER FIRE",
-            "I'M INNOCENT"
-        };
-
         private static readonly KeyCode[] NumberHotkeys =
         {
             KeyCode.Alpha1,
@@ -132,26 +120,10 @@ namespace ValheimTTT.UI
 
         public static string FormatCalloutText(int calloutId, string? targetName)
         {
-            string target = string.IsNullOrWhiteSpace(targetName)
-                ? "someone"
-                : TttTextSanitizer.SanitizeRichText(targetName, 36);
-            if (string.IsNullOrEmpty(target))
-            {
-                target = "someone";
-            }
-
-            return calloutId switch
-            {
-                1 => $"{target} is acting suspicious!",
-                2 => $"{target} is proven Innocent!",
-                3 => $"{target} is a TRAITOR!",
-                4 => "Unidentified corpse / hazard here!",
-                5 => "Follow me to the Dvergr Tester!",
-                6 => $"I'm sticking with {target}.",
-                7 => "Help! Taking fire!",
-                8 => "I'm Innocent — don't shoot!",
-                _ => $"{target} is acting suspicious!"
-            };
+            int validId = TttCalloutCatalog.IsValidId(calloutId)
+                ? calloutId
+                : TttCalloutCatalog.MinId;
+            return TttCalloutCatalog.FormatWheelLabel(validId, targetName);
         }
 
         public static void DisplayIncomingCallout(QuickCalloutPacket pkt)
@@ -172,16 +144,18 @@ namespace ValheimTTT.UI
             string sender = string.IsNullOrWhiteSpace(pkt.SenderName)
                 ? "Viking"
                 : TttTextSanitizer.SanitizeRichText(pkt.SenderName, 36);
+            string fallbackBody = TttCalloutCatalog.IsValidId(pkt.CalloutId)
+                ? TttCalloutCatalog.FormatCalloutBody(pkt.CalloutId, pkt.TargetName)
+                : FormatCalloutText(pkt.CalloutId, pkt.TargetName);
             string msg = !string.IsNullOrWhiteSpace(pkt.FormattedMessage)
                 ? TttTextSanitizer.SanitizeRichText(pkt.FormattedMessage, 140)
-                : FormatCalloutText(pkt.CalloutId, pkt.TargetName);
+                : fallbackBody;
 
-            int shortIdx = Mathf.Clamp(pkt.CalloutId - 1, 0, CalloutShortLabels.Length - 1);
             var entry = new ActiveCalloutEntry
             {
                 SenderName = sender,
                 Message = msg,
-                ShortLabel = CalloutShortLabels[shortIdx],
+                ShortLabel = TttCalloutCatalog.GetShortLabel(pkt.CalloutId),
                 WorldPos = new Vector3(pkt.PosX, pkt.PosY, pkt.PosZ),
                 IsTeamRadio = pkt.IsTeamRadio,
                 ExpireTime = Time.unscaledTime + CalloutBannerDurationSeconds
@@ -303,11 +277,13 @@ namespace ValheimTTT.UI
                     Cursor.visible = true;
                 }
 
-                for (int i = 0; i < NumberHotkeys.Length; i++)
+                IReadOnlyList<TttCalloutEntry> entries = TttCalloutCatalog.GetEntries();
+                int hotkeyCount = Math.Min(entries.Count, Math.Min(NumberHotkeys.Length, KeypadHotkeys.Length));
+                for (int i = 0; i < hotkeyCount; i++)
                 {
                     if (Input.GetKeyDown(NumberHotkeys[i]) || Input.GetKeyDown(KeypadHotkeys[i]))
                     {
-                        TriggerCallout(i + 1);
+                        TriggerCallout(entries[i].Id);
                         return;
                     }
                 }
@@ -529,15 +505,19 @@ namespace ValheimTTT.UI
             GUI.Box(new Rect(cx - hubW * 0.5f, cy - hubH * 0.5f, hubW, hubH), hubText, _hubStyle);
 
             GUIStyle style = _isTeamRadioMode ? _optionRadioStyle! : _optionStyle!;
-            for (int i = 0; i < 8; i++)
+            IReadOnlyList<TttCalloutEntry> entries = TttCalloutCatalog.GetEntries();
+            int entryCount = entries.Count;
+            float angleStepDeg = entryCount > 0 ? 360f / entryCount : 45f;
+            for (int i = 0; i < entryCount; i++)
             {
-                float angleDeg = -90f + (i * 45f);
+                TttCalloutEntry entry = entries[i];
+                float angleDeg = -90f + (i * angleStepDeg);
                 float angleRad = angleDeg * Mathf.Deg2Rad;
                 float bx = cx + Mathf.Cos(angleRad) * radiusX - (btnW * 0.5f);
                 float by = cy + Mathf.Sin(angleRad) * radiusY - (btnH * 0.5f);
 
-                int calloutId = i + 1;
-                string label = $"<color=#FFD24C>[{calloutId}]</color> {FormatCalloutText(calloutId, _lockedTargetName)}";
+                int calloutId = entry.Id;
+                string label = $"<color=#FFD24C>[{calloutId}]</color> {TttCalloutCatalog.FormatWheelLabel(calloutId, _lockedTargetName)}";
                 if (GUI.Button(new Rect(bx, by, btnW, btnH), label, style))
                 {
                     TriggerCallout(calloutId);
