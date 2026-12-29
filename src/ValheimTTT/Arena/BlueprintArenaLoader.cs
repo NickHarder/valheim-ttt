@@ -151,6 +151,55 @@ namespace ValheimTTT.Arena
             return Paths.ConfigPath ?? string.Empty;
         }
 
+        public static List<string> ListAvailableArenas(string? customDir = null)
+        {
+            var result = new List<string>(BuiltInArenaNames.Length + 8);
+            var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+
+            for (int i = 0; i < BuiltInArenaNames.Length; i++)
+            {
+                string builtIn = BuiltInArenaNames[i];
+                if (seen.Add(builtIn))
+                {
+                    result.Add(builtIn);
+                }
+            }
+
+            try
+            {
+                string dir = !string.IsNullOrWhiteSpace(customDir)
+                    ? customDir!
+                    : GetExternalArenaDirectory();
+
+                if (Directory.Exists(dir))
+                {
+                    string[] files = Directory.GetFiles(dir, "*.blueprint");
+                    var customNames = new List<string>(files.Length);
+                    for (int i = 0; i < files.Length; i++)
+                    {
+                        string rawBase = Path.GetFileNameWithoutExtension(files[i]);
+                        string safeName = SanitizeArenaFileName(rawBase);
+                        if (!string.IsNullOrEmpty(safeName) && seen.Add(safeName))
+                        {
+                            customNames.Add(safeName);
+                        }
+                    }
+
+                    customNames.Sort(StringComparer.OrdinalIgnoreCase);
+                    for (int i = 0; i < customNames.Count; i++)
+                    {
+                        result.Add(customNames[i]);
+                    }
+                }
+            }
+            catch
+            {
+                // Ignore filesystem probe failures; built-in arenas remain available.
+            }
+
+            return result;
+        }
+
         public static bool ArenaExists(string? arenaName, string? customDir = null)
         {
             if (string.IsNullOrWhiteSpace(arenaName)) return false;

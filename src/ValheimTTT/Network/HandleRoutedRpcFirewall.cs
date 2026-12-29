@@ -353,7 +353,8 @@ namespace ValheimTTT.Network
             float maxMeleeDistanceMeters,
             bool enforceWeaponCapability = false,
             bool attackerHasRangedWeapon = false,
-            bool hasGlobalRangedAccess = false)
+            bool hasGlobalRangedAccess = false,
+            float maxHarpoonDamage = MaxHarpoonHeadshotIncomingDamage)
         {
             return EvaluateDamageSecurity(
                 phase,
@@ -376,7 +377,8 @@ namespace ValheimTTT.Network
                 enforceWeaponCapability,
                 attackerHasRangedWeapon,
                 hasGlobalRangedAccess,
-                out _);
+                out _,
+                maxHarpoonDamage);
         }
 
         /// <summary>
@@ -403,7 +405,8 @@ namespace ValheimTTT.Network
             bool enforceWeaponCapability,
             bool attackerHasRangedWeapon,
             bool hasGlobalRangedAccess,
-            out string rejectReason)
+            out string rejectReason,
+            float maxHarpoonDamage = MaxHarpoonHeadshotIncomingDamage)
         {
             validatedDamage = 0f;
             consumeDagger = false;
@@ -446,18 +449,27 @@ namespace ValheimTTT.Network
                                  !float.IsInfinity(attackerToVictimDistMeters) &&
                                  attackerToVictimDistMeters >= 0f;
 
-            // Check Harpoon BEFORE the >= 500f backstab threshold so a Harpoon headshot (250 * 2.0 = 500f)
-            // is clamped to 260f and consumed instead of being dropped as an unowned backstab.
+            float effectiveHarpoonCap = !float.IsNaN(maxHarpoonDamage) &&
+                                        !float.IsInfinity(maxHarpoonDamage) &&
+                                        maxHarpoonDamage > 0f
+                ? maxHarpoonDamage
+                : MaxHarpoonHeadshotIncomingDamage;
+            float harpoonTriggerThreshold = Math.Max(0f, maxRangedDamage);
+
+            // Check Harpoon BEFORE the >= 500f backstab threshold so Harpoon headshots
+            // (including CompetitiveHardcore 646.9 and Chaos 625.0) are accepted & consumed
+            // instead of being dropped as "backstab_unauthorized".
             if (hasHarpoon &&
                 isRanged &&
                 !isSelfTarget &&
-                rawTotalDamage > MaxStandardHitDamage &&
-                rawTotalDamage <= MaxHarpoonHeadshotIncomingDamage &&
+                rawTotalDamage > harpoonTriggerThreshold &&
+                rawTotalDamage <= effectiveHarpoonCap &&
                 validDistance &&
                 attackerToVictimDistMeters <= MaxHarpoonDistanceMeters)
             {
-                validatedDamage = rawTotalDamage > MaxHarpoonClampedDamage
-                    ? MaxHarpoonClampedDamage
+                float harpoonClamp = Math.Min(MaxHarpoonClampedDamage, effectiveHarpoonCap);
+                validatedDamage = rawTotalDamage > harpoonClamp
+                    ? harpoonClamp
                     : rawTotalDamage;
                 consumeHarpoon = true;
                 return true;
@@ -468,10 +480,14 @@ namespace ValheimTTT.Network
                 // Mode-authorized high-damage melee (e.g. Murderer's Blade 999 pierce in Murder mode).
                 if (!isRanged &&
                     !isSelfTarget &&
-                    maxMeleeDamage >= BackstabDetectionThreshold &&
-                    validDistance &&
-                    attackerToVictimDistMeters <= maxMeleeDistanceMeters)
+                    maxMeleeDamage >= BackstabDetectionThreshold)
                 {
+                    if (!validDistance || attackerToVictimDistMeters > maxMeleeDistanceMeters)
+                    {
+                        rejectReason = "melee_out_of_range";
+                        return false;
+                    }
+
                     validatedDamage = rawTotalDamage > maxMeleeDamage ? maxMeleeDamage : rawTotalDamage;
                     return true;
                 }
@@ -479,10 +495,14 @@ namespace ValheimTTT.Network
                 // Mode/multiplier-authorized high-damage ranged (e.g. Instagib/Vigilante Crossbow headshot).
                 if (isRanged &&
                     !isSelfTarget &&
-                    maxRangedDamage >= BackstabDetectionThreshold &&
-                    validDistance &&
-                    attackerToVictimDistMeters <= MaxStandardRangedDistanceMeters)
+                    maxRangedDamage >= BackstabDetectionThreshold)
                 {
+                    if (!validDistance || attackerToVictimDistMeters > MaxStandardRangedDistanceMeters)
+                    {
+                        rejectReason = "ranged_out_of_range";
+                        return false;
+                    }
+
                     validatedDamage = rawTotalDamage > maxRangedDamage ? maxRangedDamage : rawTotalDamage;
                     return true;
                 }
@@ -499,8 +519,11 @@ namespace ValheimTTT.Network
                     return true;
                 }
 
-                rejectReason = "backstab_unauthorized";
-                return false;
+                if (rawTotalDamage > Math.Max(maxMeleeDamage, maxRangedDamage))
+                {
+                    rejectReason = "backstab_unauthorized";
+                    return false;
+                }
             }
 
             // Self-targeted environmental damage (fall, fire, etc.) is bounded by MaxStandardHitDamage.
@@ -1047,6 +1070,9 @@ namespace ValheimTTT.Network
                 float maxMeleeDistance = WeaponStatRegistry.ComputeMaxAllowedMeleeDistance(
                     fsm.ActiveGameMode,
                     fsm.ActiveMutators);
+                float dynamicHarpoonCap = WeaponStatRegistry.ComputeMaxAllowedHarpoonDamage(
+                    fsm.Settings.WeaponDamageMultiplier,
+                    fsm.Settings.HeadshotMultiplier);
 
                 if (isPostPvpSkirmish)
                 {
@@ -1128,7 +1154,8 @@ namespace ValheimTTT.Network
                             enforceWeaponCapability: true,
                             attackerHasRangedWeapon: HasRangedCapability(senderSession),
                             hasGlobalRangedAccess: IsGlobalRangedAccess(fsm),
-                            out _))
+                            out _,
+                            maxHarpoonDamage: dynamicHarpoonCap))
                     {
                         forwardToVanilla = false;
                         return false;
@@ -1241,6 +1268,17 @@ namespace ValheimTTT.Network
                     victimPos.y,
                     victimPos.z,
                     out _);
+
+                if (validatedDamage > 0f && scaledTotalDamage > 0f)
+                {
+                    fsm.RecordDamage(
+                        victim.SteamId,
+                        attackerSteamId,
+                        victimPos.x,
+                        victimPos.y,
+                        victimPos.z,
+                        weaponName);
+                }
 
                 if (isLethal)
                 {

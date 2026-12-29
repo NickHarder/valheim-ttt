@@ -461,6 +461,21 @@ namespace ValheimTTT.Combat
             }
         }
 
+        public static bool IsDefuseModalOpen => GetDefuseModalOpenSafe();
+
+        [MethodImpl(MethodImplOptions.NoInlining)]
+        private static bool GetDefuseModalOpenSafe()
+        {
+            try
+            {
+                return TttArsenalRuntime.IsDefuseModalOpen;
+            }
+            catch
+            {
+                return false;
+            }
+        }
+
         [MethodImpl(MethodImplOptions.NoInlining)]
         public static void CloseDefuseModalSafe()
         {
@@ -673,6 +688,7 @@ namespace ValheimTTT.Combat
                 UnicastRpcBus.OnTraitorHazardHintsReceived -= HandleClientTraitorHazardHints;
                 UnicastRpcBus.OnDnaPingReceived -= HandleClientDnaPing;
                 UnicastRpcBus.OnSabotageSyncReceived -= ApplyClientSabotageSync;
+                UnicastRpcBus.OnRavenScoutSyncReceived -= HandleClientRavenScoutSync;
 
                 UnicastRpcBus.OnGrantShopItemReceived += GrantItemToLocalPlayer;
                 UnicastRpcBus.OnSyncDeployedObjectReceived += HandleClientSyncDeployedObject;
@@ -680,6 +696,7 @@ namespace ValheimTTT.Combat
                 UnicastRpcBus.OnTraitorHazardHintsReceived += HandleClientTraitorHazardHints;
                 UnicastRpcBus.OnDnaPingReceived += HandleClientDnaPing;
                 UnicastRpcBus.OnSabotageSyncReceived += ApplyClientSabotageSync;
+                UnicastRpcBus.OnRavenScoutSyncReceived += HandleClientRavenScoutSync;
             }
 
             if (!GUIManager.IsHeadless())
@@ -878,6 +895,63 @@ namespace ValheimTTT.Combat
             VitalsNormalizationPatches.LocalHasBodyArmor = false;
             VitalsNormalizationPatches.ResetLocalEffects();
             GameCamera.instance?.ResetTempFOV();
+        }
+
+        private static void HandleClientRavenScoutSync(
+            bool active,
+            float anchorX,
+            float anchorY,
+            float anchorZ,
+            float durationSeconds)
+        {
+            if (!active || GUIManager.IsHeadless())
+            {
+                return;
+            }
+
+            TryPlayRavenHornCueSafe(anchorX, anchorY, anchorZ);
+        }
+
+        [MethodImpl(MethodImplOptions.NoInlining)]
+        private static void TryPlayRavenHornCueSafe(float x, float y, float z)
+        {
+            try
+            {
+                TttArsenalRuntime.PlayGadgetCueAt(new Vector3(x, y, z), TttArsenalRuntime.GadgetCueKind.Horn);
+            }
+            catch
+            {
+                // Ignore audio playback errors in headless/test hosts.
+            }
+        }
+
+        internal static float GetEffectiveWardRadiusMeters()
+        {
+            float val = TttBalanceConfig.Current?.WardRadiusMeters ?? WardStoneRadiusMeters;
+            return float.IsNaN(val) || float.IsInfinity(val) || val <= 0f ? WardStoneRadiusMeters : val;
+        }
+
+        internal static float GetEffectiveWardCooldownSec()
+        {
+            float val = TttBalanceConfig.Current?.WardCooldownSec ?? WardStoneChimeCooldownSeconds;
+            return float.IsNaN(val) || float.IsInfinity(val) || val < 0f ? WardStoneChimeCooldownSeconds : val;
+        }
+
+        internal static float GetEffectiveMeadHealHp()
+        {
+            float val = TttBalanceConfig.Current?.MeadHealHp ?? 15f;
+            return float.IsNaN(val) || float.IsInfinity(val) || val < 0f ? 15f : val;
+        }
+
+        private static bool IsJackalAllowedByBalanceConfig(string itemId)
+        {
+            TttBalanceData? balance = TttBalanceConfig.Current;
+            if (balance != null)
+            {
+                return balance.IsJackalShopItemAllowed(itemId);
+            }
+
+            return JackalAllowedShopItemIds.Contains(itemId);
         }
 
         private static void HandleClientDnaPing(float x, float y, float z, float remainingSec, bool expired)
@@ -1166,7 +1240,7 @@ namespace ValheimTTT.Combat
                            item.Restriction == ShopRoleRestriction.TraitorOrDetective;
 
                 case TttRole.Jackal:
-                    return JackalAllowedShopItemIds.Contains(item.ItemId);
+                    return IsJackalAllowedByBalanceConfig(item.ItemId);
 
                 default:
                     return false;
@@ -1243,8 +1317,11 @@ namespace ValheimTTT.Combat
                     break;
 
                 case TttShopItemIds.OdinRavenHorn:
-                    buyer.RavenHornUsesRemaining = 2;
+                {
+                    int ravenUses = TttBalanceConfig.Current?.RavenUses ?? 2;
+                    buyer.RavenHornUsesRemaining = Math.Max(1, ravenUses);
                     break;
+                }
 
                 case TttWeaponIds.Discombobulator:
                     GrantDiscombobulatorCharge(buyer, 1);
@@ -1609,6 +1686,8 @@ namespace ValheimTTT.Combat
             }
 
             float now = (float)ZNet.instance.GetTimeSeconds();
+            float wardRadius = GetEffectiveWardRadiusMeters();
+            float wardCooldown = GetEffectiveWardCooldownSec();
             string cleanReason = string.IsNullOrWhiteSpace(reason) ? "Disturbance" : reason;
 
             foreach (ServerWardEntry ward in ServerWardEntries.Values)
@@ -1618,12 +1697,12 @@ namespace ValheimTTT.Combat
                     continue;
                 }
 
-                if (!ValidateDeployDistance(x, y, z, ward.X, ward.Y, ward.Z, WardStoneRadiusMeters))
+                if (!ValidateDeployDistance(x, y, z, ward.X, ward.Y, ward.Z, wardRadius))
                 {
                     continue;
                 }
 
-                ward.NextChimeWorldTime = now + WardStoneChimeCooldownSeconds;
+                ward.NextChimeWorldTime = now + wardCooldown;
                 UnicastRpcBus.SendSyncDeployedObjectAll(ward.Uid, TttShopItemIds.WardStone, ward.X, ward.Y, ward.Z, stateFlag: 2);
 
                 var ping = new WardPingPacket
@@ -2788,6 +2867,61 @@ namespace ValheimTTT.Combat
                     }
                     break;
                 }
+
+                case SpecialGadgetEvent.ShatterWardStone:
+                {
+                    if (sender.Role != TttRole.Traitor && sender.Role != TttRole.Jackal)
+                    {
+                        return;
+                    }
+
+                    int wardUid = unchecked((int)targetSteamId);
+                    if (wardUid <= 0 || !ServerWardEntries.TryGetValue(wardUid, out ServerWardEntry? ward))
+                    {
+                        return;
+                    }
+
+                    if (!ValidateDeployDistance(
+                        sender.LastX, sender.LastY, sender.LastZ,
+                        ward.X, ward.Y, ward.Z,
+                        DeployMaxDistanceMeters))
+                    {
+                        return;
+                    }
+
+                    ServerWardEntries.Remove(wardUid);
+                    UnicastRpcBus.SendSyncDeployedObjectAll(wardUid, TttShopItemIds.WardStone, ward.X, ward.Y, ward.Z, stateFlag: 0);
+
+                    var shatteredPing = new WardPingPacket
+                    {
+                        WardUid = wardUid,
+                        X = ward.X,
+                        Y = ward.Y,
+                        Z = ward.Z,
+                        Reason = "Ward Shattered"
+                    };
+
+                    foreach (PlayerSessionState s in RoundStateMachine.Instance.Sessions.Values)
+                    {
+                        if (s.IsAlive && s.Role == TttRole.Detective && !s.IsBot && s.PeerId != 0L)
+                        {
+                            UnicastRpcBus.SendWardPing(s.PeerId, shatteredPing);
+                            UnicastRpcBus.SendReceiveChat(
+                                s.PeerId,
+                                ChatChannel.System,
+                                "Ward Stone",
+                                0,
+                                "Your Ward Stone was shattered!");
+                        }
+                    }
+                    break;
+                }
+
+                case SpecialGadgetEvent.CancelRavenScout:
+                {
+                    RoundStateMachine.Instance.CancelRavenScoutIfActive(senderSteamId);
+                    break;
+                }
             }
         }
 
@@ -2907,16 +3041,8 @@ namespace ValheimTTT.Combat
                 return;
             }
 
-            bool curedPoison = RoundStateMachine.Instance.CurePlayerMeadPoison(session.SteamId);
-            if (curedPoison && session.PeerId != 0L)
-            {
-                UnicastRpcBus.SendReceiveChat(
-                    session.PeerId,
-                    ChatChannel.System,
-                    "Healing Station",
-                    0,
-                    "The Runic Healing Station purged Loki's venom!");
-            }
+            // RoundStateMachine.CurePlayerMeadPoison sends the single authoritative cure chat message.
+            RoundStateMachine.Instance.CurePlayerMeadPoison(session.SteamId);
 
             if (session.ShadowHp >= TttConstants.NormalizedMaxHp)
             {
@@ -2994,6 +3120,18 @@ namespace ValheimTTT.Combat
                 solidMask = Physics.DefaultRaycastLayers;
             }
 
+            float blastRadius = TttBalanceConfig.Current?.C4BlastRadius ?? C4BlastRadiusMeters;
+            if (float.IsNaN(blastRadius) || float.IsInfinity(blastRadius) || blastRadius <= 0f)
+            {
+                blastRadius = C4BlastRadiusMeters;
+            }
+
+            float baseDamage = TttBalanceConfig.Current?.C4BaseDamage ?? 250f;
+            if (float.IsNaN(baseDamage) || float.IsInfinity(baseDamage) || baseDamage <= 0f)
+            {
+                baseDamage = 250f;
+            }
+
             var victims = new List<(ulong SteamId, float Damage)>();
             foreach (PlayerSessionState s in RoundStateMachine.Instance.Sessions.Values)
             {
@@ -3003,13 +3141,13 @@ namespace ValheimTTT.Combat
                 }
 
                 float dist = (float)Math.Sqrt(DistanceSquared(s.LastX, s.LastY, s.LastZ, entry.X, entry.Y, entry.Z));
-                if (dist <= C4BlastRadiusMeters)
+                if (dist <= blastRadius)
                 {
-                    float falloff = Math.Max(0.45f, 1f - (dist / (C4BlastRadiusMeters + 2f)));
+                    float falloff = Math.Max(0.45f, 1f - (dist / (blastRadius + 2f)));
                     Vector3 targetPos = new Vector3(s.LastX, s.LastY + 1.0f, s.LastZ);
                     bool occluded = Physics.Linecast(blastOrigin, targetPos, solidMask, QueryTriggerInteraction.Ignore);
                     float coverFactor = occluded ? 0.35f : 1.0f;
-                    victims.Add((s.SteamId, 250f * falloff * coverFactor));
+                    victims.Add((s.SteamId, baseDamage * falloff * coverFactor));
                 }
             }
 
@@ -3174,12 +3312,13 @@ namespace ValheimTTT.Combat
                 }
                 else if (stateFlag == 2)
                 {
+                    float meadHealHp = GetEffectiveMeadHealHp();
                     Player? local = Player.m_localPlayer;
-                    if (local != null && !local.IsDead())
+                    if (local != null && !local.IsDead() && meadHealHp > 0f)
                     {
-                        local.Heal(15f, showText: false);
+                        local.Heal(meadHealHp, showText: false);
                     }
-                    TttHudOverlay.NotifyToast("+15 HP! Refreshing Viking mead.", 3.0f);
+                    TttHudOverlay.NotifyToast($"+{meadHealHp:0} HP! Refreshing Viking mead.", 3.0f);
                 }
                 else if (ActiveMeadsByUid.TryGetValue(uid, out TttBanquetMeadBehaviour? mead) && mead != null)
                 {
@@ -3940,7 +4079,8 @@ namespace ValheimTTT.Combat
                         UnicastRpcBus.SendDeployShopObject(TttShopItemIds.WardStone, pos.x, pos.y, pos.z);
                     }
 
-                    player.Message(MessageHud.MessageType.Center, "Hugin's Ward Stone Deployed (14m Perimeter)");
+                    float wardRadius = GetEffectiveWardRadiusMeters();
+                    player.Message(MessageHud.MessageType.Center, $"Hugin's Ward Stone Deployed ({wardRadius:0}m Perimeter)");
                     return false;
                 }
 
@@ -3977,7 +4117,6 @@ namespace ValheimTTT.Combat
 
                     Vector3 pos = player.transform.position;
                     player.m_zanim?.SetTrigger("interact");
-                    TttArsenalRuntime.PlayGadgetCueAt(pos, TttArsenalRuntime.GadgetCueKind.Horn);
                     if (ZNet.instance != null && ZRoutedRpc.instance != null)
                     {
                         UnicastRpcBus.SendSpecialGadget(SpecialGadgetEvent.OdinRavenScout, 0UL, pos.x, pos.y, pos.z);
@@ -4932,7 +5071,7 @@ namespace ValheimTTT.Combat
         public bool UseItem(Humanoid user, ItemDrop.ItemData item) => false;
     }
 
-    public sealed class TttWardStoneBehaviour : MonoBehaviour, Hoverable
+    public sealed class TttWardStoneBehaviour : MonoBehaviour, Hoverable, Interactable
     {
         private static AudioClip? _sharedWardChimeClip;
 
@@ -4940,6 +5079,8 @@ namespace ValheimTTT.Combat
         private Light? _light;
         private AudioSource? _audioSource;
         private float _flashIntensity = 1.8f;
+
+        public int Uid => _uid;
 
         public void Initialize(int uid)
         {
@@ -4994,12 +5135,58 @@ namespace ValheimTTT.Combat
             }
         }
 
-        public string GetHoverText() =>
-            "Hugin's Ward Stone\n<color=#66E0FF>Monitoring 14m radius for violence & corpse tampering</color>";
+        public string GetHoverText()
+        {
+            float radius = ShopTransactionService.GetEffectiveWardRadiusMeters();
+            string baseText = $"Hugin's Ward Stone\n<color=#66E0FF>Monitoring {radius:0}m radius for violence & corpse tampering</color>";
+            TttRole localRole = TttHudOverlay.LocalRole;
+            if ((localRole == TttRole.Traitor || localRole == TttRole.Jackal) &&
+                !SilentDeathPatches.IsLocalPlayerSpectating &&
+                !SilentDeathPatches.IsLocalDeathPending)
+            {
+                return baseText + "\n[<color=yellow><b>E</b></color>] Shatter Ward Stone";
+            }
+
+            return baseText;
+        }
 
         public string GetHoverName() => "Hugin's Ward Stone";
 
         public float GetHoverOffset() => 0.55f;
+
+        public bool Interact(Humanoid user, bool hold, bool alt)
+        {
+            if (hold || !(user is Player player) || player != Player.m_localPlayer || player.IsDead())
+            {
+                return false;
+            }
+
+            if (SilentDeathPatches.IsLocalPlayerSpectating || SilentDeathPatches.IsLocalDeathPending)
+            {
+                return false;
+            }
+
+            TttRole localRole = TttHudOverlay.LocalRole;
+            if (localRole != TttRole.Traitor && localRole != TttRole.Jackal)
+            {
+                return false;
+            }
+
+            if (ZNet.instance != null && ZRoutedRpc.instance != null)
+            {
+                Vector3 pos = transform.position;
+                UnicastRpcBus.SendSpecialGadget(
+                    SpecialGadgetEvent.ShatterWardStone,
+                    (ulong)(uint)_uid,
+                    pos.x,
+                    pos.y,
+                    pos.z);
+            }
+
+            return true;
+        }
+
+        public bool UseItem(Humanoid user, ItemDrop.ItemData item) => false;
 
         private static AudioClip? GetOrCreateWardChimeClip()
         {
@@ -5049,8 +5236,11 @@ namespace ValheimTTT.Combat
             _nextInteractTime = 0f;
         }
 
-        public string GetHoverText() =>
-            "Banquet Mead Tankard\n[<color=yellow><b>E</b></color>] Drink Mead (+15 HP)";
+        public string GetHoverText()
+        {
+            float meadHealHp = ShopTransactionService.GetEffectiveMeadHealHp();
+            return $"Banquet Mead Tankard\n[<color=yellow><b>E</b></color>] Drink Mead (+{meadHealHp:0} HP)";
+        }
 
         public string GetHoverName() => "Banquet Mead";
 

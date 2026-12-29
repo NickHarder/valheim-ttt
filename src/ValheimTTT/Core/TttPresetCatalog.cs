@@ -314,7 +314,16 @@ namespace ValheimTTT.Core
             float weaponDamageMultiplier,
             float headshotMultiplier,
             TttGameMode defaultGameMode,
-            int chaosRoundInterval = 0)
+            int chaosRoundInterval = 0,
+            bool? enableRoleJester = null,
+            bool? enableRoleGlitch = null,
+            bool? enableRolePhantom = null,
+            bool? enableRoleSwapper = null,
+            bool? enableRoleDeputy = null,
+            bool? enableRoleMedium = null,
+            bool? enableRoleJackal = null,
+            bool? enableSabotageEvents = null,
+            bool? enableMeadHallFeast = null)
         {
             for (int i = 0; i < ConcretePresets.Length; i++)
             {
@@ -329,7 +338,16 @@ namespace ValheimTTT.Core
                     NearlyEqual(weaponDamageMultiplier, p.WeaponDamageMultiplier) &&
                     NearlyEqual(headshotMultiplier, p.HeadshotMultiplier) &&
                     defaultGameMode == p.DefaultGameMode &&
-                    chaosRoundInterval == p.ChaosRoundInterval)
+                    chaosRoundInterval == p.ChaosRoundInterval &&
+                    (!enableRoleJester.HasValue || enableRoleJester.Value == p.EnableRoleJester) &&
+                    (!enableRoleGlitch.HasValue || enableRoleGlitch.Value == p.EnableRoleGlitch) &&
+                    (!enableRolePhantom.HasValue || enableRolePhantom.Value == p.EnableRolePhantom) &&
+                    (!enableRoleSwapper.HasValue || enableRoleSwapper.Value == p.EnableRoleSwapper) &&
+                    (!enableRoleDeputy.HasValue || enableRoleDeputy.Value == p.EnableRoleDeputy) &&
+                    (!enableRoleMedium.HasValue || enableRoleMedium.Value == p.EnableRoleMedium) &&
+                    (!enableRoleJackal.HasValue || enableRoleJackal.Value == p.EnableRoleJackal) &&
+                    (!enableSabotageEvents.HasValue || enableSabotageEvents.Value == p.EnableSabotageEvents) &&
+                    (!enableMeadHallFeast.HasValue || enableMeadHallFeast.Value == p.EnableMeadHallFeast))
                 {
                     return p.Name;
                 }
@@ -356,7 +374,16 @@ namespace ValheimTTT.Core
                 snapshot.WeaponDamageMultiplier,
                 snapshot.HeadshotMultiplier,
                 snapshot.DefaultGameMode,
-                chaosRoundInterval);
+                chaosRoundInterval,
+                snapshot.EnableRoleJester,
+                snapshot.EnableRoleGlitch,
+                snapshot.EnableRolePhantom,
+                snapshot.EnableRoleSwapper,
+                snapshot.EnableRoleDeputy,
+                snapshot.EnableRoleMedium,
+                snapshot.EnableRoleJackal,
+                snapshot.EnableSabotageEvents,
+                snapshot.EnableMeadHallFeast);
         }
 
         private static bool NearlyEqual(float a, float b) => Math.Abs(a - b) <= 0.01f;

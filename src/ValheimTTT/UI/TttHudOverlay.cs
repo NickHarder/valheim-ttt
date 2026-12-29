@@ -65,10 +65,45 @@ namespace ValheimTTT.UI
         {
             public int WardUid;
             public Vector3 Position;
+            public string Reason;
             public float ExpiresAtUnscaledTime;
         }
 
+        private readonly struct WardPingLabelKey : IEquatable<WardPingLabelKey>
+        {
+            public readonly int WardUid;
+            public readonly int DistMeters;
+            public readonly string Reason;
+
+            public WardPingLabelKey(int wardUid, int distMeters, string reason)
+            {
+                WardUid = wardUid;
+                DistMeters = distMeters;
+                Reason = reason ?? string.Empty;
+            }
+
+            public bool Equals(WardPingLabelKey other) =>
+                WardUid == other.WardUid &&
+                DistMeters == other.DistMeters &&
+                string.Equals(Reason, other.Reason, StringComparison.Ordinal);
+
+            public override bool Equals(object? obj) => obj is WardPingLabelKey other && Equals(other);
+
+            public override int GetHashCode()
+            {
+                unchecked
+                {
+                    int hash = 17;
+                    hash = hash * 31 + WardUid;
+                    hash = hash * 31 + DistMeters;
+                    hash = hash * 31 + StringComparer.Ordinal.GetHashCode(Reason);
+                    return hash;
+                }
+            }
+        }
+
         private const float WardPingDisplaySeconds = 6.0f;
+        private const float WardPingDistantChimeThresholdMeters = 36f;
         private const int MaxActiveWardPings = 16;
 
         private static readonly HashSet<ulong> FellowTraitorIds = new HashSet<ulong>();
@@ -101,7 +136,7 @@ namespace ValheimTTT.UI
         private static readonly Dictionary<int, string> _c4LabelCache = new Dictionary<int, string>(64);
         private static readonly Dictionary<int, string> _radarBlipLabelCache = new Dictionary<int, string>(128);
         private static readonly Dictionary<long, string> _spiritEchoLabelCache = new Dictionary<long, string>(128);
-        private static readonly Dictionary<int, string> _wardPingLabelCache = new Dictionary<int, string>(64);
+        private static readonly Dictionary<WardPingLabelKey, string> _wardPingLabelCache = new Dictionary<WardPingLabelKey, string>(64);
 
         private static int _lastDnaMarkerDistMeters = -1;
         private static int _lastDnaMarkerRemainingSec = -1;
@@ -147,6 +182,7 @@ namespace ValheimTTT.UI
         private static AudioClip? _deputyStingClip;
         private static AudioClip? _jackalStingClip;
         private static AudioClip? _mediumStingClip;
+        private static AudioClip? _wardChime2DClip;
 
         // Cached Bottom-Left & Context Strings (avoid per-frame allocations)
         private static TttGameMode _lastPillMode = (TttGameMode)255;
@@ -508,7 +544,11 @@ namespace ValheimTTT.UI
 
             float expiresAt = SafeUnscaledTime() + WardPingDisplaySeconds;
             Vector3 pos = new Vector3(pkt.X, pkt.Y, pkt.Z);
+            string reason = string.IsNullOrWhiteSpace(pkt.Reason)
+                ? "Alert"
+                : TttTextSanitizer.SanitizeRichText(pkt.Reason, 40);
 
+            bool updated = false;
             if (pkt.WardUid != 0)
             {
                 for (int i = 0; i < ActiveWardPings.Count; i++)
@@ -519,24 +559,130 @@ namespace ValheimTTT.UI
                         {
                             WardUid = pkt.WardUid,
                             Position = pos,
+                            Reason = reason,
                             ExpiresAtUnscaledTime = expiresAt
                         };
-                        return;
+                        updated = true;
+                        break;
                     }
                 }
             }
 
-            if (ActiveWardPings.Count >= MaxActiveWardPings)
+            if (!updated)
             {
-                ActiveWardPings.RemoveAt(0);
+                if (ActiveWardPings.Count >= MaxActiveWardPings)
+                {
+                    ActiveWardPings.RemoveAt(0);
+                }
+
+                ActiveWardPings.Add(new ActiveWardPing
+                {
+                    WardUid = pkt.WardUid,
+                    Position = pos,
+                    Reason = reason,
+                    ExpiresAtUnscaledTime = expiresAt
+                });
             }
 
-            ActiveWardPings.Add(new ActiveWardPing
+            TryNotifyWardPingClient(pos, reason);
+        }
+
+        private static void TryNotifyWardPingClient(Vector3 wardPos, string reason)
+        {
+            try
             {
-                WardUid = pkt.WardUid,
-                Position = pos,
-                ExpiresAtUnscaledTime = expiresAt
-            });
+                if (GUIManager.IsHeadless())
+                {
+                    return;
+                }
+
+                Player? local = Player.m_localPlayer;
+                if (local != null)
+                {
+                    float distMeters = Vector3.Distance(local.transform.position, wardPos);
+                    int roundedMeters = Mathf.Clamp(Mathf.RoundToInt(distMeters), 0, 9999);
+                    NotifyToast($"[WARD: {reason} — {roundedMeters}m]", 3.5f);
+
+                    if (distMeters > WardPingDistantChimeThresholdMeters)
+                    {
+                        PlayDistantWardChime2D();
+                    }
+                }
+                else
+                {
+                    NotifyToast($"[WARD: {reason}]", 3.5f);
+                }
+            }
+            catch
+            {
+                // Ignore client UI/audio feedback in headless or unit-test environments.
+            }
+        }
+
+        private static AudioSource EnsureUiAudio2D()
+        {
+            if (_roleAudio2D == null)
+            {
+                var go = new GameObject("ValheimTTT_StingAudio2D");
+                DontDestroyOnLoad(go);
+                AudioSource src = go.AddComponent<AudioSource>();
+                src.spatialBlend = 0f;
+                src.playOnAwake = false;
+                src.loop = false;
+                src.bypassEffects = true;
+                src.bypassListenerEffects = true;
+                src.bypassReverbZones = true;
+                _roleAudio2D = src;
+            }
+
+            return _roleAudio2D;
+        }
+
+        private static void PlayDistantWardChime2D()
+        {
+            if (GUIManager.IsHeadless())
+            {
+                return;
+            }
+
+            try
+            {
+                AudioClip? clip = GetOrCreateWardChime2DClip();
+                if (clip == null)
+                {
+                    return;
+                }
+
+                EnsureUiAudio2D().PlayOneShot(clip, 0.35f);
+            }
+            catch
+            {
+                // Ignore audio cue failures in headless/dedicated environments.
+            }
+        }
+
+        private static AudioClip? GetOrCreateWardChime2DClip()
+        {
+            if (_wardChime2DClip != null)
+            {
+                return _wardChime2DClip;
+            }
+
+            const int sampleRate = 22050;
+            const int len = 9922; // ~0.45s subtle resonant runic 2D chime
+            float[] samples = new float[len];
+            for (int i = 0; i < len; i++)
+            {
+                float t = i / (float)sampleRate;
+                float attack = Mathf.Clamp01(t / 0.015f);
+                float bell1 = Mathf.Sin(2f * Mathf.PI * 880f * t) * Mathf.Exp(-t * 6.5f) * 0.45f;
+                float bell2 = Mathf.Sin(2f * Mathf.PI * 1318.5f * t) * Mathf.Exp(-t * 8.0f) * 0.30f;
+                samples[i] = Mathf.Clamp((bell1 + bell2) * attack, -1f, 1f);
+            }
+
+            _wardChime2DClip = AudioClip.Create("TTT_WardChime2D", len, 1, sampleRate, stream: false);
+            _wardChime2DClip.SetData(samples, 0);
+            return _wardChime2DClip;
         }
 
         public static void ApplySpiritEchoSync(IReadOnlyList<SpiritEchoEntry> entries)
@@ -804,21 +950,7 @@ namespace ValheimTTT.UI
                     return;
                 }
 
-                if (_roleAudio2D == null)
-                {
-                    var go = new GameObject("ValheimTTT_StingAudio2D");
-                    DontDestroyOnLoad(go);
-                    AudioSource src = go.AddComponent<AudioSource>();
-                    src.spatialBlend = 0f;
-                    src.playOnAwake = false;
-                    src.loop = false;
-                    src.bypassEffects = true;
-                    src.bypassListenerEffects = true;
-                    src.bypassReverbZones = true;
-                    _roleAudio2D = src;
-                }
-
-                _roleAudio2D.PlayOneShot(clip, 0.72f);
+                EnsureUiAudio2D().PlayOneShot(clip, 0.72f);
             }
             catch
             {
@@ -905,7 +1037,7 @@ namespace ValheimTTT.UI
         {
             if (role == TttRole.Infected)
             {
-                string radioKey = TttConfig.Instance?.TraitorRadioPttKeyLabel ?? "G";
+                string radioKey = TttConfig.Instance?.TraitorRadioPttKeyLabel ?? "Y";
                 return TttEffectiveConfig.Current.TraitorRadioEnabled
                     ? $"DRAUGR INFECTED — Infect all Survivors! [{radioKey}] Hive Radio"
                     : "DRAUGR INFECTED — Infect all Survivors!";
@@ -1017,7 +1149,7 @@ namespace ValheimTTT.UI
             string disgKey = cfg?.DisguiserKeyLabel ?? "B";
             string calloutKey = cfg?.CalloutWheelKeyLabel ?? "Z";
             string helpKey = cfg?.HelpKeyLabel ?? "F1";
-            string radioKey = cfg?.TraitorRadioPttKeyLabel ?? "G";
+            string radioKey = cfg?.TraitorRadioPttKeyLabel ?? "Y";
 
             var parts = new List<string>(5);
             bool shopMode = mode == TttGameMode.ClassicTtt || mode == TttGameMode.JackalHunt;
@@ -1904,7 +2036,7 @@ namespace ValheimTTT.UI
                 _lastKeybindRev = _keybindRevision;
 
                 string voiceKey = TttConfig.Instance?.ProximityPttKeyLabel ?? "V";
-                string radioKey = TttConfig.Instance?.TraitorRadioPttKeyLabel ?? "G";
+                string radioKey = TttConfig.Instance?.TraitorRadioPttKeyLabel ?? "Y";
                 string buyKey = TttConfig.Instance?.BuyMenuKeyLabel ?? "M";
                 string calloutKey = TttConfig.Instance?.CalloutWheelKeyLabel ?? "Z";
                 string helpKey = TttConfig.Instance?.HelpKeyLabel ?? "F1";
@@ -2371,7 +2503,7 @@ namespace ValheimTTT.UI
                         GUI.color = new Color(1f, 1f, 1f, alpha);
                         int distM = Mathf.Clamp(Mathf.RoundToInt(Vector3.Distance(localPos, ping.Position)), 0, 9999);
                         Vector2 sp = ProjectOrClampEdge(cam, ping.Position + Vector3.up * 1.15f);
-                        DrawLabelAt(sp, GetCachedWardPingLabel(distM), 220f);
+                        DrawLabelAt(sp, GetCachedWardPingLabel(ping.WardUid, distM, ping.Reason), 320f);
                     }
                     GUI.color = prev;
                 }
@@ -2516,9 +2648,11 @@ namespace ValheimTTT.UI
             return label;
         }
 
-        private static string GetCachedWardPingLabel(int distMeters)
+        private static string GetCachedWardPingLabel(int wardUid, int distMeters, string? reason)
         {
-            if (_wardPingLabelCache.TryGetValue(distMeters, out string? cached))
+            string safeReason = string.IsNullOrEmpty(reason) ? "Alert" : reason!;
+            var key = new WardPingLabelKey(wardUid, distMeters, safeReason);
+            if (_wardPingLabelCache.TryGetValue(key, out string? cached))
             {
                 return cached;
             }
@@ -2528,8 +2662,8 @@ namespace ValheimTTT.UI
                 _wardPingLabelCache.Clear();
             }
 
-            string label = $"<color=#4CC3FF>[WARD TRIGGERED — {distMeters}m]</color>";
-            _wardPingLabelCache[distMeters] = label;
+            string label = $"<color=#4CC3FF>[WARD: {safeReason} — {distMeters}m]</color>";
+            _wardPingLabelCache[key] = label;
             return label;
         }
 

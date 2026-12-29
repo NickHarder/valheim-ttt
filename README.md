@@ -1,4 +1,4 @@
-# ValheimTTT (`v3.3.0`) — Trouble in Terrorist Town for Valheim 1.0
+# ValheimTTT (`v3.4.0`) — Trouble in Terrorist Town for Valheim 1.0
 
 Native **Trouble in Terrorist Town (TTT)** total-conversion multiplayer mod for **Valheim 1.0** featuring **zero-console `[F6]` host setup & `[Z]` social-deduction quick-callouts**, zero-leak two-plane networking, silent deaths with persistent inspectable corpses, in-hand Odin's Rune DNA scanning, zero-blackout 6-DOF spectator drones, embedded 3D spatialized `Concentus` Opus proximity/radio voice chat (`2458/UDP`), normalized first-person Viking combat, **6 built-in `Y = 5600m` sky arenas** with a **`Wait` warmup lobby** and in-game Arena Builder, **6 playable game modes**, **8 Chaos round mutators**, **4 turnkey server presets** with live hot-reload & config sync, **12 total roles** (all individually toggleable), a **22-item equipment shop** with authentic Valheim-themed gadgets & environmental Traitor sabotage, and **network-replicated multiplayer bots**.
 
@@ -10,7 +10,14 @@ Native **Trouble in Terrorist Town (TTT)** total-conversion multiplayer mod for 
 
 ---
 
-## What's New in `v3.3.0` — Valheim-Themed Twists, Animations & VFX Polish, Zero-GC & Security Hardening
+## What's New in `v3.4.0` — Live Balance Studio, Dynamic Firewall Ceilings & Post-Audit Hardening
+
+- **Live Balance Studio (`WeaponAndGadgetBalance.json` + Named Profiles)**: Auto-generated, hot-reloadable JSON balance config (`BepInEx/config/ValheimTTT/WeaponAndGadgetBalance.json`) synced to clients via `TTT_BalanceSync` covering all 31 weapon profiles plus Mead, Raven Horn, Ward Stone, C4, Medium, Cinder Storm, Draugr Pact, and Jackal parameters — paired with `/ttt profile <save|load|list|reset> [name]` and an overhauled **`[F6]` Host Setup Wizard** (`[-]`/`[+]` live steppers, multi-flag mutator toggles, custom `.blueprint` arena discovery, synced pause state, and Profile Save/Load bar).
+- **Dynamic Anti-Cheat Envelopes**: `WeaponStatRegistry`, `HandleRoutedRpcFirewall`, and `TttBotManager` compute melee, ranged, Harpoon, and bot-hit damage/range ceilings directly from live weapon profiles (fixing `CompetitiveHardcore` & `Chaos` Harpoon headshot drops and keeping custom JSON weapon tuning friction-free).
+- **Gameplay & Edge-Case Hardening**: Non-lethal PvP hits now cancel `OdinRavenScout` and trigger `Hugin's Ward Stone`; Traitors/Jackals can `[E] Shatter Ward Stone`; `BuildCurrentConfigSnapshot()` preserves live `BotCount`, `EnableModeVote`, `ActiveArenaName`, and `RoundPaused`; Cinder Storm roof shelter covers 4m–5m 45° roofs while excluding `iron_grate`/`trapdoor*`; Draugr Thralls are filtered from Radar/Spectator/Medium/Tester and fought by regular bots; Phantom haunts clear on corpse burn/consumption; Venom-Laced Mead deals `10.5 HP/s × 10s = 105 HP` (lethal to full-HP drinkers without a Healing Station); and `TttCorpseComponent` displays all 12 role badges.
+- **Verified Release Quality**: **`0` build warnings**, **`0` errors** (`ILRepack` merge), **`0` unauthorized `zdo.Set(` writes**, and **`3,820 / 3,820`** passing xUnit + Valheim 1.0 `Mono.Cecil` + zero-reflection tests.
+
+### Highlights From `v3.3.0` — Valheim-Themed Twists, Animations & VFX Polish, Zero-GC & Security Hardening
 
 - **4 Authentic Valheim-Themed Twists (All Configurable / Toggleable)**:
   - **Hugin's Ward Stone (`TTT_WardStone`, 1-CR Detective Deployable)**: Deploys Valheim's `guard_stone` rune ward (`14m` radius); flashes and chimes on nearby PvP violence or corpse tampering, sending directional `[WARD TRIGGERED — Nm]` HUD pings to living Detectives (zero role leak).
@@ -44,10 +51,10 @@ ValheimTTT is **dormant by default** on non-`TTT*` worlds so you never have to u
 From the parent `valheim-mods` workspace root (PowerShell 5.1+ or 7), auto-discover your r2modman / Gale profile or Steam Valheim install:
 
 ```powershell
-# Install/update ValheimTTT v3.3.0 alone:
+# Install/update ValheimTTT v3.4.0 alone:
 .\scripts\install-windows.ps1 -Mods TTT
 
-# Or install BOTH ValheimTTT v3.3.0 + ValheimPropHunt v1.2.0 together:
+# Or install BOTH ValheimTTT v3.4.0 + ValheimPropHunt together:
 .\scripts\install-windows.ps1 -Mods All
 ```
 

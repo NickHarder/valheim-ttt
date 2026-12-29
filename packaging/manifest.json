@@ -1,8 +1,8 @@
 {
   "name": "ValheimTTT",
-  "version_number": "3.3.0",
+  "version_number": "3.4.0",
   "website_url": "https://github.com/NickHarder/valheim-ttt",
-  "description": "Valheim 1.0 TTT with 6 modes, 12 roles, 22 shop items (Ward Stone, Venom Mead, Odin Raven Scout, Eclipse), 8 mutators, 6 sky arenas, smooth bots, F6 wizard, and 3D Opus voice.",
+  "description": "Valheim 1.0 TTT with 6 modes, 12 roles, 22 shop items, Live Balance Studio JSON/profiles, dynamic firewall ceilings, 8 mutators, 6 sky arenas, smooth bots, F6 wizard, and 3D Opus voice.",
   "dependencies": [
     "denikson-BepInExPack_Valheim-5.4.2360",
     "ValheimModding-Jotunn-2.30.3"

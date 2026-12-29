@@ -1,12 +1,15 @@
 using System;
 using System.Collections.Generic;
 using System.Globalization;
+using System.Text;
 using Jotunn.Managers;
 using UnityEngine;
+using ValheimTTT.Arena;
 using ValheimTTT.Combat;
 using ValheimTTT.Config;
 using ValheimTTT.Core;
 using ValheimTTT.Death;
+using ValheimTTT.Network;
 using ValheimTTT.Server;
 
 namespace ValheimTTT.UI
@@ -36,55 +39,72 @@ namespace ValheimTTT.UI
             }
         }
 
-        private static readonly string[] PresetNames =
+        private readonly struct ArenaButtonEntry
         {
-            "Classic",
-            "CasualParty",
-            "CompetitiveHardcore",
-            "Chaos"
+            public readonly string ArenaId;
+            public readonly string Label;
+            public readonly string ActiveLabel;
+
+            public ArenaButtonEntry(string arenaId, string label)
+            {
+                ArenaId = arenaId;
+                Label = label;
+                ActiveLabel = "★ " + label;
+            }
+        }
+
+        private static readonly (string Name, string ActiveLabel)[] PresetOptions =
+        {
+            ("Classic", "★ Classic"),
+            ("CasualParty", "★ CasualParty"),
+            ("CompetitiveHardcore", "★ CompetitiveHardcore"),
+            ("Chaos", "★ Chaos")
         };
 
         private static readonly Dictionary<string, string> PresetSummaries =
             new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase)
             {
-                ["Classic"] = "Balanced Garry's Mod TTT defaults: Haste enabled, 1.0x damage, 2.0x headshots, Karma scaling active.",
-                ["CasualParty"] = "Relaxed friend-group rules: extra roles at 5+, free Detective armor, post-round PvP, prep all-talk, no Karma penalty.",
-                ["CompetitiveHardcore"] = "High-lethality competitive TTT: Detective-only corpse confirm, tighter Haste, 1.15x dmg / 2.25x HS, Karma auto-kick.",
-                ["Chaos"] = "Wild party rounds: frequent Chaos mutators, extra roles, faster pace, and amplified sandbox mayhem."
+                ["Classic"] = "<color=#CCCCCC>Balanced Garry's Mod TTT defaults: Haste enabled, 1.0x damage, 2.0x headshots, Karma scaling active.</color>",
+                ["CasualParty"] = "<color=#CCCCCC>Relaxed friend-group rules: extra roles at 5+, free Detective armor, post-round PvP, prep all-talk, no Karma penalty.</color>",
+                ["CompetitiveHardcore"] = "<color=#CCCCCC>High-lethality competitive TTT: Detective-only corpse confirm, tighter Haste, 1.15x dmg / 2.25x HS, Karma auto-kick.</color>",
+                ["Chaos"] = "<color=#CCCCCC>Wild party rounds: frequent Chaos mutators, extra roles, faster pace, and amplified sandbox mayhem.</color>"
             };
 
-        private static readonly (TttGameMode Mode, string CommandArg, string Label)[] GameModeOptions =
+        private const string CustomPresetSummary =
+            "<color=#CCCCCC>Custom server ruleset configured via Live Balance Studio, /ttt config, or BepInEx config file.</color>";
+
+        private static readonly (TttGameMode Mode, string CommandArg, string Label, string ActiveLabel)[] GameModeOptions =
         {
-            (TttGameMode.ClassicTtt, "ClassicTtt", "Classic TTT"),
-            (TttGameMode.Infection, "Infection", "Infection"),
-            (TttGameMode.Murder, "Murder", "Murder"),
-            (TttGameMode.Hunter, "Hunter", "Hunter"),
-            (TttGameMode.Duel, "Duel", "Duel"),
-            (TttGameMode.JackalHunt, "JackalHunt", "Jackal Hunt")
+            (TttGameMode.ClassicTtt, "ClassicTtt", "Classic TTT", "★ Classic TTT"),
+            (TttGameMode.Infection, "Infection", "Infection", "★ Infection"),
+            (TttGameMode.Murder, "Murder", "Murder", "★ Murder"),
+            (TttGameMode.Hunter, "Hunter", "Hunter", "★ Hunter"),
+            (TttGameMode.Duel, "Duel", "Duel", "★ Duel"),
+            (TttGameMode.JackalHunt, "JackalHunt", "Jackal Hunt", "★ Jackal Hunt")
         };
 
-        private static readonly (RoundMutator Mutator, string CommandArg, string Label)[] MutatorOptions =
+        private static readonly (RoundMutator Mutator, string CommandArg, string Label, string ActiveLabel)[] MutatorOptions =
         {
-            (RoundMutator.None, "None", "None"),
-            (RoundMutator.GoldenCrossbowsOnly, "GoldenCrossbowsOnly", "Golden Crossbows"),
-            (RoundMutator.LowGravityValkyrieLeap, "LowGravityValkyrieLeap", "Valkyrie Leap"),
-            (RoundMutator.NiflheimDenseMist, "NiflheimDenseMist", "Dense Mist"),
-            (RoundMutator.DoubleTraitorsParanoia, "DoubleTraitorsParanoia", "Double Traitors"),
-            (RoundMutator.SpeedHaste, "SpeedHaste", "Speed Haste"),
-            (RoundMutator.AshlandsCinderStorm, "AshlandsCinderStorm", "Cinder Storm"),
-            (RoundMutator.ForsakenEikthyrRush, "ForsakenEikthyrRush", "Eikthyr Rush"),
-            (RoundMutator.DraugrValkyriePact, "DraugrValkyriePact", "Valkyrie Pact")
+            (RoundMutator.GoldenCrossbowsOnly, "GoldenCrossbowsOnly", "Golden Crossbows", "★ Golden Crossbows"),
+            (RoundMutator.LowGravityValkyrieLeap, "LowGravityValkyrieLeap", "Valkyrie Leap", "★ Valkyrie Leap"),
+            (RoundMutator.NiflheimDenseMist, "NiflheimDenseMist", "Dense Mist", "★ Dense Mist"),
+            (RoundMutator.DoubleTraitorsParanoia, "DoubleTraitorsParanoia", "Double Traitors", "★ Double Traitors"),
+            (RoundMutator.SpeedHaste, "SpeedHaste", "Speed Haste", "★ Speed Haste"),
+            (RoundMutator.AshlandsCinderStorm, "AshlandsCinderStorm", "Cinder Storm", "★ Cinder Storm"),
+            (RoundMutator.ForsakenEikthyrRush, "ForsakenEikthyrRush", "Eikthyr Rush", "★ Eikthyr Rush"),
+            (RoundMutator.DraugrValkyriePact, "DraugrValkyriePact", "Valkyrie Pact", "★ Valkyrie Pact")
         };
 
-        private static readonly (string ArenaId, string Label)[] ArenaOptions =
-        {
-            ("FjordKeep", "Fjord Keep"),
-            ("MeadhallVillage", "Meadhall Village"),
-            ("DvergrExcavation", "Dvergr Excavation"),
-            ("DrakkarSkyFleet", "Drakkar Sky Fleet"),
-            ("AshlandsCitadel", "Ashlands Citadel"),
-            ("MistlandsSanctum", "Mistlands Sanctum")
-        };
+        private static readonly Dictionary<string, string> BuiltInArenaDisplayNames =
+            new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase)
+            {
+                ["FjordKeep"] = "Fjord Keep",
+                ["MeadhallVillage"] = "Meadhall Village",
+                ["DvergrExcavation"] = "Dvergr Excavation",
+                ["DrakkarSkyFleet"] = "Drakkar Sky Fleet",
+                ["AshlandsCitadel"] = "Ashlands Citadel",
+                ["MistlandsSanctum"] = "Mistlands Sanctum"
+            };
 
         private static readonly RoleCardInfo[] RoleGuideCards =
         {
@@ -141,7 +161,7 @@ namespace ValheimTTT.UI
                 "#1CE8B5",
                 "Solo 3rd Faction",
                 "Eliminate ALL Traitors and Innocents to claim a solo victory!",
-                "Solo 3rd faction! Starts with 1 credit and a curated stealth shop (Silenced Bow, Assassin Dagger, Disguiser, Radar, Armor, Teleporter, Frost Crossbow)."),
+                "Solo 3rd faction! Starts with 1 credit and a curated 8-item stealth shop (Body Armor, Radar, Teleporter, Assassin Dagger, Silenced Bow, Flare Gun, Disguiser, Odin's Raven Horn)."),
             new RoleCardInfo(
                 "Medium",
                 "#8A7CFF",
@@ -174,14 +194,79 @@ namespace ValheimTTT.UI
                 "Toggle Shadow Cloak [Disguiser key] to become nearly invisible beyond 4m while hunting Survivors.")
         };
 
+        private const string HeaderTitleActive = "<b>ValheimTTT Control Center</b>   <color=#4CFF4C>● TTT ACTIVE</color>";
+        private const string HeaderTitleDormant = "<b>ValheimTTT Control Center</b>   <color=#FFA64D>○ DORMANT (SURVIVAL)</color>";
+
         private static TttHostMenuModal? _instance;
         private static bool _isOpen;
         private static bool _inputBlocked;
         private static int _activeTab;
-        private static bool _roundPaused;
         private static string _lastFeedback = string.Empty;
         private static bool _lastFeedbackSuccess = true;
         private static float _lastFeedbackUntil;
+
+        // Cached dynamic lists (refreshed on Open and on explicit Refresh/Save/Reset)
+        private static readonly List<ArenaButtonEntry> _cachedArenas = new List<ArenaButtonEntry>(16);
+        private static readonly List<string> _cachedProfiles = new List<string>(16);
+        private static string _profileNameInput = "Custom";
+        private static int _selectedProfileIndex = -1;
+
+        // Zero-GC OnGUI display string caches
+        private static string _cachedFeedbackRaw = string.Empty;
+        private static bool _cachedFeedbackOk = true;
+        private static string _cachedFeedbackLine = string.Empty;
+
+        private static string _cachedWorldName = string.Empty;
+        private static RoundPhase _cachedPhase = (RoundPhase)255;
+        private static string _cachedActiveWorldLine = string.Empty;
+
+        private static string _cachedPresetKey = string.Empty;
+        private static string _cachedPresetHeader = string.Empty;
+
+        private static TttGameMode _cachedMode = (TttGameMode)255;
+        private static string _cachedModeHeader = string.Empty;
+
+        private static RoundMutator _cachedMutator = (RoundMutator)ushort.MaxValue;
+        private static string _cachedMutatorHeader = string.Empty;
+
+        private static string _cachedArenaKey = string.Empty;
+        private static string _cachedArenaHeader = string.Empty;
+
+        private static int _cachedEclipseDur = -1;
+        private static int _cachedEclipseCd = -1;
+        private static string _cachedSabotageFooter = string.Empty;
+
+        private static int _cachedBotCount = -1;
+        private static int _cachedMinPlayers = -1;
+        private static string _cachedBotsHeader = string.Empty;
+        private static string _cachedMinPlayersLabel = string.Empty;
+
+        private static int _cachedPrepSec = -1;
+        private static string _cachedPrepLabel = string.Empty;
+        private static int _cachedRoundSec = -1;
+        private static string _cachedRoundLabel = string.Empty;
+        private static int _cachedTraitorRatioPct = -1;
+        private static string _cachedTraitorRatioLabel = string.Empty;
+        private static int _cachedTraitorCr = -1;
+        private static string _cachedTraitorCrLabel = string.Empty;
+        private static int _cachedDetectiveCr = -1;
+        private static string _cachedDetectiveCrLabel = string.Empty;
+        private static int _cachedDmgMultHundredths = -1;
+        private static string _cachedDmgMultLabel = string.Empty;
+        private static int _cachedHsMultHundredths = -1;
+        private static string _cachedHsMultLabel = string.Empty;
+        private static int _cachedArmorVal = -1;
+        private static string _cachedArmorLabel = string.Empty;
+
+        private static int _cachedProfileSelIdx = -2;
+        private static int _cachedProfileSelCount = -1;
+        private static string _cachedProfileSelName = string.Empty;
+        private static string _cachedProfileSelLabel = string.Empty;
+
+        private static string _cachedVoiceStatusRaw = string.Empty;
+        private static int _cachedVoicePort = -1;
+        private static string _cachedVoiceHeader = string.Empty;
+        private static string _cachedVoiceHint = string.Empty;
 
         private Vector2 _tab1Scroll;
         private Vector2 _tab2Scroll;
@@ -193,12 +278,15 @@ namespace ValheimTTT.UI
         private GUIStyle? _sectionHeaderStyle;
         private GUIStyle? _bodyStyle;
         private GUIStyle? _smallStyle;
+        private GUIStyle? _stepperValueStyle;
+        private GUIStyle? _textFieldStyle;
         private GUIStyle? _tabButtonStyle;
         private GUIStyle? _tabActiveStyle;
         private GUIStyle? _buttonStyle;
         private GUIStyle? _activeButtonStyle;
         private GUIStyle? _enableButtonStyle;
         private GUIStyle? _disableButtonStyle;
+        private GUIStyle? _disableSmallButtonStyle;
         private Texture2D? _bgTex;
         private Texture2D? _sectionTex;
         private Texture2D? _cardTex;
@@ -250,6 +338,8 @@ namespace ValheimTTT.UI
 
             _activeTab = initialTab == 1 ? 1 : 0;
             _isOpen = true;
+            RefreshArenaList();
+            RefreshProfileList();
 
             if (!_inputBlocked)
             {
@@ -291,9 +381,218 @@ namespace ValheimTTT.UI
         {
             Close();
             _activeTab = 0;
-            _roundPaused = false;
             _lastFeedback = string.Empty;
             _lastFeedbackUntil = 0f;
+            _cachedArenas.Clear();
+            _cachedProfiles.Clear();
+            _selectedProfileIndex = -1;
+            _profileNameInput = "Custom";
+            _cachedFeedbackRaw = string.Empty;
+            _cachedFeedbackLine = string.Empty;
+            _cachedWorldName = string.Empty;
+            _cachedPhase = (RoundPhase)255;
+            _cachedPresetKey = string.Empty;
+            _cachedMode = (TttGameMode)255;
+            _cachedMutator = (RoundMutator)ushort.MaxValue;
+            _cachedArenaKey = string.Empty;
+            _cachedEclipseDur = -1;
+            _cachedEclipseCd = -1;
+            _cachedBotCount = -1;
+            _cachedMinPlayers = -1;
+            _cachedPrepSec = -1;
+            _cachedRoundSec = -1;
+            _cachedTraitorRatioPct = -1;
+            _cachedTraitorCr = -1;
+            _cachedDetectiveCr = -1;
+            _cachedDmgMultHundredths = -1;
+            _cachedHsMultHundredths = -1;
+            _cachedArmorVal = -1;
+            _cachedProfileSelIdx = -2;
+            _cachedProfileSelCount = -1;
+            _cachedProfileSelName = string.Empty;
+            _cachedVoiceStatusRaw = string.Empty;
+            _cachedVoicePort = -1;
+        }
+
+        private static void RefreshArenaList()
+        {
+            _cachedArenas.Clear();
+            var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+
+            try
+            {
+                IReadOnlyList<string>? discovered = BlueprintArenaLoader.ListAvailableArenas();
+                if (discovered != null)
+                {
+                    for (int i = 0; i < discovered.Count; i++)
+                    {
+                        string raw = discovered[i];
+                        if (string.IsNullOrWhiteSpace(raw))
+                        {
+                            continue;
+                        }
+
+                        string arenaId = raw.Trim();
+                        if (!seen.Add(arenaId))
+                        {
+                            continue;
+                        }
+
+                        string display = BuiltInArenaDisplayNames.TryGetValue(arenaId, out string? pretty)
+                            ? pretty
+                            : TttTextSanitizer.SanitizeRichText(arenaId, 28);
+                        _cachedArenas.Add(new ArenaButtonEntry(arenaId, display));
+                    }
+                }
+            }
+            catch
+            {
+                // Fall back to built-in arena catalog if filesystem scan fails.
+            }
+
+            if (_cachedArenas.Count == 0)
+            {
+                for (int i = 0; i < BlueprintArenaLoader.BuiltInArenaNames.Length; i++)
+                {
+                    string arenaId = BlueprintArenaLoader.BuiltInArenaNames[i];
+                    string display = BuiltInArenaDisplayNames.TryGetValue(arenaId, out string? pretty)
+                        ? pretty
+                        : arenaId;
+                    _cachedArenas.Add(new ArenaButtonEntry(arenaId, display));
+                }
+            }
+        }
+
+        private static void RefreshProfileList(string? preferredName = null)
+        {
+            string prevSelected = (_selectedProfileIndex >= 0 && _selectedProfileIndex < _cachedProfiles.Count)
+                ? _cachedProfiles[_selectedProfileIndex]
+                : string.Empty;
+            string wantName = !string.IsNullOrWhiteSpace(preferredName) ? preferredName!.Trim() : prevSelected;
+
+            _cachedProfiles.Clear();
+            try
+            {
+                IReadOnlyList<string>? listed = TttProfileManager.ListProfiles();
+                if (listed != null)
+                {
+                    for (int i = 0; i < listed.Count; i++)
+                    {
+                        string p = listed[i];
+                        if (!string.IsNullOrWhiteSpace(p))
+                        {
+                            _cachedProfiles.Add(p.Trim());
+                        }
+                    }
+                }
+            }
+            catch
+            {
+                // Ignore disk/profile scan errors in restricted or headless environments.
+            }
+
+            if (_cachedProfiles.Count == 0)
+            {
+                _selectedProfileIndex = -1;
+                return;
+            }
+
+            int found = -1;
+            if (!string.IsNullOrEmpty(wantName))
+            {
+                for (int i = 0; i < _cachedProfiles.Count; i++)
+                {
+                    if (string.Equals(_cachedProfiles[i], wantName, StringComparison.OrdinalIgnoreCase))
+                    {
+                        found = i;
+                        break;
+                    }
+                }
+            }
+
+            _selectedProfileIndex = found >= 0 ? found : 0;
+        }
+
+        private static string SanitizeProfileName(string? raw)
+        {
+            if (string.IsNullOrWhiteSpace(raw))
+            {
+                return string.Empty;
+            }
+
+            string trimmed = raw!.Trim();
+            var sb = new StringBuilder(trimmed.Length);
+            for (int i = 0; i < trimmed.Length && sb.Length < 32; i++)
+            {
+                char c = trimmed[i];
+                if (char.IsLetterOrDigit(c) || c == '_' || c == '-')
+                {
+                    sb.Append(c);
+                }
+            }
+
+            return sb.ToString();
+        }
+
+        private static string FormatMutatorFlagsArg(RoundMutator flags)
+        {
+            if (flags == RoundMutator.None)
+            {
+                return "None";
+            }
+
+            var parts = new List<string>(8);
+            for (int i = 0; i < MutatorOptions.Length; i++)
+            {
+                var opt = MutatorOptions[i];
+                if ((flags & opt.Mutator) != 0)
+                {
+                    parts.Add(opt.CommandArg);
+                }
+            }
+
+            return parts.Count > 0 ? string.Join(",", parts) : "None";
+        }
+
+        private static void DispatchAdminCommandDirect(AdminCommandType cmd, string arg1, string arg2)
+        {
+            ZNet? znet = ZNet.instance;
+            ZRoutedRpc? routedRpc = ZRoutedRpc.instance;
+            if (znet == null || routedRpc == null)
+            {
+                SetLocalFeedback("Must be in an active world to run TTT commands.", success: false);
+                return;
+            }
+
+            if (znet.IsServer())
+            {
+                long serverPeerId = routedRpc.GetServerPeerID();
+                ulong localSteamId = SteamIdResolver.ResolveFromPeerId(serverPeerId);
+                (bool ok, string msg) = TttAdminCommands.ExecuteServerAdminCommandCore(
+                    RoundStateMachine.Instance,
+                    localSteamId,
+                    cmd,
+                    arg1,
+                    arg2);
+                SetLocalFeedback(msg, ok);
+                if (!string.IsNullOrWhiteSpace(msg))
+                {
+                    TttHudOverlay.NotifyToast(msg, 3.0f);
+                }
+                return;
+            }
+
+            Vector3 pos = Player.m_localPlayer != null ? Player.m_localPlayer.transform.position : Vector3.zero;
+            float yaw = Player.m_localPlayer != null ? Player.m_localPlayer.transform.eulerAngles.y : 0f;
+            UnicastRpcBus.SendAdminCommand(cmd, arg1, arg2, pos.x, pos.y, pos.z, yaw);
+            SetLocalFeedback($"Sent {cmd} ({arg1}) to server.", success: true);
+        }
+
+        private static void SetLocalFeedback(string display, bool success)
+        {
+            _lastFeedback = TttTextSanitizer.SanitizeRichText(display, 140);
+            _lastFeedbackSuccess = success;
+            _lastFeedbackUntil = Time.unscaledTime + 6.0f;
         }
 
         private void Awake()
@@ -548,6 +847,22 @@ namespace ValheimTTT.UI
                 normal = { textColor = new Color(0.75f, 0.79f, 0.85f, 1f) }
             };
 
+            _stepperValueStyle = new GUIStyle(GUI.skin.label)
+            {
+                fontSize = 12,
+                richText = true,
+                alignment = TextAnchor.MiddleCenter,
+                normal = { textColor = new Color(0.95f, 0.96f, 0.98f, 1f) }
+            };
+
+            _textFieldStyle = new GUIStyle(GUI.skin.textField)
+            {
+                fontSize = 12,
+                alignment = TextAnchor.MiddleLeft,
+                normal = { background = _cardTex, textColor = Color.white },
+                focused = { background = _cardTex, textColor = Color.white }
+            };
+
             _tabButtonStyle = new GUIStyle(GUI.skin.button)
             {
                 fontSize = 13,
@@ -599,6 +914,15 @@ namespace ValheimTTT.UI
                 normal = { background = _btnDisableTex, textColor = Color.white },
                 hover = { background = _btnDisableTex, textColor = Color.white }
             };
+
+            _disableSmallButtonStyle = new GUIStyle(GUI.skin.button)
+            {
+                fontSize = 12,
+                fontStyle = FontStyle.Bold,
+                richText = true,
+                normal = { background = _btnDisableTex, textColor = Color.white },
+                hover = { background = _btnDisableTex, textColor = Color.white }
+            };
         }
 
         private void OnGUI()
@@ -619,10 +943,7 @@ namespace ValheimTTT.UI
 
             // Header bar
             GUILayout.BeginHorizontal();
-            string statusBadge = TttSessionGate.IsActiveSession
-                ? "<color=#4CFF4C>● TTT ACTIVE</color>"
-                : "<color=#FFA64D>○ DORMANT (SURVIVAL)</color>";
-            GUILayout.Label($"<b>ValheimTTT Control Center</b>   {statusBadge}", _titleStyle);
+            GUILayout.Label(TttSessionGate.IsActiveSession ? HeaderTitleActive : HeaderTitleDormant, _titleStyle);
             GUILayout.FlexibleSpace();
             if (GUILayout.Button("Close [Esc]", _buttonStyle, GUILayout.Width(100f), GUILayout.Height(28f)))
             {
@@ -635,7 +956,7 @@ namespace ValheimTTT.UI
             // Tab selector bar
             GUILayout.BeginHorizontal();
             if (GUILayout.Button(
-                    "Tab 1 — Host Setup & Match Controls",
+                    "Tab 1 — Host Setup & Live Balance Studio",
                     _activeTab == 0 ? _tabActiveStyle : _tabButtonStyle,
                     GUILayout.Height(32f)))
             {
@@ -655,8 +976,16 @@ namespace ValheimTTT.UI
 
             if (!string.IsNullOrEmpty(_lastFeedback) && Time.unscaledTime <= _lastFeedbackUntil)
             {
-                string color = _lastFeedbackSuccess ? "#66FF88" : "#FF6655";
-                GUILayout.Label($"<color={color}><b>Status:</b> {_lastFeedback}</color>", _bodyStyle);
+                if (!string.Equals(_cachedFeedbackRaw, _lastFeedback, StringComparison.Ordinal) ||
+                    _cachedFeedbackOk != _lastFeedbackSuccess)
+                {
+                    _cachedFeedbackRaw = _lastFeedback;
+                    _cachedFeedbackOk = _lastFeedbackSuccess;
+                    string color = _lastFeedbackSuccess ? "#66FF88" : "#FF6655";
+                    _cachedFeedbackLine = $"<color={color}><b>Status:</b> {_lastFeedback}</color>";
+                }
+
+                GUILayout.Label(_cachedFeedbackLine, _bodyStyle);
                 GUILayout.Space(4f);
             }
 
@@ -712,7 +1041,16 @@ namespace ValheimTTT.UI
                     RunChatCommand("/ttt disable");
                 }
                 GUILayout.Space(10f);
-                GUILayout.Label($"Active World: <b>{TttTextSanitizer.SanitizeRichText(TttSessionGate.ActiveWorldName, 32)}</b> | Phase: <color=#FFD24C><b>{roundState.Phase}</b></color>", _smallStyle);
+                string activeWorld = TttSessionGate.ActiveWorldName ?? string.Empty;
+                if (!string.Equals(_cachedWorldName, activeWorld, StringComparison.Ordinal) ||
+                    _cachedPhase != roundState.Phase)
+                {
+                    _cachedWorldName = activeWorld;
+                    _cachedPhase = roundState.Phase;
+                    _cachedActiveWorldLine =
+                        $"Active World: <b>{TttTextSanitizer.SanitizeRichText(activeWorld, 32)}</b> | Phase: <color=#FFD24C><b>{roundState.Phase}</b></color>";
+                }
+                GUILayout.Label(_cachedActiveWorldLine, _smallStyle);
             }
 
             GUI.enabled = prevGui;
@@ -720,20 +1058,25 @@ namespace ValheimTTT.UI
             GUILayout.EndVertical();
             GUILayout.Space(6f);
 
-            // 2. 1-Click Presets
+            // 2. 1-Click Presets & Saved Profiles
             GUILayout.BeginVertical(_sectionStyle);
             string activePreset = string.IsNullOrWhiteSpace(cfg.PresetLabel) ? "Classic" : cfg.PresetLabel;
-            GUILayout.Label($"2. 1-Click Ruleset Presets   <color=#99C2FF>(Active: {TttTextSanitizer.SanitizeRichText(activePreset, 28)})</color>", _sectionHeaderStyle);
+            if (!string.Equals(_cachedPresetKey, activePreset, StringComparison.Ordinal))
+            {
+                _cachedPresetKey = activePreset;
+                _cachedPresetHeader =
+                    $"2. 1-Click Ruleset Presets & Profiles   <color=#99C2FF>(Active: {TttTextSanitizer.SanitizeRichText(activePreset, 28)})</color>";
+            }
+            GUILayout.Label(_cachedPresetHeader, _sectionHeaderStyle);
             GUILayout.BeginHorizontal();
             GUI.enabled = isAdmin;
-            for (int i = 0; i < PresetNames.Length; i++)
+            for (int i = 0; i < PresetOptions.Length; i++)
             {
-                string preset = PresetNames[i];
-                bool isCurrent = string.Equals(activePreset, preset, StringComparison.OrdinalIgnoreCase);
-                string btnLabel = isCurrent ? $"★ {preset}" : preset;
-                if (GUILayout.Button(btnLabel, isCurrent ? _activeButtonStyle : _buttonStyle, GUILayout.Height(30f)))
+                var preset = PresetOptions[i];
+                bool isCurrent = string.Equals(activePreset, preset.Name, StringComparison.OrdinalIgnoreCase);
+                if (GUILayout.Button(isCurrent ? preset.ActiveLabel : preset.Name, isCurrent ? _activeButtonStyle : _buttonStyle, GUILayout.Height(28f)))
                 {
-                    RunChatCommand($"/ttt preset {preset}");
+                    RunChatCommand($"/ttt preset {preset.Name}");
                 }
             }
             GUI.enabled = prevGui;
@@ -741,16 +1084,106 @@ namespace ValheimTTT.UI
 
             if (!PresetSummaries.TryGetValue(activePreset, out string? presetDesc))
             {
-                presetDesc = "Custom server ruleset configured via /ttt config or BepInEx config file.";
+                presetDesc = CustomPresetSummary;
             }
-            GUILayout.Label($"<color=#CCCCCC>{presetDesc}</color>", _smallStyle);
+            GUILayout.Label(presetDesc, _smallStyle);
+
+            // Compact Profile Save / Load Bar
+            GUILayout.Space(4f);
+            GUI.enabled = isAdmin;
+            GUILayout.BeginHorizontal();
+            GUILayout.Label("Profile Name:", _smallStyle, GUILayout.Width(84f));
+            _profileNameInput = GUILayout.TextField(_profileNameInput ?? string.Empty, 32, _textFieldStyle, GUILayout.Width(170f), GUILayout.Height(25f));
+            if (GUILayout.Button("Save Profile", _buttonStyle, GUILayout.Width(105f), GUILayout.Height(25f)))
+            {
+                string safeName = SanitizeProfileName(_profileNameInput);
+                if (string.IsNullOrEmpty(safeName))
+                {
+                    SetLocalFeedback("Enter a valid profile name (letters, digits, _, -).", success: false);
+                }
+                else
+                {
+                    _profileNameInput = safeName;
+                    DispatchAdminCommandDirect(AdminCommandType.ManageProfile, "save", safeName);
+                    RefreshProfileList(safeName);
+                }
+            }
+
+            GUILayout.Space(8f);
+            if (GUILayout.Button("Reset Defaults", _disableSmallButtonStyle, GUILayout.Width(118f), GUILayout.Height(25f)))
+            {
+                DispatchAdminCommandDirect(AdminCommandType.ManageProfile, "reset", string.Empty);
+                RefreshProfileList();
+            }
+
+            GUILayout.FlexibleSpace();
+            GUILayout.EndHorizontal();
+
+            GUILayout.Space(3f);
+            GUILayout.BeginHorizontal();
+            GUILayout.Label("Saved Profiles:", _smallStyle, GUILayout.Width(84f));
+            bool hasProfiles = _cachedProfiles.Count > 0;
+            string selectedProfile = (hasProfiles && _selectedProfileIndex >= 0 && _selectedProfileIndex < _cachedProfiles.Count)
+                ? _cachedProfiles[_selectedProfileIndex]
+                : string.Empty;
+
+            if (_cachedProfileSelIdx != _selectedProfileIndex ||
+                _cachedProfileSelCount != _cachedProfiles.Count ||
+                !string.Equals(_cachedProfileSelName, selectedProfile, StringComparison.Ordinal))
+            {
+                _cachedProfileSelIdx = _selectedProfileIndex;
+                _cachedProfileSelCount = _cachedProfiles.Count;
+                _cachedProfileSelName = selectedProfile;
+                _cachedProfileSelLabel = hasProfiles
+                    ? $"<b>{TttTextSanitizer.SanitizeRichText(selectedProfile, 26)}</b> <color=#99AABB>({_selectedProfileIndex + 1}/{_cachedProfiles.Count})</color>"
+                    : "<color=#8FA0B8>(No saved profiles)</color>";
+            }
+
+            GUI.enabled = isAdmin && hasProfiles;
+            if (GUILayout.Button("<", _buttonStyle, GUILayout.Width(28f), GUILayout.Height(25f)))
+            {
+                _selectedProfileIndex = (_selectedProfileIndex - 1 + _cachedProfiles.Count) % _cachedProfiles.Count;
+            }
+
+            GUI.enabled = prevGui;
+            GUILayout.Label(_cachedProfileSelLabel, _stepperValueStyle, GUILayout.Width(210f), GUILayout.Height(25f));
+
+            GUI.enabled = isAdmin && hasProfiles;
+            if (GUILayout.Button(">", _buttonStyle, GUILayout.Width(28f), GUILayout.Height(25f)))
+            {
+                _selectedProfileIndex = (_selectedProfileIndex + 1) % _cachedProfiles.Count;
+            }
+
+            if (GUILayout.Button("Load", _activeButtonStyle, GUILayout.Width(72f), GUILayout.Height(25f)) && !string.IsNullOrEmpty(selectedProfile))
+            {
+                DispatchAdminCommandDirect(AdminCommandType.ManageProfile, "load", selectedProfile);
+            }
+
+            GUI.enabled = isAdmin;
+            if (GUILayout.Button("Refresh", _buttonStyle, GUILayout.Width(72f), GUILayout.Height(25f)))
+            {
+                RefreshProfileList();
+            }
+
+            GUILayout.FlexibleSpace();
+            GUI.enabled = prevGui;
+            GUILayout.EndHorizontal();
             GUILayout.EndVertical();
             GUILayout.Space(6f);
 
-            // 3. Game Mode
+            // 3. Live Balance Studio (Steppers & Rule Toggles)
+            RenderLiveBalanceStudioSection(cfg, isAdmin, prevGui);
+            GUILayout.Space(6f);
+
+            // 4. Game Mode
             GUILayout.BeginVertical(_sectionStyle);
             TttGameMode activeMode = sessionActive ? roundState.ActiveMode : cfg.ActiveGameMode;
-            GUILayout.Label($"3. Game Mode   <color=#99C2FF>(Active: {TttHudOverlay.FormatGameModeName(activeMode)})</color>", _sectionHeaderStyle);
+            if (_cachedMode != activeMode)
+            {
+                _cachedMode = activeMode;
+                _cachedModeHeader = $"4. Game Mode   <color=#99C2FF>(Active: {TttHudOverlay.FormatGameModeName(activeMode)})</color>";
+            }
+            GUILayout.Label(_cachedModeHeader, _sectionHeaderStyle);
             GUI.enabled = isAdmin;
             for (int row = 0; row < 2; row++)
             {
@@ -765,8 +1198,7 @@ namespace ValheimTTT.UI
 
                     var opt = GameModeOptions[idx];
                     bool isCurrent = activeMode == opt.Mode;
-                    string btnLabel = isCurrent ? $"★ {opt.Label}" : opt.Label;
-                    if (GUILayout.Button(btnLabel, isCurrent ? _activeButtonStyle : _buttonStyle, GUILayout.Height(28f)))
+                    if (GUILayout.Button(isCurrent ? opt.ActiveLabel : opt.Label, isCurrent ? _activeButtonStyle : _buttonStyle, GUILayout.Height(28f)))
                     {
                         RunChatCommand($"/ttt mode {opt.CommandArg}");
                     }
@@ -777,36 +1209,53 @@ namespace ValheimTTT.UI
             GUILayout.EndVertical();
             GUILayout.Space(6f);
 
-            // 4. Chaos Mutator
+            // 5. Chaos Mutators (Multi-Flag Toggles)
             GUILayout.BeginVertical(_sectionStyle);
             RoundMutator activeMutator = sessionActive && roundState.ActiveMutators != RoundMutator.None
                 ? roundState.ActiveMutators
                 : cfg.ActiveMutator;
-            string mutDesc = activeMutator == RoundMutator.None
-                ? "None"
-                : TttHudOverlay.FormatMutatorsLabel(activeMutator);
-            GUILayout.Label($"4. Chaos Mutator   <color=#FF9955>(Active: {mutDesc})</color>", _sectionHeaderStyle);
+            if (_cachedMutator != activeMutator)
+            {
+                _cachedMutator = activeMutator;
+                string mutDesc = activeMutator == RoundMutator.None
+                    ? "None"
+                    : TttHudOverlay.FormatMutatorsLabel(activeMutator);
+                _cachedMutatorHeader = $"5. Chaos Mutators (Multi-Toggle)   <color=#FF9955>(Active: {mutDesc})</color>";
+            }
+
+            GUILayout.BeginHorizontal();
+            GUILayout.Label(_cachedMutatorHeader, _sectionHeaderStyle);
+            GUILayout.FlexibleSpace();
             GUI.enabled = isAdmin;
-            int mutatorRows = (MutatorOptions.Length + 2) / 3;
+            if (GUILayout.Button(
+                    "Clear Mutators",
+                    activeMutator != RoundMutator.None ? _disableSmallButtonStyle : _buttonStyle,
+                    GUILayout.Width(124f),
+                    GUILayout.Height(24f)))
+            {
+                DispatchAdminCommandDirect(AdminCommandType.SetMutator, "None", string.Empty);
+            }
+            GUILayout.EndHorizontal();
+
+            GUILayout.Space(4f);
+            int mutatorRows = (MutatorOptions.Length + 3) / 4;
             for (int row = 0; row < mutatorRows; row++)
             {
                 GUILayout.BeginHorizontal();
-                for (int col = 0; col < 3; col++)
+                for (int col = 0; col < 4; col++)
                 {
-                    int idx = row * 3 + col;
+                    int idx = row * 4 + col;
                     if (idx >= MutatorOptions.Length)
                     {
                         break;
                     }
 
                     var opt = MutatorOptions[idx];
-                    bool isCurrent = opt.Mutator == RoundMutator.None
-                        ? activeMutator == RoundMutator.None
-                        : (activeMutator & opt.Mutator) != 0;
-                    string btnLabel = isCurrent ? $"★ {opt.Label}" : opt.Label;
-                    if (GUILayout.Button(btnLabel, isCurrent ? _activeButtonStyle : _buttonStyle, GUILayout.Height(28f)))
+                    bool isCurrent = (activeMutator & opt.Mutator) != 0;
+                    if (GUILayout.Button(isCurrent ? opt.ActiveLabel : opt.Label, isCurrent ? _activeButtonStyle : _buttonStyle, GUILayout.Height(28f)))
                     {
-                        RunChatCommand($"/ttt mutator {opt.CommandArg}");
+                        RoundMutator toggled = activeMutator ^ opt.Mutator;
+                        DispatchAdminCommandDirect(AdminCommandType.SetMutator, FormatMutatorFlagsArg(toggled), string.Empty);
                     }
                 }
                 GUILayout.EndHorizontal();
@@ -815,26 +1264,47 @@ namespace ValheimTTT.UI
             GUILayout.EndVertical();
             GUILayout.Space(6f);
 
-            // 5. Sky Arena
+            // 6. Sky Arena (Dynamic Blueprint Discovery)
+            if (_cachedArenas.Count == 0)
+            {
+                RefreshArenaList();
+            }
+
             GUILayout.BeginVertical(_sectionStyle);
             string activeArena = string.IsNullOrWhiteSpace(cfg.ActiveArenaName) ? "FjordKeep" : cfg.ActiveArenaName;
-            GUILayout.Label($"5. Sky Arena   <color=#4CC3FF>(Active: {TttTextSanitizer.SanitizeRichText(activeArena, 32)})</color>", _sectionHeaderStyle);
+            if (!string.Equals(_cachedArenaKey, activeArena, StringComparison.Ordinal))
+            {
+                _cachedArenaKey = activeArena;
+                _cachedArenaHeader =
+                    $"6. Sky Arena   <color=#4CC3FF>(Active: {TttTextSanitizer.SanitizeRichText(activeArena, 32)})</color>";
+            }
+
+            GUILayout.BeginHorizontal();
+            GUILayout.Label(_cachedArenaHeader, _sectionHeaderStyle);
+            GUILayout.FlexibleSpace();
             GUI.enabled = isAdmin;
-            for (int row = 0; row < 2; row++)
+            if (GUILayout.Button("Refresh Arenas", _buttonStyle, GUILayout.Width(124f), GUILayout.Height(24f)))
+            {
+                RefreshArenaList();
+            }
+            GUILayout.EndHorizontal();
+
+            GUILayout.Space(4f);
+            int arenaRows = (_cachedArenas.Count + 2) / 3;
+            for (int row = 0; row < arenaRows; row++)
             {
                 GUILayout.BeginHorizontal();
                 for (int col = 0; col < 3; col++)
                 {
                     int idx = row * 3 + col;
-                    if (idx >= ArenaOptions.Length)
+                    if (idx >= _cachedArenas.Count)
                     {
                         break;
                     }
 
-                    var opt = ArenaOptions[idx];
+                    ArenaButtonEntry opt = _cachedArenas[idx];
                     bool isCurrent = string.Equals(activeArena, opt.ArenaId, StringComparison.OrdinalIgnoreCase);
-                    string btnLabel = isCurrent ? $"★ {opt.Label}" : opt.Label;
-                    if (GUILayout.Button(btnLabel, isCurrent ? _activeButtonStyle : _buttonStyle, GUILayout.Height(28f)))
+                    if (GUILayout.Button(isCurrent ? opt.ActiveLabel : opt.Label, isCurrent ? _activeButtonStyle : _buttonStyle, GUILayout.Height(28f)))
                     {
                         RunChatCommand($"/ttt map {opt.ArenaId}");
                     }
@@ -845,57 +1315,74 @@ namespace ValheimTTT.UI
             GUILayout.EndVertical();
             GUILayout.Space(6f);
 
-            // 6. Custom Roles & Sabotage Events
+            // 7. Custom Roles & Sabotage Events
             GUILayout.BeginVertical(_sectionStyle);
-            string extraMasterTag = cfg.ExtraRolesEnabled
-                ? "<color=#55FF66>Extra Roles Pool: ON</color>"
-                : "<color=#FFA64D>Extra Roles Pool: OFF</color>";
             int eclipseDur = Mathf.RoundToInt(cfg.EclipseDurationSeconds > 0f ? cfg.EclipseDurationSeconds : 20f);
             int eclipseCd = Mathf.RoundToInt(cfg.EclipseCooldownSeconds > 0f ? cfg.EclipseCooldownSeconds : 60f);
             GUILayout.BeginHorizontal();
-            GUILayout.Label($"6. Custom Roles & Sabotage Events   ({extraMasterTag})", _sectionHeaderStyle);
+            GUILayout.Label(
+                cfg.ExtraRolesEnabled
+                    ? "7. Custom Roles & Sabotage Events   (<color=#55FF66>Extra Roles Pool: ON</color>)"
+                    : "7. Custom Roles & Sabotage Events   (<color=#FFA64D>Extra Roles Pool: OFF</color>)",
+                _sectionHeaderStyle);
             GUILayout.FlexibleSpace();
             GUI.enabled = isAdmin;
-            string masterBtn = cfg.ExtraRolesEnabled ? "Extra Roles: ON" : "Extra Roles: OFF";
-            if (GUILayout.Button(masterBtn, cfg.ExtraRolesEnabled ? _activeButtonStyle : _buttonStyle, GUILayout.Width(145f), GUILayout.Height(24f)))
+            if (GUILayout.Button(
+                    cfg.ExtraRolesEnabled ? "Extra Roles: ON" : "Extra Roles: OFF",
+                    cfg.ExtraRolesEnabled ? _activeButtonStyle : _buttonStyle,
+                    GUILayout.Width(145f),
+                    GUILayout.Height(24f)))
             {
-                RunChatCommand($"/ttt config set EnableExtraRoles {(!cfg.ExtraRolesEnabled ? "true" : "false")}");
+                RunChatCommand(cfg.ExtraRolesEnabled ? "/ttt config set EnableExtraRoles false" : "/ttt config set EnableExtraRoles true");
             }
             GUILayout.EndHorizontal();
 
             GUILayout.Space(4f);
             GUILayout.BeginHorizontal();
-            DrawConfigToggleButton("Jester", "EnableRoleJester", cfg.EnableRoleJester);
-            DrawConfigToggleButton("Glitch", "EnableRoleGlitch", cfg.EnableRoleGlitch);
-            DrawConfigToggleButton("Phantom", "EnableRolePhantom", cfg.EnableRolePhantom);
-            DrawConfigToggleButton("Swapper", "EnableRoleSwapper", cfg.EnableRoleSwapper);
+            DrawConfigToggleButton("Jester: <color=#66FF88>ON</color>", "Jester: <color=#BBBBBB>OFF</color>", "EnableRoleJester", cfg.EnableRoleJester);
+            DrawConfigToggleButton("Glitch: <color=#66FF88>ON</color>", "Glitch: <color=#BBBBBB>OFF</color>", "EnableRoleGlitch", cfg.EnableRoleGlitch);
+            DrawConfigToggleButton("Phantom: <color=#66FF88>ON</color>", "Phantom: <color=#BBBBBB>OFF</color>", "EnableRolePhantom", cfg.EnableRolePhantom);
+            DrawConfigToggleButton("Swapper: <color=#66FF88>ON</color>", "Swapper: <color=#BBBBBB>OFF</color>", "EnableRoleSwapper", cfg.EnableRoleSwapper);
             GUILayout.EndHorizontal();
 
             GUILayout.BeginHorizontal();
-            DrawConfigToggleButton("Deputy", "EnableRoleDeputy", cfg.EnableRoleDeputy);
-            DrawConfigToggleButton("Medium", "EnableRoleMedium", cfg.EnableRoleMedium);
-            DrawConfigToggleButton("Jackal", "EnableRoleJackal", cfg.EnableRoleJackal);
+            DrawConfigToggleButton("Deputy: <color=#66FF88>ON</color>", "Deputy: <color=#BBBBBB>OFF</color>", "EnableRoleDeputy", cfg.EnableRoleDeputy);
+            DrawConfigToggleButton("Medium: <color=#66FF88>ON</color>", "Medium: <color=#BBBBBB>OFF</color>", "EnableRoleMedium", cfg.EnableRoleMedium);
+            DrawConfigToggleButton("Jackal: <color=#66FF88>ON</color>", "Jackal: <color=#BBBBBB>OFF</color>", "EnableRoleJackal", cfg.EnableRoleJackal);
             GUILayout.EndHorizontal();
 
             GUILayout.BeginHorizontal();
-            DrawConfigToggleButton("Sabotage Events (Eclipse)", "EnableSabotageEvents", cfg.EnableSabotageEvents);
-            DrawConfigToggleButton("Mead Hall Feast", "EnableMeadHallFeast", TttEffectiveConfig.EnableMeadHallFeast);
+            DrawConfigToggleButton("Sabotage Events (Eclipse): <color=#66FF88>ON</color>", "Sabotage Events (Eclipse): <color=#BBBBBB>OFF</color>", "EnableSabotageEvents", cfg.EnableSabotageEvents);
+            DrawConfigToggleButton("Mead Hall Feast: <color=#66FF88>ON</color>", "Mead Hall Feast: <color=#BBBBBB>OFF</color>", "EnableMeadHallFeast", TttEffectiveConfig.EnableMeadHallFeast);
             GUILayout.EndHorizontal();
 
             GUI.enabled = prevGui;
-            GUILayout.Label(
-                $"<color=#CCCCCC>Fenrir Eclipse Blackout: {eclipseDur}s duration / {eclipseCd}s global cooldown. Mead Hall Feast spawns interactive arena Mead Kegs & enables Loki's Venom-Laced Mead.</color>",
-                _smallStyle);
+            if (_cachedEclipseDur != eclipseDur || _cachedEclipseCd != eclipseCd)
+            {
+                _cachedEclipseDur = eclipseDur;
+                _cachedEclipseCd = eclipseCd;
+                _cachedSabotageFooter =
+                    $"<color=#CCCCCC>Fenrir Eclipse Blackout: {eclipseDur}s duration / {eclipseCd}s global cooldown. Mead Hall Feast spawns interactive arena Mead Kegs & enables Loki's Venom-Laced Mead.</color>";
+            }
+            GUILayout.Label(_cachedSabotageFooter, _smallStyle);
             GUILayout.EndVertical();
             GUILayout.Space(6f);
 
-            // 7. Bots, Lobby & Round Controls
+            // 8. Bots, Lobby & Round Controls
             GUILayout.BeginVertical(_sectionStyle);
             int botCount = Math.Max(0, cfg.BotCount);
             int minPlayers = Mathf.Clamp(cfg.MinPlayers, 2, 32);
             bool botCombat = TttConfig.Instance?.BotCombatInClassic.Value ?? false;
 
-            GUILayout.Label($"7. Bots, Lobby & Round Flow   <color=#99C2FF>(Active Bots: {botCount} | MinPlayers: {minPlayers})</color>", _sectionHeaderStyle);
+            if (_cachedBotCount != botCount || _cachedMinPlayers != minPlayers)
+            {
+                _cachedBotCount = botCount;
+                _cachedMinPlayers = minPlayers;
+                _cachedBotsHeader = $"8. Bots, Lobby & Round Flow   <color=#99C2FF>(Active Bots: {botCount} | MinPlayers: {minPlayers})</color>";
+                _cachedMinPlayersLabel = $"<b>MinPlayers: {minPlayers}</b>";
+            }
+
+            GUILayout.Label(_cachedBotsHeader, _sectionHeaderStyle);
             GUI.enabled = isAdmin;
 
             GUILayout.BeginHorizontal();
@@ -918,7 +1405,7 @@ namespace ValheimTTT.UI
             {
                 RunChatCommand($"/ttt config set MinPlayers {Math.Max(2, minPlayers - 1)}");
             }
-            GUILayout.Label($"<b>MinPlayers: {minPlayers}</b>", _bodyStyle, GUILayout.Width(108f));
+            GUILayout.Label(_cachedMinPlayersLabel, _bodyStyle, GUILayout.Width(108f));
             if (GUILayout.Button("+", _buttonStyle, GUILayout.Width(32f), GUILayout.Height(30f)))
             {
                 RunChatCommand($"/ttt config set MinPlayers {Math.Min(32, minPlayers + 1)}");
@@ -928,23 +1415,26 @@ namespace ValheimTTT.UI
             GUILayout.Space(6f);
 
             GUILayout.BeginHorizontal();
-            string botCombatLabel = botCombat ? "Bot Combat in Classic: ON" : "Bot Combat in Classic: OFF";
-            if (GUILayout.Button(botCombatLabel, botCombat ? _activeButtonStyle : _buttonStyle, GUILayout.Height(30f)))
+            if (GUILayout.Button(
+                    botCombat ? "Bot Combat in Classic: ON" : "Bot Combat in Classic: OFF",
+                    botCombat ? _activeButtonStyle : _buttonStyle,
+                    GUILayout.Height(30f)))
             {
-                RunChatCommand($"/ttt config set BotCombatInClassic {(!botCombat ? "true" : "false")}");
+                RunChatCommand(botCombat ? "/ttt config set BotCombatInClassic false" : "/ttt config set BotCombatInClassic true");
             }
 
             if (GUILayout.Button("Start / Restart Round", _enableButtonStyle, GUILayout.Height(30f)))
             {
-                _roundPaused = false;
                 RunChatCommand("/ttt round restart");
             }
 
-            string pauseLabel = _roundPaused ? "Resume Round" : "Pause Round";
-            if (GUILayout.Button(pauseLabel, _roundPaused ? _activeButtonStyle : _buttonStyle, GUILayout.Height(30f)))
+            bool roundPaused = cfg.RoundPaused;
+            if (GUILayout.Button(
+                    roundPaused ? "Resume Round" : "Pause Round",
+                    roundPaused ? _activeButtonStyle : _buttonStyle,
+                    GUILayout.Height(30f)))
             {
-                _roundPaused = !_roundPaused;
-                RunChatCommand(_roundPaused ? "/ttt round pause" : "/ttt round resume");
+                RunChatCommand(roundPaused ? "/ttt round resume" : "/ttt round pause");
             }
             GUILayout.EndHorizontal();
 
@@ -952,6 +1442,164 @@ namespace ValheimTTT.UI
             GUILayout.EndVertical();
 
             GUILayout.EndScrollView();
+        }
+
+        private void RenderLiveBalanceStudioSection(TttConfigSnapshotPacket cfg, bool isAdmin, bool prevGui)
+        {
+            int prepSec = Mathf.Clamp(Mathf.RoundToInt(cfg.PrepSeconds), 3, 120);
+            int roundSec = Mathf.Clamp(Mathf.RoundToInt(cfg.RoundSeconds), 30, 1200);
+            float traitorRatio = cfg.TraitorRatio > 0.001f ? cfg.TraitorRatio : 0.25f;
+            int traitorRatioPct = Mathf.Clamp(Mathf.RoundToInt(traitorRatio * 100f), 10, 60);
+            int traitorCr = Mathf.Clamp(cfg.TraitorStartingCredits, 0, 10);
+            int detectiveCr = Mathf.Clamp(cfg.DetectiveStartingCredits, 0, 10);
+            float dmgMult = cfg.WeaponDamageMultiplier > 0.001f ? cfg.WeaponDamageMultiplier : 1.0f;
+            int dmgMultHundredths = Mathf.Clamp(Mathf.RoundToInt(dmgMult * 100f), 25, 300);
+            float hsMult = cfg.HeadshotMultiplier > 0.001f ? cfg.HeadshotMultiplier : 2.0f;
+            int hsMultHundredths = Mathf.Clamp(Mathf.RoundToInt(hsMult * 100f), 100, 300);
+            int armorVal = Mathf.Clamp(Mathf.RoundToInt(cfg.BodyArmorValue), 0, 50);
+            bool spectatorsSeeAllRoles = TttConfig.Instance?.SpectatorsSeeAllRoles.Value ?? false;
+
+            if (_cachedPrepSec != prepSec)
+            {
+                _cachedPrepSec = prepSec;
+                _cachedPrepLabel = $"Prep: <b>{prepSec}s</b>";
+            }
+
+            if (_cachedRoundSec != roundSec)
+            {
+                _cachedRoundSec = roundSec;
+                _cachedRoundLabel = $"Round: <b>{roundSec}s</b>";
+            }
+
+            if (_cachedTraitorRatioPct != traitorRatioPct)
+            {
+                _cachedTraitorRatioPct = traitorRatioPct;
+                _cachedTraitorRatioLabel = $"Traitor Ratio: <b>{traitorRatioPct}%</b>";
+            }
+
+            if (_cachedTraitorCr != traitorCr)
+            {
+                _cachedTraitorCr = traitorCr;
+                _cachedTraitorCrLabel = $"Traitor CR: <b>{traitorCr}</b>";
+            }
+
+            if (_cachedDetectiveCr != detectiveCr)
+            {
+                _cachedDetectiveCr = detectiveCr;
+                _cachedDetectiveCrLabel = $"Detective CR: <b>{detectiveCr}</b>";
+            }
+
+            if (_cachedDmgMultHundredths != dmgMultHundredths)
+            {
+                _cachedDmgMultHundredths = dmgMultHundredths;
+                _cachedDmgMultLabel = $"Weapon Dmg: <b>{(dmgMultHundredths / 100f).ToString("0.00", CultureInfo.InvariantCulture)}x</b>";
+            }
+
+            if (_cachedHsMultHundredths != hsMultHundredths)
+            {
+                _cachedHsMultHundredths = hsMultHundredths;
+                _cachedHsMultLabel = $"Headshot: <b>{(hsMultHundredths / 100f).ToString("0.00", CultureInfo.InvariantCulture)}x</b>";
+            }
+
+            if (_cachedArmorVal != armorVal)
+            {
+                _cachedArmorVal = armorVal;
+                _cachedArmorLabel = $"Body Armor: <b>{armorVal}</b>";
+            }
+
+            GUILayout.BeginVertical(_sectionStyle);
+            GUILayout.Label("3. Live Balance Studio (Real-Time Server Tuning)", _sectionHeaderStyle);
+            GUI.enabled = isAdmin;
+
+            // Row 1: Timers & Haste
+            GUILayout.BeginHorizontal();
+            DrawIntStepper(_cachedPrepLabel, "PrepSeconds", prepSec, -5, 5, 3, 120);
+            GUILayout.Space(8f);
+            DrawIntStepper(_cachedRoundLabel, "RoundSeconds", roundSec, -30, 30, 30, 1200);
+            GUILayout.Space(8f);
+            DrawConfigToggleButton("Haste Mode: <color=#66FF88>ON</color>", "Haste Mode: <color=#BBBBBB>OFF</color>", "HasteEnabled", cfg.HasteEnabled);
+            GUILayout.EndHorizontal();
+
+            GUILayout.Space(4f);
+
+            // Row 2: Role Ratio & Starting Credits
+            GUILayout.BeginHorizontal();
+            DrawFloatStepper(_cachedTraitorRatioLabel, "TraitorRatio", traitorRatio, -0.05f, 0.05f, 0.10f, 0.60f);
+            GUILayout.Space(8f);
+            DrawIntStepper(_cachedTraitorCrLabel, "TraitorStartingCredits", traitorCr, -1, 1, 0, 10);
+            GUILayout.Space(8f);
+            DrawIntStepper(_cachedDetectiveCrLabel, "DetectiveStartingCredits", detectiveCr, -1, 1, 0, 10);
+            GUILayout.EndHorizontal();
+
+            GUILayout.Space(4f);
+
+            // Row 3: Combat Multipliers & Armor
+            GUILayout.BeginHorizontal();
+            DrawFloatStepper(_cachedDmgMultLabel, "WeaponDamageMultiplier", dmgMult, -0.10f, 0.10f, 0.25f, 3.00f);
+            GUILayout.Space(8f);
+            DrawFloatStepper(_cachedHsMultLabel, "HeadshotMultiplier", hsMult, -0.10f, 0.10f, 1.00f, 3.00f);
+            GUILayout.Space(8f);
+            DrawIntStepper(_cachedArmorLabel, "BodyArmorValue", armorVal, -5, 5, 0, 50);
+            GUILayout.EndHorizontal();
+
+            GUILayout.Space(4f);
+
+            // Row 4: Match & Social Rules
+            GUILayout.BeginHorizontal();
+            bool detectiveOnly = cfg.CorpseConfirmMode == CorpseConfirmMode.DetectiveOnly;
+            if (GUILayout.Button(
+                    detectiveOnly
+                        ? "Corpse Confirm: <color=#3B9EFF>DetectiveOnly</color>"
+                        : "Corpse Confirm: <color=#66FF88>Anyone</color>",
+                    detectiveOnly ? _activeButtonStyle : _buttonStyle,
+                    GUILayout.Height(26f)))
+            {
+                RunChatCommand(detectiveOnly
+                    ? "/ttt config set CorpseConfirmMode Anyone"
+                    : "/ttt config set CorpseConfirmMode DetectiveOnly");
+            }
+
+            DrawConfigToggleButton("Post-Round PvP: <color=#66FF88>ON</color>", "Post-Round PvP: <color=#BBBBBB>OFF</color>", "PostRoundPvpEnabled", cfg.PostRoundPvpEnabled);
+            DrawConfigToggleButton("Prep All-Talk: <color=#66FF88>ON</color>", "Prep All-Talk: <color=#BBBBBB>OFF</color>", "PrepAllTalkEnabled", cfg.PrepAllTalkEnabled);
+            DrawConfigToggleButton("Spec See Roles: <color=#66FF88>ON</color>", "Spec See Roles: <color=#BBBBBB>OFF</color>", "SpectatorsSeeAllRoles", spectatorsSeeAllRoles);
+            GUILayout.EndHorizontal();
+
+            GUI.enabled = prevGui;
+            GUILayout.EndVertical();
+        }
+
+        private void DrawIntStepper(string cachedLabel, string configKey, int currentValue, int stepDown, int stepUp, int minVal, int maxVal)
+        {
+            if (GUILayout.Button("-", _buttonStyle, GUILayout.Width(28f), GUILayout.Height(26f)))
+            {
+                int next = Mathf.Clamp(currentValue + stepDown, minVal, maxVal);
+                RunChatCommand($"/ttt config set {configKey} {next.ToString(CultureInfo.InvariantCulture)}");
+            }
+
+            GUILayout.Label(cachedLabel, _stepperValueStyle, GUILayout.Width(138f), GUILayout.Height(26f));
+
+            if (GUILayout.Button("+", _buttonStyle, GUILayout.Width(28f), GUILayout.Height(26f)))
+            {
+                int next = Mathf.Clamp(currentValue + stepUp, minVal, maxVal);
+                RunChatCommand($"/ttt config set {configKey} {next.ToString(CultureInfo.InvariantCulture)}");
+            }
+        }
+
+        private void DrawFloatStepper(string cachedLabel, string configKey, float currentValue, float stepDown, float stepUp, float minVal, float maxVal)
+        {
+            if (GUILayout.Button("-", _buttonStyle, GUILayout.Width(28f), GUILayout.Height(26f)))
+            {
+                float next = (float)Math.Round(Mathf.Clamp(currentValue + stepDown, minVal, maxVal), 2);
+                RunChatCommand($"/ttt config set {configKey} {next.ToString("0.00", CultureInfo.InvariantCulture)}");
+            }
+
+            GUILayout.Label(cachedLabel, _stepperValueStyle, GUILayout.Width(138f), GUILayout.Height(26f));
+
+            if (GUILayout.Button("+", _buttonStyle, GUILayout.Width(28f), GUILayout.Height(26f)))
+            {
+                float next = (float)Math.Round(Mathf.Clamp(currentValue + stepUp, minVal, maxVal), 2);
+                RunChatCommand($"/ttt config set {configKey} {next.ToString("0.00", CultureInfo.InvariantCulture)}");
+            }
         }
 
         private void RenderRoleGuideTab()
@@ -985,13 +1633,13 @@ namespace ValheimTTT.UI
             GUILayout.Label("Norse Equipment Gadgets & Valheim Chaos Mutators", _sectionHeaderStyle);
             GUILayout.Space(4f);
             GUILayout.Label(
-                "<color=#4CC3FF><b>• Hugin's Ward Stone</b></color> <color=#8FA0B8>[Detective Shop]</color> — Deploy a runic proximity ward; alerts the Detective (<color=#4CC3FF>[WARD TRIGGERED]</color>) when any non-Detective enters its radius.",
+                "<color=#4CC3FF><b>• Hugin's Ward Stone</b></color> <color=#8FA0B8>[Detective Shop]</color> — Deploy a runic ward that detects violence and corpse tampering within 14m, alerting the Detective (<color=#4CC3FF>[WARD]</color>). Traitors and Jackals can shatter it with [E].",
                 _smallStyle);
             GUILayout.Label(
                 "<color=#AAFF44><b>• Loki's Venom-Laced Mead</b></color> <color=#8FA0B8>[Traitor Shop — Mead Hall Feast]</color> — Lace an arena Mead Keg or place a rigged tankard trap that deals lethal delayed venom to drinkers.",
                 _smallStyle);
             GUILayout.Label(
-                "<color=#66D2FF><b>• Odin's Raven Horn</b></color> <color=#8FA0B8>[Detective / Traitor Shop]</color> — Release a scouting raven drone for aerial reconnaissance (enemy nameplates hidden beyond 6m; press RMB or ESC to return).",
+                "<color=#66D2FF><b>• Odin's Raven Horn</b></color> <color=#8FA0B8>[Detective / Jackal]</color> — Release a scouting raven drone for aerial reconnaissance (enemy nameplates hidden beyond 6m; press RMB or ESC to return).",
                 _smallStyle);
             GUILayout.Space(4f);
             GUILayout.Label(
@@ -1001,7 +1649,7 @@ namespace ValheimTTT.UI
                 "<color=#FFD24C><b>• Forsaken Eikthyr Rush</b></color> <color=#8FA0B8>[Chaos Mutator]</color> — Grants every Viking Eikthyr's Forsaken sprint vigor and rapid stamina recovery for fast-paced chases.",
                 _smallStyle);
             GUILayout.Label(
-                "<color=#B48CFF><b>• Draugr Valkyrie Pact</b></color> <color=#8FA0B8>[Chaos Mutator]</color> — Binds the arena in a volatile Norse blood pact with heightened combat stakes and chaotic twists.",
+                "<color=#B48CFF><b>• Draugr Valkyrie Pact</b></color> <color=#8FA0B8>[Chaos Mutator]</color> — Unconfirmed corpses rise after 45s as hostile Draugr Thralls that hunt nearby survivors; confirm or burn bodies to stop the horde!",
                 _smallStyle);
             GUILayout.EndVertical();
 
@@ -1019,7 +1667,7 @@ namespace ValheimTTT.UI
             string disgKey = cfg?.DisguiserKeyLabel ?? "B";
             string calloutKey = cfg?.CalloutWheelKeyLabel ?? "Z";
             string proxKey = cfg?.ProximityPttKeyLabel ?? "V";
-            string radioKey = cfg?.TraitorRadioPttKeyLabel ?? "G";
+            string radioKey = cfg?.TraitorRadioPttKeyLabel ?? "Y";
             string dragKey = cfg?.CorpseDragKeyLabel ?? "H";
             string bagKey = cfg?.CorpseBagKeyLabel ?? "J";
             string invKey = cfg?.InventoryKeyLabel ?? "I";
@@ -1038,21 +1686,28 @@ namespace ValheimTTT.UI
 
             GUILayout.Space(8f);
 
-            // Section C: Voice UDP Diagnostics
+            // Section D: Voice UDP Diagnostics
             GUILayout.BeginVertical(_sectionStyle);
             int udpPort = cfg?.VoiceUdpPort.Value ?? 2458;
-            string voiceColored = TttHudOverlay.FormatVoiceStatusDisplay(TttHudOverlay.CurrentVoiceStatus);
-            GUILayout.Label($"Proximity Voice UDP Status: {voiceColored}   <color=#99AABB>(UDP Port {udpPort})</color>", _sectionHeaderStyle);
-            GUILayout.Label(BuildVoiceTroubleshootingHint(TttHudOverlay.CurrentVoiceStatus, udpPort), _smallStyle);
+            string rawVoice = TttHudOverlay.CurrentVoiceStatus ?? string.Empty;
+            if (!string.Equals(_cachedVoiceStatusRaw, rawVoice, StringComparison.Ordinal) || _cachedVoicePort != udpPort)
+            {
+                _cachedVoiceStatusRaw = rawVoice;
+                _cachedVoicePort = udpPort;
+                string voiceColored = TttHudOverlay.FormatVoiceStatusDisplay(rawVoice);
+                _cachedVoiceHeader = $"Proximity Voice UDP Status: {voiceColored}   <color=#99AABB>(UDP Port {udpPort})</color>";
+                _cachedVoiceHint = BuildVoiceTroubleshootingHint(rawVoice, udpPort);
+            }
+            GUILayout.Label(_cachedVoiceHeader, _sectionHeaderStyle);
+            GUILayout.Label(_cachedVoiceHint, _smallStyle);
             GUILayout.EndVertical();
 
             GUILayout.EndScrollView();
         }
 
-        private void DrawConfigToggleButton(string label, string configKey, bool isOn)
+        private void DrawConfigToggleButton(string labelOn, string labelOff, string configKey, bool isOn)
         {
-            string stateTag = isOn ? "<color=#66FF88>ON</color>" : "<color=#BBBBBB>OFF</color>";
-            if (GUILayout.Button($"{label}: {stateTag}", isOn ? _activeButtonStyle : _buttonStyle, GUILayout.Height(28f)))
+            if (GUILayout.Button(isOn ? labelOn : labelOff, isOn ? _activeButtonStyle : _buttonStyle, GUILayout.Height(26f)))
             {
                 RunChatCommand($"/ttt config set {configKey} {(!isOn ? "true" : "false")}");
             }

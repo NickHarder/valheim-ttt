@@ -5,6 +5,29 @@ All notable changes to **ValheimTTT** are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [3.4.0]
+
+### Added
+- **Live Balance Studio (`WeaponAndGadgetBalance.json` & Named Profiles)**:
+  - Auto-generated, comment-tolerant `BepInEx/config/ValheimTTT/WeaponAndGadgetBalance.json` (`TttBalanceConfig`) with `350ms` debounced `FileSystemWatcher` hot-reload and `DeflateStream`-compressed `TTT_BalanceSync` server→client sync covering per-weapon overrides for all 31 `WeaponStatProfile`s plus gadget, role, and mutator tunables.
+  - Named profile manager (`TttProfileManager`) with `/ttt profile <save|load|list|reset> [name]` and `ttt_profile` console command saving/loading both `.cfg` gameplay rules and balance overrides under `BepInEx/config/ValheimTTT/Profiles/`.
+  - Upgraded `[F6]` Host Setup Wizard with live `[-]`/`[+]` stepper controls (`PrepSeconds`, `RoundSeconds`, `TraitorRatio`, starting credits, `WeaponDamageMultiplier`, `HeadshotMultiplier`, `BodyArmorValue`, `CorpseConfirmMode`, `Haste`, `PostRoundPvp`, `PrepAllTalk`, `SpectatorsSeeAllRoles`), multi-flag Chaos mutator XOR toggles + `[Clear Mutators]`, automatic discovery of custom `.blueprint` arenas in `BepInEx/config/ValheimTTT/Arenas/`, synced server `RoundPaused` state, and an inline Profile Save/Load bar.
+- **Shatterable Hugin's Ward Stone & Enhanced Ward Feedback**:
+  - `TttWardStoneBehaviour` now implements `Interactable` (`[E] Shatter Ward Stone` for Traitors and Jackals, notifying living Detectives `"Your Ward Stone was shattered!"`), while `TttHudOverlay` renders `WardPingPacket.Reason` and plays a subtle 2D UI chime when Detectives are beyond `36m`.
+- **Newly Bound Config Entries**: Bound `HealingStationTickHp`, `NameplateMaxDistance`, and `NameplateMinAimDot` in `TttConfig` and synced them in `TttConfigSnapshotPacket`.
+
+### Changed
+- **Dynamic Anti-Cheat Envelopes (`WeaponStatRegistry`, `HandleRoutedRpcFirewall`, `TttBotManager`)**: Computed melee, ranged, Harpoon (`ComputeMaxAllowedHarpoonDamage`), and `TTT_BotHit` damage & range ceilings dynamically from live `WeaponStatRegistry` profiles so `CompetitiveHardcore` (`646.9`) and `Chaos` (`625.0`) Harpoon headshots and custom JSON weapon overrides never false-clamp or drop.
+- **Lethal Venom-Laced Mead**: Raised default `MeadPoisonDps` to `10.5 HP/s × 10s = 105 HP` so full-HP drinkers must reach a `Runic Healing Station` to survive, cached `PoisonedByMeadBrewerName` across brewer disconnects, cleared poison on Swapper soul-trade, and deduplicated the Healing Station cure chat notice.
+- **Release Verification**: Verified `0` build warnings, `0` errors (`ILRepack` merge), `0` unauthorized `zdo.Set(` writes, and **`3,820 / 3,820`** passing xUnit + Valheim 1.0 `Mono.Cecil` + zero-reflection tests.
+
+### Fixed
+- **Non-Lethal PvP Damage Forwarding**: `HandleRoutedRpcFirewall.ProcessDamageRpc` now calls `RoundStateMachine.RecordDamage(...)` on validated PvP hits so non-lethal damage immediately cancels `OdinRavenScout` and triggers `Hugin's Ward Stone` within `14m`.
+- **Complete Config Snapshot & Preset Sync**: Populated `BotCount` (`ActiveRegularBotCount`), `EnableModeVote`, `ActiveGameMode`, `ActiveMutator`, `ActiveArenaName`, `RoundPaused`, `TraitorRatio`, and starting credits in `BuildCurrentConfigSnapshot()`, fixing `[F6]` `+1 Bot` and Post-Round Mode Vote visibility, and synced all 7 role booleans + sabotage + feast flags in `ApplyPresetToSettings` & `DetectPresetLabel`.
+- **Ashlands Cinder Storm Roof Shelter**: Expanded blueprint roof coverage to `2.6m` half-extents + live upward `Physics.RaycastAll` while excluding porous `iron_grate` and `trapdoor*` pieces.
+- **Draugr Thrall Isolation & Bot Defense**: Excluded Draugr Thralls from Spectator targets, Radar blips, Medium witness counts, and Traitor Testers, enabled regular bots to fight back against Thralls, and despawned active Thralls if `DraugrValkyriePact` is cleared mid-round.
+- **Phantom Haunt, Corpse Badges, Camera Guards & `[F1]` Guide**: Cleared Phantom haunt on corpse burn/consume/destroy, added `Swapper`/`Deputy`/`Jackal`/`Medium` labels to `TttCorpseComponent.FormatRoleBadge`, gated Spectator/Raven mouse input behind open UI modals + sent `CancelRavenScout` on manual Esc/RMB exit, played Raven Horn audio strictly after server validation, and corrected `[F1]` Role Guide descriptions & `"Y"` radio PTT fallback.
+
 ## [3.3.0]
 
 ### Added

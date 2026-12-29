@@ -40,6 +40,13 @@ namespace ValheimTTT.Config
         public static float EclipseDurationSeconds => Current.EclipseDurationSeconds;
         public static float EclipseCooldownSeconds => Current.EclipseCooldownSeconds;
         public static bool EnableMeadHallFeast => Current.EnableMeadHallFeast;
+        public static bool RoundPaused => Current.RoundPaused;
+        public static float TraitorRatio => Current.TraitorRatio;
+        public static int TraitorStartingCredits => Current.TraitorStartingCredits;
+        public static int DetectiveStartingCredits => Current.DetectiveStartingCredits;
+        public static float HealingStationTickHp => Current.HealingStationTickHp;
+        public static float NameplateMaxDistance => Current.NameplateMaxDistance;
+        public static float NameplateMinAimDot => Current.NameplateMinAimDot;
 
         public static event Action<TttConfigSnapshotPacket>? OnEffectiveConfigChanged;
 
@@ -112,7 +119,16 @@ namespace ValheimTTT.Config
 
         private static TttConfigSnapshotPacket CreateDefaultSnapshot()
         {
-            return new TttConfigSnapshotPacket();
+            return new TttConfigSnapshotPacket
+            {
+                RoundPaused = false,
+                TraitorRatio = 0.25f,
+                TraitorStartingCredits = 2,
+                DetectiveStartingCredits = 1,
+                HealingStationTickHp = 10f,
+                NameplateMaxDistance = TttConstants.NameplateMaxDistance,
+                NameplateMinAimDot = TttConstants.NameplateMinAimDot
+            };
         }
 
         private static TttConfigSnapshotPacket CloneSnapshot(TttConfigSnapshotPacket src)
@@ -184,7 +200,11 @@ namespace ValheimTTT.Config
                 EnableSabotageEvents = src.EnableSabotageEvents,
                 EclipseDurationSeconds = src.EclipseDurationSeconds,
                 EclipseCooldownSeconds = src.EclipseCooldownSeconds,
-                EnableMeadHallFeast = src.EnableMeadHallFeast
+                EnableMeadHallFeast = src.EnableMeadHallFeast,
+                RoundPaused = src.RoundPaused,
+                TraitorRatio = src.TraitorRatio,
+                TraitorStartingCredits = src.TraitorStartingCredits,
+                DetectiveStartingCredits = src.DetectiveStartingCredits
             };
         }
 

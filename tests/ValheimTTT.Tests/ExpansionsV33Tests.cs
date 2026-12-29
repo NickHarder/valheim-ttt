@@ -271,15 +271,15 @@ namespace ValheimTTT.Tests
             Assert.True(innocent.IsAlive);
             Assert.Equal(65f, innocent.ShadowHp, 3);
 
-            // First tick fires at t + 8s for 8 HP damage (65 -> 57 HP)
+            // First tick fires at t + 8s for 10.5 HP damage (65 -> 54.5 HP)
             fsm.TickForTest(0.5f);
             Assert.True(innocent.IsAlive);
-            Assert.Equal(57f, innocent.ShadowHp, 3);
+            Assert.Equal(54.5f, innocent.ShadowHp, 3);
 
-            // Second tick at t + 9s deals another 8 HP (57 -> 49 HP)
+            // Second tick at t + 9s deals another 10.5 HP (54.5 -> 44 HP)
             fsm.TickForTest(1.0f);
             Assert.True(innocent.IsAlive);
-            Assert.Equal(49f, innocent.ShadowHp, 3);
+            Assert.Equal(44f, innocent.ShadowHp, 3);
 
             // Subsequent ticks kill the victim and attribute "Venom-Laced Mead" to the brewer
             for (int sec = 0; sec < 8 && innocent.IsAlive; sec++)
@@ -317,7 +317,7 @@ namespace ValheimTTT.Tests
             Assert.Equal(85f, activeVictim.ShadowHp, 3);
 
             fsm.TickForTest(8.0f);
-            Assert.Equal(77f, activeVictim.ShadowHp, 3);
+            Assert.Equal(74.5f, activeVictim.ShadowHp, 3);
 
             Assert.True(fsm.CurePlayerMeadPoison(activeVictim.SteamId));
             Assert.False(fsm.CurePlayerMeadPoison(activeVictim.SteamId));
@@ -330,7 +330,7 @@ namespace ValheimTTT.Tests
             }
 
             Assert.True(activeVictim.IsAlive);
-            Assert.Equal(77f, activeVictim.ShadowHp, 3);
+            Assert.Equal(74.5f, activeVictim.ShadowHp, 3);
 
             // Case 2: Cure during the 8s delay window before first tick
             PlayerSessionState delayedVictim = innocents[1];

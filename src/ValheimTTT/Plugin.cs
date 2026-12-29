@@ -57,6 +57,8 @@ namespace ValheimTTT
         {
             Instance = this;
             TttConfig.Bind(Config);
+            TttBalanceConfig.Initialize();
+            TttBalanceConfig.OnBalanceChanged += HandleServerBalanceChanged;
             Config.SettingChanged += HandleConfigSettingChanged;
             TttSessionGate.OnSessionActivationChanged += HandleSessionActivationChanged;
 
@@ -79,6 +81,8 @@ namespace ValheimTTT
         private void OnDestroy()
         {
             Config.SettingChanged -= HandleConfigSettingChanged;
+            TttBalanceConfig.OnBalanceChanged -= HandleServerBalanceChanged;
+            TttBalanceConfig.DisposeWatcher();
             TttSessionGate.OnSessionActivationChanged -= HandleSessionActivationChanged;
             PrefabManager.OnVanillaPrefabsAvailable -= OnVanillaPrefabsAvailable;
             UnwireServerSubsystems();
@@ -97,6 +101,24 @@ namespace ValheimTTT
             {
                 TttEffectiveConfig.RefreshFromLocalConfig();
             }
+        }
+
+        private static void HandleServerBalanceChanged(TttBalanceData _)
+        {
+            if (ZNet.instance != null && ZNet.instance.IsServer() && TttSessionGate.IsActiveSession)
+            {
+                UnicastRpcBus.BroadcastBalanceSync(TttBalanceConfig.ToCompressedBytes());
+            }
+        }
+
+        private static void HandleClientBalanceSyncReceived(byte[] compressed)
+        {
+            if (ZNet.instance != null && ZNet.instance.IsServer())
+            {
+                return;
+            }
+
+            TttBalanceConfig.ApplyCompressedBytes(compressed);
         }
 
         private void HandleSessionActivationChanged(bool active)
@@ -267,6 +289,7 @@ namespace ValheimTTT
             UnicastRpcBus.OnPhantomReviveReceived += HandleClientPhantomRevive;
             UnicastRpcBus.OnArenaEditorSyncReceived += HandleClientArenaEditorSync;
             UnicastRpcBus.OnConfigSyncReceived += HandleClientConfigSyncReceived;
+            UnicastRpcBus.OnBalanceSyncReceived += HandleClientBalanceSyncReceived;
             UnicastRpcBus.OnMidRoundRespawnReceived += HandleClientMidRoundRespawnReceived;
             UnicastRpcBus.OnModeAuraSyncReceived -= ReticleHealthBracketPatches.UpdateModeAuras;
             UnicastRpcBus.OnModeAuraSyncReceived += ReticleHealthBracketPatches.UpdateModeAuras;
@@ -298,6 +321,7 @@ namespace ValheimTTT
             UnicastRpcBus.OnPhantomReviveReceived -= HandleClientPhantomRevive;
             UnicastRpcBus.OnArenaEditorSyncReceived -= HandleClientArenaEditorSync;
             UnicastRpcBus.OnConfigSyncReceived -= HandleClientConfigSyncReceived;
+            UnicastRpcBus.OnBalanceSyncReceived -= HandleClientBalanceSyncReceived;
             UnicastRpcBus.OnMidRoundRespawnReceived -= HandleClientMidRoundRespawnReceived;
             UnicastRpcBus.OnModeAuraSyncReceived -= ReticleHealthBracketPatches.UpdateModeAuras;
             UnicastRpcBus.OnShardProgressReceived -= TttHudOverlay.UpdateShardProgress;
@@ -1443,6 +1467,7 @@ namespace ValheimTTT
 
                 if (ZNet.instance.IsServer() && TttSessionGate.IsActiveSession)
                 {
+                    TttBalanceConfig.PollPendingReload();
                     RoundStateMachine.Instance.Tick(Time.deltaTime);
                     Instance?.TickRiggedDropsThrottled();
                     Instance?.SyncVoiceServerPlayers(force: false);

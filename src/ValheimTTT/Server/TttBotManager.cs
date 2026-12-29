@@ -4,6 +4,7 @@ using System.Runtime.CompilerServices;
 using UnityEngine;
 using ValheimTTT.Arena;
 using ValheimTTT.Combat;
+using ValheimTTT.Config;
 using ValheimTTT.Core;
 using ValheimTTT.Network;
 
@@ -356,6 +357,21 @@ namespace ValheimTTT.Server
         private bool _rpcSubscribed;
 
         public int ActiveBotCount => _bots.Count;
+        public int ActiveRegularBotCount
+        {
+            get
+            {
+                int count = 0;
+                foreach (BotAgentState b in _bots.Values)
+                {
+                    if (!b.IsDraugrThrall)
+                    {
+                        count++;
+                    }
+                }
+                return count;
+            }
+        }
         public int ActiveDraugrThrallCount
         {
             get
@@ -473,7 +489,8 @@ namespace ValheimTTT.Server
         {
             _ = corpseUid;
             RoundStateMachine fsm = ownerFsm ?? RoundStateMachine.Instance;
-            if (ActiveDraugrThrallCount >= MaxDraugrThralls)
+            int maxThralls = Math.Max(0, TttBalanceConfig.Current.DraugrMaxThralls);
+            if (maxThralls <= 0 || ActiveDraugrThrallCount >= maxThralls)
             {
                 return false;
             }
@@ -709,6 +726,51 @@ namespace ValheimTTT.Server
             }
         }
 
+        public void DespawnAllDraugrThralls()
+        {
+            DespawnAllDraugrThralls(RoundStateMachine.Instance);
+        }
+
+        public void DespawnAllDraugrThralls(RoundStateMachine? ownerFsm)
+        {
+            RoundStateMachine fsm = ownerFsm ?? RoundStateMachine.Instance;
+            bool removedServer = RemoveAllDraugrThralls(fsm);
+            RemoveAllDraugrThrallClientProxies();
+
+            if (removedServer && fsm.CanSendNetwork && HasRemotePeersSafe())
+            {
+                SendBotSyncAllSafe(BuildBotSyncEntries(fsm));
+            }
+        }
+
+        private void RemoveAllDraugrThrallClientProxies()
+        {
+            if (_clientProxyAvatars.Count == 0)
+            {
+                return;
+            }
+
+            if (RoundStateMachine.IsValheimAssemblyAvailable())
+            {
+                DestroyDraugrThrallClientProxyAvatarsSafe();
+                return;
+            }
+
+            _clientSyncStaleScratch.Clear();
+            foreach (ulong sid in _clientProxyAvatars.Keys)
+            {
+                if (IsDraugrThrallSteamId(sid))
+                {
+                    _clientSyncStaleScratch.Add(sid);
+                }
+            }
+
+            for (int i = 0; i < _clientSyncStaleScratch.Count; i++)
+            {
+                _clientProxyAvatars.Remove(_clientSyncStaleScratch[i]);
+            }
+        }
+
         private bool RemoveAllDraugrThralls(RoundStateMachine fsm)
         {
             bool removedAny = false;
@@ -937,7 +999,74 @@ namespace ValheimTTT.Server
                 yawDeg = botAgent.Yaw;
             }
 
-            float damage = Math.Min(pkt.RawDamage, 200f);
+            if (attackerSession != null)
+            {
+                float adx = attackerSession.LastX - bx;
+                float ady = attackerSession.LastY - by;
+                float adz = attackerSession.LastZ - bz;
+                float dist = (float)Math.Sqrt(adx * adx + ady * ady + adz * adz);
+
+                float weaponMaxRange = WeaponStatRegistry.GetServerMaxRangeForWeapon(pkt.WeaponName);
+                bool isRangedCapable = WeaponStatRegistry.IsRangedCapableWeapon(pkt.WeaponName);
+                if (dist > weaponMaxRange + 2.5f)
+                {
+                    return false;
+                }
+
+                if (dist > 6.0f && (!isRangedCapable || !pkt.IsRanged))
+                {
+                    return false;
+                }
+            }
+
+            float maxMeleeDamage = WeaponStatRegistry.ComputeMaxAllowedMeleeDamage(
+                fsm.Settings.WeaponDamageMultiplier,
+                fsm.ActiveGameMode,
+                fsm.ActiveMutators);
+            if (fsm.ActiveGameMode == TttGameMode.Murder &&
+                (attackerSession == null || attackerSession.Role != TttRole.Traitor))
+            {
+                maxMeleeDamage = WeaponStatRegistry.ComputeMaxAllowedMeleeDamage(
+                    fsm.Settings.WeaponDamageMultiplier,
+                    TttGameMode.ClassicTtt,
+                    fsm.ActiveMutators);
+            }
+
+            float maxRangedDamage = WeaponStatRegistry.ComputeMaxAllowedRangedDamage(
+                fsm.Settings.WeaponDamageMultiplier,
+                fsm.Settings.HeadshotMultiplier,
+                fsm.ActiveGameMode,
+                fsm.ActiveMutators);
+            float maxHarpoonDamage = WeaponStatRegistry.ComputeMaxAllowedHarpoonDamage(
+                fsm.Settings.WeaponDamageMultiplier,
+                fsm.Settings.HeadshotMultiplier);
+
+            bool isHarpoonWeapon = !string.IsNullOrWhiteSpace(pkt.WeaponName) &&
+                                   pkt.WeaponName.IndexOf("Harpoon", StringComparison.OrdinalIgnoreCase) >= 0;
+            bool allowHarpoonCap = pkt.IsRanged &&
+                                   ((attackerSession != null && attackerSession.HasHarpoon) ||
+                                    (attackerSession == null && isHarpoonWeapon));
+            bool consumeHarpoon = false;
+
+            float maxAllowedDamage;
+            if (pkt.IsRanged)
+            {
+                if (allowHarpoonCap && (isHarpoonWeapon || pkt.RawDamage > maxRangedDamage))
+                {
+                    maxAllowedDamage = Math.Max(maxRangedDamage, maxHarpoonDamage);
+                    consumeHarpoon = attackerSession != null && attackerSession.HasHarpoon;
+                }
+                else
+                {
+                    maxAllowedDamage = maxRangedDamage;
+                }
+            }
+            else
+            {
+                maxAllowedDamage = maxMeleeDamage;
+            }
+
+            float damage = Math.Min(pkt.RawDamage, maxAllowedDamage);
             string weaponName = !string.IsNullOrWhiteSpace(pkt.WeaponName)
                 ? pkt.WeaponName
                 : (pkt.IsRanged ? "Ranged Shot" : "Melee");
@@ -986,7 +1115,7 @@ namespace ValheimTTT.Server
                         halfSegmentLength: 0.85f,
                         radius: TttConstants.HeadshotRadiusMeters))
                 {
-                    damage *= fsm.Settings.HeadshotMultiplier;
+                    damage = Math.Min(damage * fsm.Settings.HeadshotMultiplier, maxAllowedDamage);
                     ignoreArmor = true;
                 }
             }
@@ -1020,6 +1149,15 @@ namespace ValheimTTT.Server
                             SendStripWeaponToPeerSafe(attackerSession.PeerId, TttShopItemIds.AssassinDagger);
                         }
                     }
+                }
+            }
+
+            if (consumeHarpoon && attackerSession != null)
+            {
+                attackerSession.HasHarpoon = false;
+                if (fsm.CanSendNetwork && !attackerSession.IsBot && attackerSession.PeerId != 0L)
+                {
+                    SendStripWeaponToPeerSafe(attackerSession.PeerId, TttShopItemIds.Harpoon);
                 }
             }
 
@@ -1187,7 +1325,11 @@ namespace ValheimTTT.Server
                 bool hasWitnessedHostile = !agent.IsDraugrThrall &&
                                            agent.WitnessedHostileSteamId != 0UL &&
                                            now <= agent.WitnessedHostileExpireTime;
-                if (isActivePhase && (agent.IsDraugrThrall || ShouldBotEngageCombat(fsm, session) || hasWitnessedHostile))
+                bool hasActiveDraugrThralls = !agent.IsDraugrThrall &&
+                                              ActiveDraugrThrallCount > 0 &&
+                                              !session.Role.IsZeroDamageRole();
+                if (isActivePhase &&
+                    (agent.IsDraugrThrall || ShouldBotEngageCombat(fsm, session) || hasWitnessedHostile || hasActiveDraugrThralls))
                 {
                     PlayerSessionState? hostile = agent.IsDraugrThrall
                         ? FindNearestDraugrThrallTarget(fsm, session.SteamId, agent.PosX, agent.PosY, agent.PosZ, DraugrThrallAggroRangeMeters)
@@ -1246,7 +1388,7 @@ namespace ValheimTTT.Server
                             float scaledDmg = ignoreArmor
                                 ? baseDmg
                                 : baseDmg * Math.Max(0.25f, fsm.Settings.WeaponDamageMultiplier);
-                            if (!agent.IsDraugrThrall)
+                            if (!agent.IsDraugrThrall && !IsDraugrThrallSteamId(hostile.SteamId))
                             {
                                 RecordWitnessedAttack(session.SteamId, hostile.SteamId, hostile.LastX, hostile.LastY, hostile.LastZ, fsm);
                             }
@@ -1485,7 +1627,8 @@ namespace ValheimTTT.Server
                 if (!candidate.IsAlive ||
                     candidate.SteamId == traitorSteamId ||
                     candidate.Role == TttRole.Traitor ||
-                    candidate.Role == TttRole.None)
+                    candidate.Role == TttRole.None ||
+                    IsDraugrThrallSteamId(candidate.SteamId))
                 {
                     continue;
                 }
@@ -1537,10 +1680,11 @@ namespace ValheimTTT.Server
 
             if (!ShouldBotEngageCombat(fsm, bot))
             {
-                return null;
+                return FindNearestDraugrThrallHostile(fsm, bot, agent.PosX, agent.PosY, agent.PosZ, maxRangeMeters);
             }
 
-            // Traitor bots in ClassicTTT/JackalHunt wait until <= 1 non-Traitor witness is within 16m before ambushing.
+            // Traitor bots in ClassicTTT/JackalHunt wait until <= 1 non-Traitor witness is within 16m before ambushing
+            // regular players, while still fighting back against hostile Draugr Thralls.
             if (isClassicFamily && bot.Role == TttRole.Traitor)
             {
                 int nearbyNonTraitors = CountNearbyNonTraitorWitnesses(
@@ -1552,11 +1696,49 @@ namespace ValheimTTT.Server
                     TraitorWitnessRangeMeters);
                 if (nearbyNonTraitors > 1)
                 {
-                    return null;
+                    return FindNearestDraugrThrallHostile(fsm, bot, agent.PosX, agent.PosY, agent.PosZ, maxRangeMeters);
                 }
             }
 
             return FindNearestHostileTarget(fsm, bot, agent.PosX, agent.PosY, agent.PosZ, maxRangeMeters);
+        }
+
+        private static PlayerSessionState? FindNearestDraugrThrallHostile(
+            RoundStateMachine fsm,
+            PlayerSessionState bot,
+            float bx,
+            float by,
+            float bz,
+            float maxRangeMeters)
+        {
+            if (bot.Role.IsZeroDamageRole() || IsDraugrThrallSteamId(bot.SteamId))
+            {
+                return null;
+            }
+
+            float bestDistSq = maxRangeMeters * maxRangeMeters;
+            PlayerSessionState? best = null;
+            foreach (PlayerSessionState candidate in fsm.Sessions.Values)
+            {
+                if (!candidate.IsAlive ||
+                    candidate.SteamId == bot.SteamId ||
+                    !IsDraugrThrallSteamId(candidate.SteamId))
+                {
+                    continue;
+                }
+
+                float dx = candidate.LastX - bx;
+                float dy = candidate.LastY - by;
+                float dz = candidate.LastZ - bz;
+                float distSq = dx * dx + dy * dy + dz * dz;
+                if (distSq <= bestDistSq)
+                {
+                    bestDistSq = distSq;
+                    best = candidate;
+                }
+            }
+
+            return best;
         }
 
         internal static bool ShouldBotEngageCombat(RoundStateMachine fsm, PlayerSessionState botSession)
@@ -1583,14 +1765,24 @@ namespace ValheimTTT.Server
             };
         }
 
-        private static bool IsHostileTarget(RoundStateMachine fsm, PlayerSessionState bot, PlayerSessionState candidate)
+        internal static bool IsHostileTarget(RoundStateMachine fsm, PlayerSessionState bot, PlayerSessionState candidate)
         {
-            if (!candidate.IsAlive || candidate.SteamId == bot.SteamId || candidate.Role == TttRole.None)
+            if (!candidate.IsAlive || candidate.SteamId == bot.SteamId)
             {
                 return false;
             }
 
             if (bot.Role.IsZeroDamageRole())
+            {
+                return false;
+            }
+
+            if (IsDraugrThrallSteamId(candidate.SteamId))
+            {
+                return !IsDraugrThrallSteamId(bot.SteamId);
+            }
+
+            if (candidate.Role == TttRole.None)
             {
                 return false;
             }
@@ -2003,6 +2195,33 @@ namespace ValheimTTT.Server
             }
 
             _clientProxyAvatars.Clear();
+        }
+
+        [MethodImpl(MethodImplOptions.NoInlining)]
+        private void DestroyDraugrThrallClientProxyAvatarsSafe()
+        {
+            _clientSyncStaleScratch.Clear();
+            foreach (ulong sid in _clientProxyAvatars.Keys)
+            {
+                if (IsDraugrThrallSteamId(sid))
+                {
+                    _clientSyncStaleScratch.Add(sid);
+                }
+            }
+
+            for (int i = 0; i < _clientSyncStaleScratch.Count; i++)
+            {
+                ulong sid = _clientSyncStaleScratch[i];
+                if (_clientProxyAvatars.TryGetValue(sid, out object? obj) &&
+                    obj is TttBotAvatar avatar &&
+                    avatar != null &&
+                    avatar.gameObject != null)
+                {
+                    UnityEngine.Object.Destroy(avatar.gameObject);
+                }
+
+                _clientProxyAvatars.Remove(sid);
+            }
         }
 
         [MethodImpl(MethodImplOptions.NoInlining)]

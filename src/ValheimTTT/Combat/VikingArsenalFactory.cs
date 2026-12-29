@@ -481,6 +481,7 @@ namespace ValheimTTT.Combat
             PrefabManager.OnVanillaPrefabsAvailable += OnVanillaPrefabsAvailable;
             ItemManager.OnItemsRegistered += ApplyArsenalStats;
             TttEffectiveConfig.OnEffectiveConfigChanged += HandleEffectiveConfigChanged;
+            TttBalanceConfig.OnBalanceChanged += _ => RefreshArsenalStatsFromEffectiveConfig();
 
             if (ObjectDB.instance != null && ObjectDB.instance.m_items.Count > 0)
             {

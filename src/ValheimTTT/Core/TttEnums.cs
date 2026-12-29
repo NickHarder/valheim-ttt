@@ -189,7 +189,9 @@ namespace ValheimTTT.Core
         TeleporterMark = 2,
         TeleporterWarp = 3,
         OdinRavenScout = 4,
-        DrinkBanquetMead = 5
+        DrinkBanquetMead = 5,
+        ShatterWardStone = 6,
+        CancelRavenScout = 7
     }
 
     public enum AdminCommandType : byte
@@ -211,6 +213,7 @@ namespace ValheimTTT.Core
         ControlRound = 14,
         SetGameMode = 15,
         SetMutator = 16,
-        EnableWorldTtt = 17
+        EnableWorldTtt = 17,
+        ManageProfile = 18
     }
 }

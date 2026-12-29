@@ -329,7 +329,9 @@ namespace ValheimTTT.Server
                 return false;
             }
 
-            if (!fsm.TryGetSession(steamId, out PlayerSessionState activator) || !activator.IsAlive)
+            if (!fsm.TryGetSession(steamId, out PlayerSessionState activator) ||
+                !activator.IsAlive ||
+                TttBotManager.IsDraugrThrallSteamId(activator.SteamId))
             {
                 return false;
             }
@@ -380,7 +382,7 @@ namespace ValheimTTT.Server
 
             foreach (PlayerSessionState s in fsm.Sessions.Values)
             {
-                if (!s.IsAlive)
+                if (!s.IsAlive || TttBotManager.IsDraugrThrallSteamId(s.SteamId))
                 {
                     continue;
                 }

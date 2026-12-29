@@ -63,6 +63,7 @@ namespace ValheimTTT.Core
         public const string SpiritEcho = "TTT_SpiritEcho";
         public const string WardPing = "TTT_WardPing";
         public const string RavenScoutSync = "TTT_RavenScoutSync";
+        public const string BalanceSync = "TTT_BalanceSync";
     }
 
     public static class TttZdoKeys
@@ -129,7 +130,7 @@ namespace ValheimTTT.Core
     {
         public const string PluginGuid = "com.valheimttt.mod";
         public const string PluginName = "ValheimTTT";
-        public const string PluginVersion = "3.3.0";
+        public const string PluginVersion = "3.4.0";
         public const float DefaultArenaCenterX = -4096f;
         public const float DefaultArenaCenterZ = -4096f;
         public const float ArenaElevationY = 5600f;
@@ -225,6 +226,7 @@ namespace ValheimTTT.Core
         public float CryoSlowUntil { get; set; }
         public bool HasDrunkBanquetMead { get; set; }
         public ulong PoisonedByMeadBrewerSteamId { get; set; }
+        public string PoisonedByMeadBrewerName { get; set; } = string.Empty;
         public float MeadPoisonActivateWorldTime { get; set; }
         public float MeadPoisonEndWorldTime { get; set; }
         public float NextMeadPoisonTickWorldTime { get; set; }
@@ -244,6 +246,7 @@ namespace ValheimTTT.Core
             CryoSlowUntil = 0f;
             HasDrunkBanquetMead = false;
             PoisonedByMeadBrewerSteamId = 0UL;
+            PoisonedByMeadBrewerName = string.Empty;
             MeadPoisonActivateWorldTime = 0f;
             MeadPoisonEndWorldTime = 0f;
             NextMeadPoisonTickWorldTime = 0f;
@@ -518,6 +521,10 @@ namespace ValheimTTT.Core
         public float EclipseDurationSeconds { get; set; } = 20f;
         public float EclipseCooldownSeconds { get; set; } = 60f;
         public bool EnableMeadHallFeast { get; set; } = true;
+        public bool RoundPaused { get; set; }
+        public float TraitorRatio { get; set; } = 0.25f;
+        public int TraitorStartingCredits { get; set; } = 2;
+        public int DetectiveStartingCredits { get; set; } = 1;
     }
 
     public sealed class MidRoundRespawnPacket

@@ -687,6 +687,10 @@ namespace ValheimTTT.Death
                 TttRole.Phantom => "<color=#9B7BFF>Phantom</color>",
                 TttRole.Infected => "<color=#55FF66>INFECTED</color>",
                 TttRole.Hunter => "<color=#CC66FF>HUNTER</color>",
+                TttRole.Swapper => "<color=#E066FF>Swapper</color>",
+                TttRole.Deputy => "<color=#55B8FF>Deputy</color>",
+                TttRole.Jackal => "<color=#1CE8B5>Jackal</color>",
+                TttRole.Medium => "<color=#8A7CFF>Medium</color>",
                 _ => "<color=#CCCCCC>Unknown</color>"
             };
         }

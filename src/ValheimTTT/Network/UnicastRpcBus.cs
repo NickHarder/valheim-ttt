@@ -59,6 +59,7 @@ namespace ValheimTTT.Network
         public static event Action<IReadOnlyList<SpiritEchoEntry>>? OnSpiritEchoReceived;
         public static event Action<WardPingPacket>? OnWardPingReceived;
         public static event Action<bool, float, float, float, float>? OnRavenScoutSyncReceived;
+        public static event Action<byte[]>? OnBalanceSyncReceived;
 
         // Server-side events (sender SteamID64 resolved server-side from sender peer ID)
         public static event Action<ulong, int, bool>? OnServerSearchCorpse;
@@ -150,6 +151,7 @@ namespace ValheimTTT.Network
             rpc.Register<ZPackage>(TttRpcNames.SpiritEcho, HandleClientSpiritEcho);
             rpc.Register<ZPackage>(TttRpcNames.WardPing, HandleClientWardPing);
             rpc.Register<ZPackage>(TttRpcNames.RavenScoutSync, HandleClientRavenScoutSync);
+            rpc.Register<ZPackage>(TttRpcNames.BalanceSync, HandleClientBalanceSync);
 
             if (_roundSummaryRpc == null)
             {
@@ -1130,6 +1132,28 @@ namespace ValheimTTT.Network
             pkg.Write(anchorZ);
             pkg.Write(durationSeconds);
             SendToPeer(peerId, TttRpcNames.RavenScoutSync, pkg);
+        }
+
+        public static void SendBalanceSync(long peerId, byte[] compressedBytes)
+        {
+            if (compressedBytes == null || compressedBytes.Length == 0)
+            {
+                return;
+            }
+
+            var pkg = new ZPackage();
+            pkg.Write(compressedBytes);
+            SendToPeer(peerId, TttRpcNames.BalanceSync, pkg);
+        }
+
+        public static void BroadcastBalanceSync(byte[] compressedBytes)
+        {
+            if (compressedBytes == null || compressedBytes.Length == 0)
+            {
+                return;
+            }
+
+            SendBalanceSync(ZRoutedRpc.Everybody, compressedBytes);
         }
 
         // ------------------------------------------------------------------
@@ -2331,6 +2355,27 @@ namespace ValheimTTT.Network
             }
         }
 
+        private static void HandleClientBalanceSync(long sender, ZPackage pkg)
+        {
+            if (!IsFromServer(sender)) return;
+            if (pkg == null) return;
+
+            try
+            {
+                byte[] compressedBytes = pkg.ReadByteArray();
+                if (compressedBytes == null || compressedBytes.Length == 0 || compressedBytes.Length > 262144)
+                {
+                    return;
+                }
+
+                OnBalanceSyncReceived?.Invoke(compressedBytes);
+            }
+            catch (Exception)
+            {
+                // Malformed packet dropped safely.
+            }
+        }
+
         private static void HandleRoundSummaryFallback(long sender, ZPackage pkg)
         {
             if (sender != ZRoutedRpc.instance.GetServerPeerID()) return;
@@ -2636,7 +2681,7 @@ namespace ValheimTTT.Network
             try
             {
                 byte rawEvt = pkg.ReadByte();
-                if (rawEvt > (byte)SpecialGadgetEvent.DrinkBanquetMead)
+                if (rawEvt > (byte)SpecialGadgetEvent.CancelRavenScout)
                 {
                     return;
                 }
@@ -2690,7 +2735,7 @@ namespace ValheimTTT.Network
             try
             {
                 byte rawCmd = pkg.ReadByte();
-                if (rawCmd > (byte)AdminCommandType.EnableWorldTtt)
+                if (rawCmd > (byte)AdminCommandType.ManageProfile)
                 {
                     return;
                 }
@@ -3107,6 +3152,12 @@ namespace ValheimTTT.Network
 
                 // Trailing v3.3 fields: Mead Hall Feast toggle
                 writer.Write(snapshot.EnableMeadHallFeast);
+
+                // Trailing v3.4 fields: pause state, traitor ratio, starting credits
+                writer.Write(snapshot.RoundPaused);
+                writer.Write(snapshot.TraitorRatio);
+                writer.Write(snapshot.TraitorStartingCredits);
+                writer.Write(snapshot.DetectiveStartingCredits);
             }
 
             return stream.ToArray();
@@ -3262,6 +3313,30 @@ namespace ValheimTTT.Network
             if (stream.Position < stream.Length)
             {
                 snapshot.EnableMeadHallFeast = reader.ReadBoolean();
+            }
+
+            if (stream.Position < stream.Length)
+            {
+                snapshot.RoundPaused = reader.ReadBoolean();
+            }
+
+            if (stream.Position + 4 <= stream.Length)
+            {
+                float traitorRatio = reader.ReadSingle();
+                if (IsValidCoordinate(traitorRatio))
+                {
+                    snapshot.TraitorRatio = traitorRatio;
+                }
+            }
+
+            if (stream.Position + 4 <= stream.Length)
+            {
+                snapshot.TraitorStartingCredits = reader.ReadInt32();
+            }
+
+            if (stream.Position + 4 <= stream.Length)
+            {
+                snapshot.DetectiveStartingCredits = reader.ReadInt32();
             }
 
             return snapshot;

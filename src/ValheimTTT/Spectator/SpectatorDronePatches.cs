@@ -172,10 +172,23 @@ namespace ValheimTTT.Spectator
                 FirstPersonEnforcerPatches.ApplyFirstPersonHeadCulling(local.GetVisEquipment(), shadowsOnly: false);
             }
 
+            try
+            {
+                ShopTransactionService.TttArsenalRuntime.PlayGadgetCueAt(
+                    anchorPos,
+                    ShopTransactionService.TttArsenalRuntime.GadgetCueKind.Horn);
+            }
+            catch
+            {
+                // Ignore audio cue failures in headless/unit-test environments.
+            }
+
             TttHudOverlay.NotifyToast($"Odin's Raven Flight ({safeDuration:0}s) — WASD/Space/Ctrl fly, RMB/Esc recall", 2.5f);
         }
 
-        public static void ExitRavenScoutMode()
+        public static void ExitRavenScoutMode() => ExitRavenScoutMode(notifyServer: false);
+
+        private static void ExitRavenScoutMode(bool notifyServer)
         {
             bool wasScouting = IsRavenScouting;
             IsRavenScouting = false;
@@ -188,6 +201,11 @@ namespace ValheimTTT.Spectator
                 if (local != null && !local.IsDead() && !SilentDeathPatches.IsLocalPlayerSpectating)
                 {
                     FirstPersonEnforcerPatches.ApplyFirstPersonHeadCulling(local.GetVisEquipment(), shadowsOnly: true);
+                }
+
+                if (notifyServer && ZNet.instance != null && ZRoutedRpc.instance != null)
+                {
+                    UnicastRpcBus.SendSpecialGadget(SpecialGadgetEvent.CancelRavenScout, 0UL, 0f, 0f, 0f);
                 }
             }
         }
@@ -212,18 +230,18 @@ namespace ValheimTTT.Spectator
                 return;
             }
 
-            if (Input.GetKeyDown(KeyCode.Escape))
-            {
-                AnonymityHudPatches.MarkEscapeConsumed();
-                ExitRavenScoutMode();
-                return;
-            }
-
             if (!IsUiBlockingCameraInput())
             {
+                if (Input.GetKeyDown(KeyCode.Escape))
+                {
+                    AnonymityHudPatches.MarkEscapeConsumed();
+                    ExitRavenScoutMode(notifyServer: true);
+                    return;
+                }
+
                 if (Input.GetMouseButtonDown(1))
                 {
-                    ExitRavenScoutMode();
+                    ExitRavenScoutMode(notifyServer: true);
                     return;
                 }
 
@@ -277,12 +295,7 @@ namespace ValheimTTT.Spectator
                 TextInput.instance.Hide();
             }
 
-            bool uiBlocking = Menu.IsVisible()
-                || Console.IsVisible()
-                || (Chat.instance != null && Chat.instance.HasFocus())
-                || TextInput.IsVisible()
-                || ScoreboardModal.IsPostSummaryInteractive;
-            if (!uiBlocking)
+            if (!IsUiBlockingCameraInput())
             {
                 Cursor.lockState = CursorLockMode.Locked;
                 Cursor.visible = false;
@@ -490,12 +503,20 @@ namespace ValheimTTT.Spectator
 
         private static bool IsUiBlockingCameraInput()
         {
-            if (CorpseInspectModal.IsOpen || BuyMenuModal.IsOpen || ScoreboardModal.IsPostSummaryInteractive)
+            if (CorpseInspectModal.IsOpen
+                || BuyMenuModal.IsOpen
+                || ScoreboardModal.IsPostSummaryInteractive
+                || TttHostMenuModal.IsOpen
+                || TttQuickCalloutWheel.IsOpen
+                || ShopTransactionService.IsDefuseModalOpen)
             {
                 return true;
             }
 
-            if (Menu.IsVisible() || Console.IsVisible() || TextInput.IsVisible())
+            if (Menu.IsVisible()
+                || Console.IsVisible()
+                || TextInput.IsVisible()
+                || (InventoryGui.instance != null && InventoryGui.IsVisible()))
             {
                 return true;
             }

@@ -335,6 +335,19 @@ namespace ValheimTTT.Server
                 isCheat: false,
                 isNetwork: false,
                 onlyServer: false);
+
+            _ = new Terminal.ConsoleCommand(
+                "ttt_profile",
+                "Manage ValheimTTT rule + balance profiles (ttt_profile <save <name>|load <name>|list|reset>). Admin only.",
+                args =>
+                {
+                    string arg1 = args.Length >= 2 ? args[1] : "list";
+                    string arg2 = args.Length >= 3 ? JoinTrailingArgs(args.Args, 2) : string.Empty;
+                    DispatchCommandFromConsole(args.Context, AdminCommandType.ManageProfile, arg1, arg2);
+                },
+                isCheat: false,
+                isNetwork: false,
+                onlyServer: false);
         }
 
         /// <summary>
@@ -358,7 +371,7 @@ namespace ValheimTTT.Server
             if (isHelpCommand)
             {
                 reply?.Invoke(
-                    "TTT commands: /ttt menu | enable | disable | stop | start | bots <n> | preset <p> | mode <m> | mutator <m> | map <name> | forcerole <role> [player] | eclipse | round <restart|end|pause|resume> | config <list|get|set|reload|reset>");
+                    "TTT commands: /ttt menu | enable | disable | stop | start | bots <n> | preset <p> | mode <m> | mutator <m> | map <name> | forcerole <role> [player] | eclipse | round <restart|end|pause|resume> | config <list|get|set|reload|reset> | profile <save|load|list|reset> [name]");
                 return true;
             }
 
@@ -547,6 +560,12 @@ namespace ValheimTTT.Server
                     arg2 = string.Empty;
                     return true;
 
+                case "profile":
+                    cmd = AdminCommandType.ManageProfile;
+                    arg1 = string.IsNullOrEmpty(firstArg) ? "list" : firstArg;
+                    arg2 = secondArg;
+                    return true;
+
                 default:
                     isHelpCommand = true;
                     return true;
@@ -652,7 +671,8 @@ namespace ValheimTTT.Server
             cmd == AdminCommandType.ControlRound ||
             cmd == AdminCommandType.SetGameMode ||
             cmd == AdminCommandType.SetMutator ||
-            cmd == AdminCommandType.EnableWorldTtt;
+            cmd == AdminCommandType.EnableWorldTtt ||
+            cmd == AdminCommandType.ManageProfile;
 
         private static void HandleServerAdminCommand(
             ulong senderSteamId,
@@ -999,9 +1019,162 @@ namespace ValheimTTT.Server
                         : "Failed to enable ValheimTTT for the current world session.");
                 }
 
+                case AdminCommandType.ManageProfile:
+                {
+                    return ExecuteProfileSubcommand(fsm, safeArg1, safeArg2);
+                }
+
                 default:
                     return (false, $"Unsupported admin command: {cmd}");
             }
+        }
+
+        internal static (bool Success, string Message) ExecuteProfileSubcommand(
+            RoundStateMachine fsm,
+            string subcommand,
+            string profileName,
+            string? configRoot = null)
+        {
+            string action = (subcommand ?? string.Empty).Trim();
+            string name = (profileName ?? string.Empty).Trim();
+
+            if (string.IsNullOrEmpty(action) ||
+                string.Equals(action, "list", StringComparison.OrdinalIgnoreCase))
+            {
+                List<string> profiles = TttProfileManager.ListProfiles(configRoot);
+                if (profiles.Count == 0)
+                {
+                    return (true, "No saved profiles.");
+                }
+
+                return (true, "Profiles: " + string.Join(", ", profiles));
+            }
+
+            if (string.Equals(action, "save", StringComparison.OrdinalIgnoreCase))
+            {
+                if (string.IsNullOrWhiteSpace(name))
+                {
+                    return (false, "Usage: ttt_profile save <name>");
+                }
+
+                IDictionary<string, string>? rules = null;
+                if (fsm.CanSendNetwork)
+                {
+                    rules = TryExportLiveRuleKeyValuesSafe();
+                }
+
+                rules ??= ExportServerSettingsFallback(fsm.Settings);
+                bool saved = TttProfileManager.SaveProfile(
+                    name,
+                    rules,
+                    TttBalanceConfig.Current,
+                    out string saveFeedback,
+                    configRoot);
+                return (saved, saveFeedback);
+            }
+
+            if (string.Equals(action, "load", StringComparison.OrdinalIgnoreCase))
+            {
+                if (string.IsNullOrWhiteSpace(name))
+                {
+                    return (false, "Usage: ttt_profile load <name>");
+                }
+
+                if (!TttProfileManager.TryLoadProfile(
+                        name,
+                        out Dictionary<string, string> ruleValues,
+                        out TttBalanceData loadedBalance,
+                        out string loadFeedback,
+                        configRoot))
+                {
+                    return (false, loadFeedback);
+                }
+
+                if (fsm.CanSendNetwork)
+                {
+                    ApplyRuleValuesToLiveConfigSafe(ruleValues);
+                    fsm.SyncSettingsFromConfigNow();
+                }
+                else
+                {
+                    foreach (KeyValuePair<string, string> kv in ruleValues)
+                    {
+                        TrySetServerSettingFallback(fsm.Settings, kv.Key, kv.Value, out _);
+                    }
+                }
+
+                if (!TttBalanceConfig.ApplyData(loadedBalance, saveToDisk: true, out string balanceStatus, configRoot))
+                {
+                    return (false, balanceStatus);
+                }
+
+                fsm.MarkConfigDirty();
+                fsm.BroadcastConfigSync();
+                if (fsm.CanSendNetwork)
+                {
+                    BroadcastBalanceSyncSafe(TttBalanceConfig.ToCompressedBytes());
+                    BroadcastSystemToastSafe(fsm, loadFeedback);
+                }
+
+                return (true, loadFeedback);
+            }
+
+            if (string.Equals(action, "reset", StringComparison.OrdinalIgnoreCase))
+            {
+                bool resetBalanceOk = TttBalanceConfig.ResetToDefaults(saveToDisk: true, out string balanceStatus, configRoot);
+
+                if (fsm.CanSendNetwork)
+                {
+                    ResetLiveConfigSafe();
+                    fsm.SyncSettingsFromConfigNow();
+                }
+                else
+                {
+                    fsm.ApplyPresetToSettings(TttPresetId.Classic);
+                }
+
+                fsm.MarkConfigDirty();
+                fsm.BroadcastConfigSync();
+                if (fsm.CanSendNetwork)
+                {
+                    BroadcastBalanceSyncSafe(TttBalanceConfig.ToCompressedBytes());
+                    BroadcastSystemToastSafe(fsm, "Reset TTT rules and balance config to defaults.");
+                }
+
+                return (resetBalanceOk, resetBalanceOk
+                    ? "Reset TTT rules and balance config to defaults."
+                    : balanceStatus);
+            }
+
+            return (false, "Usage: ttt_profile <save <name>|load <name>|list|reset>");
+        }
+
+        private static Dictionary<string, string> ExportServerSettingsFallback(RoundStateMachine.ServerSettings settings)
+        {
+            var dict = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+            PropertyInfo[] props = typeof(RoundStateMachine.ServerSettings).GetProperties(BindingFlags.Public | BindingFlags.Instance);
+            for (int i = 0; i < props.Length; i++)
+            {
+                PropertyInfo prop = props[i];
+                if (!prop.CanRead || !prop.CanWrite)
+                {
+                    continue;
+                }
+
+                object? boxed = prop.GetValue(settings);
+                string formatted = boxed switch
+                {
+                    float f => f.ToString(CultureInfo.InvariantCulture),
+                    int n => n.ToString(CultureInfo.InvariantCulture),
+                    ushort u => u.ToString(CultureInfo.InvariantCulture),
+                    bool b => b ? "true" : "false",
+                    null => string.Empty,
+                    _ => boxed.ToString() ?? string.Empty
+                };
+                dict[prop.Name] = formatted;
+            }
+
+            return dict;
         }
 
         private static (bool Success, string Message) ExecuteConfigSubcommand(
@@ -1361,6 +1534,30 @@ namespace ValheimTTT.Server
         private static void ResetLiveConfigSafe()
         {
             TttConfig.Instance?.ResetToDefaults();
+        }
+
+        [MethodImpl(MethodImplOptions.NoInlining)]
+        private static Dictionary<string, string>? TryExportLiveRuleKeyValuesSafe()
+        {
+            return TttConfig.Instance?.ExportRuleKeyValues();
+        }
+
+        [MethodImpl(MethodImplOptions.NoInlining)]
+        private static void ApplyRuleValuesToLiveConfigSafe(IDictionary<string, string> ruleValues)
+        {
+            if (TttConfig.Instance == null || ruleValues == null)
+            {
+                return;
+            }
+
+            TttConfig.Instance.ApplyRuleKeyValues(ruleValues);
+            try { TttConfig.Instance.ConfigFile.Save(); } catch { }
+        }
+
+        [MethodImpl(MethodImplOptions.NoInlining)]
+        private static void BroadcastBalanceSyncSafe(byte[] compressedBytes)
+        {
+            UnicastRpcBus.BroadcastBalanceSync(compressedBytes);
         }
 
         [MethodImpl(MethodImplOptions.NoInlining)]

@@ -66,6 +66,7 @@ namespace ValheimTTT.Config
         public ConfigEntry<float> C4FuseMaxSeconds { get; }
         public ConfigEntry<float> RadarIntervalSeconds { get; }
         public ConfigEntry<float> HealingStationPoolHp { get; }
+        public ConfigEntry<float> HealingStationTickHp { get; }
         public ConfigEntry<string> ShopOverridesCsv { get; }
         public ConfigEntry<bool> EnableSabotageEvents { get; }
         public ConfigEntry<float> EclipseDurationSeconds { get; }
@@ -123,6 +124,10 @@ namespace ValheimTTT.Config
         // Bots
         public ConfigEntry<bool> BotCombatInClassic { get; }
         public ConfigEntry<float> BotMoveSpeed { get; }
+
+        // UI
+        public ConfigEntry<float> NameplateMaxDistance { get; }
+        public ConfigEntry<float> NameplateMinAimDot { get; }
 
         // Controls
         public ConfigEntry<string> BuyMenuKey { get; }
@@ -389,6 +394,13 @@ namespace ValheimTTT.Config
                 new ConfigDescription(
                     "Total shared HP pool of a deployed Runic Healing Station.",
                     new AcceptableValueRange<float>(50f, 600f))));
+            HealingStationTickHp = Register(config.Bind(
+                "Combat",
+                "HealingStationTickHp",
+                10f,
+                new ConfigDescription(
+                    "HP restored per second by a deployed Runic Healing Station.",
+                    new AcceptableValueRange<float>(1f, 50f))));
             ShopOverridesCsv = Register(config.Bind(
                 "Combat",
                 "ShopOverridesCsv",
@@ -614,6 +626,22 @@ namespace ValheimTTT.Config
                 new ConfigDescription(
                     "Locomotion speed in m/s for server-simulated practice bots.",
                     new AcceptableValueRange<float>(1.5f, 8.0f))));
+
+            // [UI]
+            NameplateMaxDistance = Register(config.Bind(
+                "UI",
+                "NameplateMaxDistance",
+                TttConstants.NameplateMaxDistance,
+                new ConfigDescription(
+                    "Maximum distance in meters at which player nameplates and health brackets appear.",
+                    new AcceptableValueRange<float>(3f, 40f))));
+            NameplateMinAimDot = Register(config.Bind(
+                "UI",
+                "NameplateMinAimDot",
+                TttConstants.NameplateMinAimDot,
+                new ConfigDescription(
+                    "Minimum look-direction dot product required to reveal a target's nameplate.",
+                    new AcceptableValueRange<float>(0.85f, 0.999f))));
 
             // [Controls]
             BuyMenuKey = Register(config.Bind("Controls", "BuyMenuKey", "M", "Buy menu hotkey (UnityEngine.KeyCode name)."));
@@ -980,6 +1008,151 @@ namespace ValheimTTT.Config
             return sorted;
         }
 
+        private static bool IsKeybindEntry(ConfigEntryBase entry)
+        {
+            if (string.Equals(entry.Definition.Section, "Controls", StringComparison.OrdinalIgnoreCase))
+            {
+                return true;
+            }
+
+            string key = entry.Definition.Key;
+            return string.Equals(key, "ProximityPushToTalkKey", StringComparison.OrdinalIgnoreCase) ||
+                   string.Equals(key, "TraitorRadioPushToTalkKey", StringComparison.OrdinalIgnoreCase);
+        }
+
+        public Dictionary<string, string> ExportRuleKeyValues()
+        {
+            var exported = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+            for (int i = 0; i < _orderedKeys.Count; i++)
+            {
+                string key = _orderedKeys[i];
+                if (!_entriesByKey.TryGetValue(key, out ConfigEntryBase entry) || IsKeybindEntry(entry))
+                {
+                    continue;
+                }
+
+                if (TryGetConfigByKey(key, out string val))
+                {
+                    exported[key] = val;
+                }
+            }
+
+            return exported;
+        }
+
+        public int ApplyRuleKeyValues(IDictionary<string, string>? ruleValues)
+        {
+            if (ruleValues == null || ruleValues.Count == 0)
+            {
+                return 0;
+            }
+
+            int applied = 0;
+            bool prevSave = _configFile.SaveOnConfigSet;
+            _configFile.SaveOnConfigSet = false;
+            try
+            {
+                // Apply C4 fuse pair in safe order so raising or lowering both bounds never trips min > max validation.
+                string? c4MinRaw = null;
+                string? c4MaxRaw = null;
+                foreach (KeyValuePair<string, string> kv in ruleValues)
+                {
+                    if (string.IsNullOrWhiteSpace(kv.Key))
+                    {
+                        continue;
+                    }
+
+                    string trimmedKey = kv.Key.Trim();
+                    if (!_entriesByKey.TryGetValue(trimmedKey, out ConfigEntryBase entry) || IsKeybindEntry(entry))
+                    {
+                        continue;
+                    }
+
+                    string canonical = entry.Definition.Key;
+                    if (string.Equals(canonical, "C4FuseMinSeconds", StringComparison.OrdinalIgnoreCase))
+                    {
+                        c4MinRaw = kv.Value;
+                    }
+                    else if (string.Equals(canonical, "C4FuseMaxSeconds", StringComparison.OrdinalIgnoreCase))
+                    {
+                        c4MaxRaw = kv.Value;
+                    }
+                }
+
+                if (c4MinRaw != null && c4MaxRaw != null &&
+                    float.TryParse(c4MinRaw.Trim(), NumberStyles.Float, CultureInfo.InvariantCulture, out float parsedC4Min) &&
+                    float.TryParse(c4MaxRaw.Trim(), NumberStyles.Float, CultureInfo.InvariantCulture, out float parsedC4Max) &&
+                    !float.IsNaN(parsedC4Min) && !float.IsInfinity(parsedC4Min) &&
+                    !float.IsNaN(parsedC4Max) && !float.IsInfinity(parsedC4Max) &&
+                    parsedC4Min <= parsedC4Max)
+                {
+                    if (parsedC4Max >= C4FuseMinSeconds.Value)
+                    {
+                        if (TrySetConfigByKey("C4FuseMaxSeconds", c4MaxRaw, out _)) applied++;
+                        if (TrySetConfigByKey("C4FuseMinSeconds", c4MinRaw, out _)) applied++;
+                    }
+                    else
+                    {
+                        if (TrySetConfigByKey("C4FuseMinSeconds", c4MinRaw, out _)) applied++;
+                        if (TrySetConfigByKey("C4FuseMaxSeconds", c4MaxRaw, out _)) applied++;
+                    }
+                }
+                else
+                {
+                    if (c4MinRaw != null && TrySetConfigByKey("C4FuseMinSeconds", c4MinRaw, out _)) applied++;
+                    if (c4MaxRaw != null && TrySetConfigByKey("C4FuseMaxSeconds", c4MaxRaw, out _)) applied++;
+                }
+
+                foreach (KeyValuePair<string, string> kv in ruleValues)
+                {
+                    if (string.IsNullOrWhiteSpace(kv.Key))
+                    {
+                        continue;
+                    }
+
+                    string trimmedKey = kv.Key.Trim();
+                    if (!_entriesByKey.TryGetValue(trimmedKey, out ConfigEntryBase entry) || IsKeybindEntry(entry))
+                    {
+                        continue;
+                    }
+
+                    string canonical = entry.Definition.Key;
+                    if (string.Equals(canonical, "Preset", StringComparison.OrdinalIgnoreCase) ||
+                        string.Equals(canonical, "C4FuseMinSeconds", StringComparison.OrdinalIgnoreCase) ||
+                        string.Equals(canonical, "C4FuseMaxSeconds", StringComparison.OrdinalIgnoreCase))
+                    {
+                        continue;
+                    }
+
+                    if (TrySetConfigByKey(canonical, kv.Value ?? string.Empty, out _))
+                    {
+                        applied++;
+                    }
+                }
+
+                // Recompute Preset label from the resulting live rule settings rather than blindly overwriting them.
+                Preset.Value = BuildSnapshot(0).PresetLabel;
+            }
+            finally
+            {
+                _configFile.SaveOnConfigSet = prevSave;
+                if (prevSave)
+                {
+                    try
+                    {
+                        _configFile.Save();
+                    }
+                    catch (Exception)
+                    {
+                        // Ignore filesystem failures in read-only or headless test contexts.
+                    }
+                }
+            }
+
+            TttEffectiveConfig.RefreshFromLocalConfig();
+            return applied;
+        }
+
         public TttConfigSnapshotPacket BuildSnapshot(uint revision)
         {
             float c4Min = C4FuseMinSeconds.Value;
@@ -998,7 +1171,16 @@ namespace ValheimTTT.Config
                 WeaponDamageMultiplier.Value,
                 HeadshotMultiplier.Value,
                 defaultMode,
-                ChaosRoundInterval.Value);
+                ChaosRoundInterval.Value,
+                EnableRoleJester.Value,
+                EnableRoleGlitch.Value,
+                EnableRolePhantom.Value,
+                EnableRoleSwapper.Value,
+                EnableRoleDeputy.Value,
+                EnableRoleMedium.Value,
+                EnableRoleJackal.Value,
+                EnableSabotageEvents.Value,
+                EnableMeadHallFeast.Value);
 
             return new TttConfigSnapshotPacket
             {
@@ -1018,9 +1200,9 @@ namespace ValheimTTT.Config
                 C4FuseMinSeconds = c4Min,
                 C4FuseMaxSeconds = c4Max,
                 HealingStationPoolHp = HealingStationPoolHp.Value,
-                HealingStationTickHp = 10f,
-                NameplateMaxDistance = TttConstants.NameplateMaxDistance,
-                NameplateMinAimDot = TttConstants.NameplateMinAimDot,
+                HealingStationTickHp = HealingStationTickHp.Value,
+                NameplateMaxDistance = NameplateMaxDistance.Value,
+                NameplateMinAimDot = NameplateMinAimDot.Value,
                 DetectiveHaloEnabled = DetectiveHaloEnabled.Value,
                 CorpseConfirmMode = confirmMode,
                 ExtraRolesEnabled = EnableExtraRoles.Value,
@@ -1046,7 +1228,11 @@ namespace ValheimTTT.Config
                 EnableSabotageEvents = EnableSabotageEvents.Value,
                 EclipseDurationSeconds = EclipseDurationSeconds.Value,
                 EclipseCooldownSeconds = EclipseCooldownSeconds.Value,
-                EnableMeadHallFeast = EnableMeadHallFeast.Value
+                EnableMeadHallFeast = EnableMeadHallFeast.Value,
+                RoundPaused = false,
+                TraitorRatio = TraitorRatio.Value,
+                TraitorStartingCredits = TraitorStartingCredits.Value,
+                DetectiveStartingCredits = DetectiveStartingCredits.Value
             };
         }
 

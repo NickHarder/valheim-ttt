@@ -574,11 +574,19 @@ namespace ValheimTTT.Core
             }
         };
 
+        private static readonly object OverrideLock = new object();
+
         private static readonly Dictionary<string, WeaponStatProfile> ByPrefabId =
             new Dictionary<string, WeaponStatProfile>(StringComparer.OrdinalIgnoreCase);
 
         private static readonly Dictionary<string, WeaponStatProfile> ByDisplayName =
             new Dictionary<string, WeaponStatProfile>(StringComparer.OrdinalIgnoreCase);
+
+        private static readonly Dictionary<string, WeaponStatProfile> DefaultSnapshots =
+            new Dictionary<string, WeaponStatProfile>(StringComparer.OrdinalIgnoreCase);
+
+        private static readonly List<WeaponStatProfile> DefaultProfilesList =
+            new List<WeaponStatProfile>();
 
         static WeaponStatRegistry()
         {
@@ -590,10 +598,16 @@ namespace ValheimTTT.Core
                 {
                     ByDisplayName[p.DisplayName] = p;
                 }
+
+                WeaponStatProfile snapshot = CloneProfile(p);
+                DefaultSnapshots[p.PrefabId] = snapshot;
+                DefaultProfilesList.Add(snapshot);
             }
         }
 
         public static IReadOnlyList<WeaponStatProfile> GetAll() => AllProfiles;
+
+        internal static IReadOnlyList<WeaponStatProfile> GetDefaultProfilesSnapshot() => DefaultProfilesList;
 
         public static bool TryGet(string? prefabId, out WeaponStatProfile profile)
         {
@@ -617,34 +631,265 @@ namespace ValheimTTT.Core
             return ByDisplayName.TryGetValue(name!.Trim(), out profile!);
         }
 
-        public static float ComputeMaxAllowedMeleeDamage(float dmgMult, TttGameMode mode, RoundMutator mutators)
+        public static void ResetBalanceOverrides()
         {
-            float safeMult = ClampMultiplier(dmgMult, 0.25f, 3.0f, 1.0f);
-            if (mode == TttGameMode.Murder)
+            lock (OverrideLock)
             {
-                // TTT_MurderKnife is an authoritative 999-pierce strike.
-                return 1020f;
+                ResetBalanceOverridesUnlocked();
             }
-
-            // Highest standard melee is TTT_Battleaxe (62 slash) with headroom for combo/skill variance.
-            return 70f * safeMult;
         }
 
-        public static float ComputeMaxAllowedRangedDamage(float dmgMult, float hsMult, TttGameMode mode, RoundMutator mutators)
+        public static void ApplyBalanceOverrides(IReadOnlyDictionary<string, ValheimTTT.Config.WeaponBalanceOverride>? overrides)
         {
-            float safeDmg = ClampMultiplier(dmgMult, 0.25f, 3.0f, 1.0f);
-            float safeHs = ClampMultiplier(hsMult, 1.0f, 3.0f, 2.0f);
+            lock (OverrideLock)
+            {
+                ResetBalanceOverridesUnlocked();
+
+                if (overrides == null || overrides.Count == 0)
+                {
+                    return;
+                }
+
+                foreach (KeyValuePair<string, ValheimTTT.Config.WeaponBalanceOverride> kv in overrides)
+                {
+                    if (string.IsNullOrWhiteSpace(kv.Key) || kv.Value == null)
+                    {
+                        continue;
+                    }
+
+                    if (!TryResolveProfile(kv.Key, out WeaponStatProfile profile))
+                    {
+                        continue;
+                    }
+
+                    ValheimTTT.Config.WeaponBalanceOverride ov = kv.Value;
+
+                    if (ov.Blunt.HasValue && IsFinite(ov.Blunt.Value))
+                    {
+                        profile.Blunt = ClampRange(ov.Blunt.Value, 0f, 2000f);
+                    }
+
+                    if (ov.Slash.HasValue && IsFinite(ov.Slash.Value))
+                    {
+                        profile.Slash = ClampRange(ov.Slash.Value, 0f, 2000f);
+                    }
+
+                    if (ov.Pierce.HasValue && IsFinite(ov.Pierce.Value))
+                    {
+                        profile.Pierce = ClampRange(ov.Pierce.Value, 0f, 2000f);
+                    }
+
+                    if (ov.Fire.HasValue && IsFinite(ov.Fire.Value))
+                    {
+                        profile.Fire = ClampRange(ov.Fire.Value, 0f, 2000f);
+                    }
+
+                    if (ov.ReloadTimeOverride.HasValue && IsFinite(ov.ReloadTimeOverride.Value))
+                    {
+                        profile.ReloadTimeOverride = ClampRange(ov.ReloadTimeOverride.Value, 0.05f, 30f);
+                    }
+
+                    if (ov.ProjectileVel.HasValue && IsFinite(ov.ProjectileVel.Value))
+                    {
+                        profile.ProjectileVel = ClampRange(ov.ProjectileVel.Value, 1f, 1000f);
+                    }
+
+                    if (ov.ProjectileAccuracy.HasValue && IsFinite(ov.ProjectileAccuracy.Value))
+                    {
+                        float acc = ClampRange(ov.ProjectileAccuracy.Value, 0f, 90f);
+                        profile.ProjectileAccuracy = acc;
+                        if (profile.ProjectileAccuracyMin >= 0f)
+                        {
+                            profile.ProjectileAccuracyMin = acc;
+                        }
+                    }
+
+                    if (ov.MovementModifier.HasValue && IsFinite(ov.MovementModifier.Value))
+                    {
+                        profile.MovementModifier = ClampRange(ov.MovementModifier.Value, -0.75f, 1.0f);
+                    }
+
+                    if (ov.ServerMaxRangeMeters.HasValue && IsFinite(ov.ServerMaxRangeMeters.Value))
+                    {
+                        profile.ServerMaxRangeMeters = ClampRange(ov.ServerMaxRangeMeters.Value, 1f, 500f);
+                    }
+
+                    if (ov.ProjectilesCount.HasValue)
+                    {
+                        profile.ProjectilesCount = ClampInt(ov.ProjectilesCount.Value, 1, 32);
+                    }
+
+                    if (ov.MaxStack.HasValue)
+                    {
+                        profile.MaxStack = ClampInt(ov.MaxStack.Value, 1, 99);
+                    }
+
+                    if (ov.FloorSpawnStackCount.HasValue)
+                    {
+                        profile.FloorSpawnStackCount = ClampInt(ov.FloorSpawnStackCount.Value, 1, 99);
+                    }
+                }
+            }
+        }
+
+        public static float ComputeMaxAllowedMeleeDamage(float weaponDamageMultiplier, TttGameMode mode, RoundMutator mutators)
+        {
+            float safeMult = ClampMultiplier(weaponDamageMultiplier, 0.25f, 3.0f, 1.0f);
+            if (mode == TttGameMode.Murder)
+            {
+                // TTT_MurderKnife is an authoritative 999-pierce strike (expands if overridden).
+                float murderBase = TryGet(TttWeaponIds.MurderKnife, out WeaponStatProfile mk) && !mk.ZeroAllDamage
+                    ? mk.BaseTotalDamage
+                    : 999f;
+                return Math.Max(1020f, murderBase + 21f);
+            }
+
+            bool includeDraugrClaws = mode == TttGameMode.Infection ||
+                                      (mutators & RoundMutator.DraugrValkyriePact) != 0;
+
+            float maxLiveMeleeBase = 62f;
+            for (int i = 0; i < AllProfiles.Count; i++)
+            {
+                WeaponStatProfile p = AllProfiles[i];
+                if (p.ZeroAllDamage)
+                {
+                    continue;
+                }
+
+                if (p.IsModeOnlyWeapon)
+                {
+                    if (!(includeDraugrClaws && string.Equals(p.PrefabId, TttWeaponIds.DraugrClaws, StringComparison.OrdinalIgnoreCase)))
+                    {
+                        continue;
+                    }
+                }
+
+                if (IsRangedOnlyProfile(p))
+                {
+                    continue;
+                }
+
+                float baseDmg = p.BaseTotalDamage;
+                if (baseDmg > maxLiveMeleeBase)
+                {
+                    maxLiveMeleeBase = baseDmg;
+                }
+            }
+
+            // Highest default standard melee is TTT_Battleaxe (62 slash) + 8f headroom => 70f * safeMult at baseline.
+            return (maxLiveMeleeBase + 8f) * safeMult;
+        }
+
+        public static float ComputeMaxAllowedRangedDamage(
+            float weaponDamageMultiplier,
+            float headshotMultiplier,
+            TttGameMode mode,
+            RoundMutator mutators)
+        {
+            float safeDmg = ClampMultiplier(weaponDamageMultiplier, 0.25f, 3.0f, 1.0f);
+            float safeHs = ClampMultiplier(headshotMultiplier, 1.0f, 3.0f, 2.0f);
+
+            float maxStandardRangedBase = 55f;
+            float maxModeCrossbowBase = 250f;
+
+            for (int i = 0; i < AllProfiles.Count; i++)
+            {
+                WeaponStatProfile p = AllProfiles[i];
+                if (p.ZeroAllDamage || !IsRangedCapable(p))
+                {
+                    continue;
+                }
+
+                if (string.Equals(p.PrefabId, TttShopItemIds.Harpoon, StringComparison.OrdinalIgnoreCase))
+                {
+                    continue;
+                }
+
+                float hitBase = p.BaseTotalDamage * (p.SecondaryDamageMultiplier > 1f ? p.SecondaryDamageMultiplier : 1f);
+                if (p.IsModeOnlyWeapon)
+                {
+                    if (hitBase > maxModeCrossbowBase)
+                    {
+                        maxModeCrossbowBase = hitBase;
+                    }
+
+                    continue;
+                }
+
+                if (hitBase > maxStandardRangedBase)
+                {
+                    maxStandardRangedBase = hitBase;
+                }
+            }
 
             if (mode == TttGameMode.Murder ||
                 mode == TttGameMode.Duel ||
                 mode == TttGameMode.Hunter ||
                 (mutators & RoundMutator.GoldenCrossbowsOnly) != 0)
             {
-                return Math.Max(265f, 255f * safeDmg * safeHs);
+                float modeBase = Math.Max(255f, Math.Max(maxStandardRangedBase, maxModeCrossbowBase + 5f));
+                return Math.Max(265f, modeBase * safeDmg * safeHs);
             }
 
-            // Highest standard ranged projectile is TTT_Arbalest (55 pierce * hsMult * dmgMult) + 10f headroom.
-            return (55f * safeDmg * safeHs) + 10f;
+            // Highest default standard ranged projectile is TTT_Arbalest (55 pierce * safeDmg * safeHs) + 10f => 120f at 1x/2x.
+            return (maxStandardRangedBase * safeDmg * safeHs) + 10f;
+        }
+
+        public static float ComputeMaxAllowedHarpoonDamage(float weaponDamageMultiplier, float headshotMultiplier)
+        {
+            float safeDmg = ClampMultiplier(weaponDamageMultiplier, 0.25f, 3.0f, 1.0f);
+            float safeHs = ClampMultiplier(headshotMultiplier, 1.0f, 3.0f, 2.0f);
+
+            float throwBase = 250f;
+            if (TryGet(TttShopItemIds.Harpoon, out WeaponStatProfile harpoon) && !harpoon.ZeroAllDamage)
+            {
+                float computed = harpoon.BaseTotalDamage * Math.Max(1f, harpoon.SecondaryDamageMultiplier);
+                if (IsFinite(computed) && computed > 0f)
+                {
+                    throwBase = computed;
+                }
+            }
+
+            return Math.Max(520f, (throwBase * safeDmg * safeHs) + 25f);
+        }
+
+        public static float GetServerMaxRangeForWeapon(string? weaponNameOrId)
+        {
+            if (TryResolveProfile(weaponNameOrId, out WeaponStatProfile profile))
+            {
+                return profile.ServerMaxRangeMeters > 0f
+                    ? profile.ServerMaxRangeMeters
+                    : (IsRangedCapable(profile) ? 115f : 5.5f);
+            }
+
+            return IsRangedCapableWeapon(weaponNameOrId) ? 115f : 5.5f;
+        }
+
+        public static bool IsRangedCapableWeapon(string? weaponNameOrId)
+        {
+            if (string.IsNullOrWhiteSpace(weaponNameOrId))
+            {
+                return false;
+            }
+
+            if (TryResolveProfile(weaponNameOrId, out WeaponStatProfile profile))
+            {
+                return IsRangedCapable(profile);
+            }
+
+            string lower = weaponNameOrId!.Trim().ToLowerInvariant();
+            return lower.Contains("bow") ||
+                   lower.Contains("arbalest") ||
+                   lower.Contains("harpoon") ||
+                   lower.Contains("spear") ||
+                   lower.Contains("throwing") ||
+                   lower.Contains("bomb") ||
+                   lower.Contains("grenade") ||
+                   lower.Contains("flare") ||
+                   lower.Contains("blunderbuss") ||
+                   lower.Contains("repeater") ||
+                   lower.Contains("bolt") ||
+                   lower.Contains("arrow");
         }
 
         public static float ComputeMaxAllowedMeleeDistance(TttGameMode mode, RoundMutator mutators)
@@ -657,6 +902,167 @@ namespace ValheimTTT.Core
             }
 
             return 5.0f;
+        }
+
+        private static bool TryResolveProfile(string? weaponNameOrId, out WeaponStatProfile profile)
+        {
+            if (string.IsNullOrWhiteSpace(weaponNameOrId))
+            {
+                profile = null!;
+                return false;
+            }
+
+            string cleaned = weaponNameOrId!.Trim();
+            if (cleaned.EndsWith("(Clone)", StringComparison.OrdinalIgnoreCase))
+            {
+                cleaned = cleaned.Substring(0, cleaned.Length - 7).Trim();
+            }
+
+            if (TryGet(cleaned, out profile))
+            {
+                return true;
+            }
+
+            if (TryGetByDisplayName(cleaned, out profile))
+            {
+                return true;
+            }
+
+            if (string.Equals(cleaned, "Runic Arbalest", StringComparison.OrdinalIgnoreCase) &&
+                TryGet(TttWeaponIds.Arbalest, out profile))
+            {
+                return true;
+            }
+
+            profile = null!;
+            return false;
+        }
+
+        private static bool IsRangedCapable(WeaponStatProfile profile)
+        {
+            if (profile.Category == WeaponCategory.FloorGrenade ||
+                profile.DirectLmbProjectileThrow ||
+                profile.SingleUseThrowable)
+            {
+                return true;
+            }
+
+            if (string.Equals(profile.PrefabId, TttShopItemIds.FlareGun, StringComparison.OrdinalIgnoreCase))
+            {
+                return true;
+            }
+
+            if (profile.Category == WeaponCategory.ShopGadget)
+            {
+                return false;
+            }
+
+            string basePrefab = profile.BasePrefab ?? string.Empty;
+            return basePrefab.StartsWith("Bow", StringComparison.OrdinalIgnoreCase) ||
+                   basePrefab.StartsWith("Crossbow", StringComparison.OrdinalIgnoreCase) ||
+                   basePrefab.StartsWith("Spear", StringComparison.OrdinalIgnoreCase) ||
+                   basePrefab.StartsWith("Bomb", StringComparison.OrdinalIgnoreCase);
+        }
+
+        private static bool IsRangedOnlyProfile(WeaponStatProfile profile)
+        {
+            if (!IsRangedCapable(profile))
+            {
+                return false;
+            }
+
+            // Spears and Harpoon can also melee strike (LMB), so they are melee-capable as well as ranged-capable.
+            string basePrefab = profile.BasePrefab ?? string.Empty;
+            if (basePrefab.StartsWith("Spear", StringComparison.OrdinalIgnoreCase) && !profile.DirectLmbProjectileThrow)
+            {
+                return false;
+            }
+
+            return true;
+        }
+
+        private static void ResetBalanceOverridesUnlocked()
+        {
+            for (int i = 0; i < AllProfiles.Count; i++)
+            {
+                WeaponStatProfile p = AllProfiles[i];
+                if (!DefaultSnapshots.TryGetValue(p.PrefabId, out WeaponStatProfile def))
+                {
+                    continue;
+                }
+
+                p.Blunt = def.Blunt;
+                p.Slash = def.Slash;
+                p.Pierce = def.Pierce;
+                p.Fire = def.Fire;
+                p.ReloadTimeOverride = def.ReloadTimeOverride;
+                p.ProjectileVel = def.ProjectileVel;
+                p.ProjectileAccuracy = def.ProjectileAccuracy;
+                p.ProjectileAccuracyMin = def.ProjectileAccuracyMin;
+                p.ProjectilesCount = def.ProjectilesCount;
+                p.MovementModifier = def.MovementModifier;
+                p.ServerMaxRangeMeters = def.ServerMaxRangeMeters;
+                p.MaxStack = def.MaxStack;
+                p.FloorSpawnStackCount = def.FloorSpawnStackCount;
+            }
+        }
+
+        private static WeaponStatProfile CloneProfile(WeaponStatProfile src)
+        {
+            return new WeaponStatProfile
+            {
+                PrefabId = src.PrefabId,
+                BasePrefab = src.BasePrefab,
+                FallbackPrefab = src.FallbackPrefab,
+                DisplayName = src.DisplayName,
+                Description = src.Description,
+                Category = src.Category,
+                Blunt = src.Blunt,
+                Slash = src.Slash,
+                Pierce = src.Pierce,
+                Fire = src.Fire,
+                AttackForce = src.AttackForce,
+                ReloadTimeOverride = src.ReloadTimeOverride,
+                ProjectileVel = src.ProjectileVel,
+                ProjectileAccuracy = src.ProjectileAccuracy,
+                ProjectileAccuracyMin = src.ProjectileAccuracyMin,
+                ProjectilesCount = src.ProjectilesCount,
+                MovementModifier = src.MovementModifier,
+                AttackStamina = src.AttackStamina,
+                SecondaryDamageMultiplier = src.SecondaryDamageMultiplier,
+                SecondaryForceMultiplier = src.SecondaryForceMultiplier,
+                MaxStack = src.MaxStack,
+                FloorSpawnStackCount = src.FloorSpawnStackCount,
+                FirstPersonConvergence = src.FirstPersonConvergence,
+                SilenceEffects = src.SilenceEffects,
+                ZeroAllDamage = src.ZeroAllDamage,
+                StripStatusAndGlow = src.StripStatusAndGlow,
+                SingleUseThrowable = src.SingleUseThrowable,
+                ForceOneHandedGadget = src.ForceOneHandedGadget,
+                ClearAmmoAndReload = src.ClearAmmoAndReload,
+                HideEquippedMeshes = src.HideEquippedMeshes,
+                DirectLmbProjectileThrow = src.DirectLmbProjectileThrow,
+                ServerMaxRangeMeters = src.ServerMaxRangeMeters,
+                CanHeadshot = src.CanHeadshot,
+                IsFloorWeapon = src.IsFloorWeapon,
+                IsModeOnlyWeapon = src.IsModeOnlyWeapon
+            };
+        }
+
+        private static bool IsFinite(float value) => !float.IsNaN(value) && !float.IsInfinity(value);
+
+        private static float ClampRange(float value, float min, float max)
+        {
+            if (value < min) return min;
+            if (value > max) return max;
+            return value;
+        }
+
+        private static int ClampInt(int value, int min, int max)
+        {
+            if (value < min) return min;
+            if (value > max) return max;
+            return value;
         }
 
         private static float ClampMultiplier(float value, float min, float max, float fallback)
