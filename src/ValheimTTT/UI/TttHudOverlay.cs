@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Runtime.CompilerServices;
 using Jotunn.Managers;
 using UnityEngine;
 using ValheimTTT.Combat;
@@ -18,8 +19,12 @@ namespace ValheimTTT.UI
             new List<(Vector3 Position, float RemainingFuse)>(8);
         private static readonly List<(Vector3 WorldPos, string Label)> _traitorBotScratch =
             new List<(Vector3 WorldPos, string Label)>(16);
-        private static readonly Dictionary<ZDOID, string> _sanitizedWorldNames =
-            new Dictionary<ZDOID, string>();
+        private static bool _worldNameCacheInitialized;
+
+        private static class WorldNameCache
+        {
+            public static readonly Dictionary<ZDOID, string> ById = new Dictionary<ZDOID, string>();
+        }
 
         private static TttHudOverlay? _instance;
         private static bool _eventsWired;
@@ -45,6 +50,7 @@ namespace ValheimTTT.UI
         // 4.5s Center-Screen Role Reveal Splash Card
         private static TttRole _bannerRole = TttRole.None;
         private static string _bannerSubtitle = string.Empty;
+        private static string _bannerNewcomerCue = string.Empty;
         private static string _bannerHotkeys = string.Empty;
         private static float _bannerUntilTime;
 
@@ -260,6 +266,7 @@ namespace ValheimTTT.UI
         private GUIStyle? _legendLabelStyle;
         private GUIStyle? _bannerTitleStyle;
         private GUIStyle? _bannerSubStyle;
+        private GUIStyle? _bannerCueStyle;
         private GUIStyle? _toastStyle;
         private GUIStyle? _markerStyle;
         private GUIStyle? _contextBarStyle;
@@ -277,6 +284,53 @@ namespace ValheimTTT.UI
         public static string CurrentVoiceStatus => _voiceStatus;
         internal static string FormatVoiceStatusDisplay(string rawStatus) => FormatVoiceStatusColored(rawStatus);
 
+        /// <summary>
+        /// Pure-C# 1-line newcomer role + win condition + primary keybind cue for every TTT role.
+        /// </summary>
+        public static string FormatNewcomerRoleCue(TttRole role)
+        {
+            return role switch
+            {
+                TttRole.Innocent =>
+                    "INNOCENT — Survive or eliminate all Traitors! Inspect bodies [E], use Callouts [Z], & press [F1] Guide.",
+                TttRole.Detective =>
+                    "DETECTIVE — Inspect bodies [E], buy forensic tools [M], & call out suspects [Z]!",
+                TttRole.Traitor =>
+                    "TRAITOR — Eliminate all Innocents secretly! Press [M] Buy Shop, [Y] Traitor Radio, or /ttt_fog!",
+                TttRole.Jester =>
+                    "JESTER — Deal 0 damage & bait an Innocent into killing you to win solo! Press [Z] Callouts or [F1] Guide.",
+                TttRole.Glitch =>
+                    "GLITCH — Win with Innocents while Traitors see you as [T]! Seed doubt, inspect bodies [E], & call out [Z].",
+                TttRole.Phantom =>
+                    "PHANTOM — Win with Innocents & haunt your killer! Revive at 50 HP if they fall — use [E] Inspect & [Z] Callouts.",
+                TttRole.Infected =>
+                    "INFECTED — Claw all Survivors into the Draugr Hive! Hold [Y] Hive Radio & press [Z] Callouts.",
+                TttRole.Hunter =>
+                    "HUNTER — Stalk and eliminate all Survivors! Toggle Shadow Cloak [B] & press [F1] Guide.",
+                TttRole.Swapper =>
+                    "SWAPPER — Deal 0 damage; if slain, steal your killer's role & life! Bait carefully with [Z] Callouts.",
+                TttRole.Deputy =>
+                    "DEPUTY — Protect the Detective & win with Innocents! Inherit Detective [M] Shop if they fall; press [Z] Callouts.",
+                TttRole.Jackal =>
+                    "JACKAL — Solo 3rd faction: eliminate ALL Traitors & Innocents! Press [M] Stealth Shop & [B] Disguiser.",
+                TttRole.Medium =>
+                    "MEDIUM — Win with Innocents by tracking glowing Spirit Echoes of unconfirmed bodies [E] & calling out [Z]!",
+                _ =>
+                    "SPECTATOR — Fly with WASD/Space/Ctrl, LMB/RMB orbit players, inspect bodies [E], or press [F1] Role Guide."
+            };
+        }
+
+        [MethodImpl(MethodImplOptions.NoInlining)]
+        private static void ClearWorldNameCache()
+        {
+            if (!_worldNameCacheInitialized)
+            {
+                return;
+            }
+
+            WorldNameCache.ById.Clear();
+        }
+
         public static void Reset()
         {
             _roundState = new RoundStatePacket { Phase = RoundPhase.Wait };
@@ -292,6 +346,7 @@ namespace ValheimTTT.UI
             _blindUntilTime = 0f;
             _bannerRole = TttRole.None;
             _bannerSubtitle = string.Empty;
+            _bannerNewcomerCue = string.Empty;
             _bannerHotkeys = string.Empty;
             _bannerUntilTime = 0f;
             _dormantHintWorldShown = string.Empty;
@@ -311,7 +366,7 @@ namespace ValheimTTT.UI
             DestroyAllSpiritWispOrbs();
             _c4Scratch.Clear();
             _traitorBotScratch.Clear();
-            _sanitizedWorldNames.Clear();
+            ClearWorldNameCache();
             _c4LabelCache.Clear();
             _radarBlipLabelCache.Clear();
             _spiritEchoLabelCache.Clear();
@@ -962,6 +1017,9 @@ namespace ValheimTTT.UI
             _bannerRole = pkt.Role;
             _bannerUntilTime = Time.unscaledTime + 4.5f;
             _bannerSubtitle = BuildRoleBannerSubtitle(pkt.Role, _hasGlitchWarning, _roundState.ActiveMode);
+            _bannerNewcomerCue = ShouldShowNewcomerCue(pkt.Role, _roundState.ActiveMode)
+                ? FormatNewcomerRoleCue(pkt.Role)
+                : string.Empty;
             _bannerHotkeys = BuildRoleBannerHotkeys(pkt.Role, _roundState.ActiveMode);
 
             FirstPersonEnforcerPatches.IsSpectating = false;
@@ -1175,6 +1233,19 @@ namespace ValheimTTT.UI
             return string.Empty;
         }
 
+        private static bool ShouldShowNewcomerCue(TttRole role, TttGameMode mode)
+        {
+            if (role == TttRole.None)
+            {
+                return false;
+            }
+
+            return mode == TttGameMode.ClassicTtt ||
+                   mode == TttGameMode.JackalHunt ||
+                   role == TttRole.Infected ||
+                   role == TttRole.Hunter;
+        }
+
         private static string BuildRoleBannerHotkeys(TttRole role, TttGameMode mode)
         {
             TttConfig? cfg = TttConfig.Instance;
@@ -1254,6 +1325,9 @@ namespace ValheimTTT.UI
             if (_bannerRole != TttRole.None && Time.unscaledTime <= _bannerUntilTime)
             {
                 _bannerSubtitle = BuildRoleBannerSubtitle(_bannerRole, _hasGlitchWarning, pkt.ActiveMode);
+                _bannerNewcomerCue = ShouldShowNewcomerCue(_bannerRole, pkt.ActiveMode)
+                    ? FormatNewcomerRoleCue(_bannerRole)
+                    : string.Empty;
                 _bannerHotkeys = BuildRoleBannerHotkeys(_bannerRole, pkt.ActiveMode);
             }
 
@@ -1267,11 +1341,12 @@ namespace ValheimTTT.UI
                 _shardsCollected = 0;
                 _shardsRequired = 5;
                 _blindUntilTime = 0f;
+                _bannerNewcomerCue = string.Empty;
                 _bannerUntilTime = 0f;
                 FellowTraitorIds.Clear();
                 RadarBlips.Clear();
                 ResetSabotageAndSpiritUi();
-                _sanitizedWorldNames.Clear();
+                ClearWorldNameCache();
                 VikingArsenalFactory.ClearAllSmokeClouds();
             }
 
@@ -1558,6 +1633,16 @@ namespace ValheimTTT.UI
                 richText = true,
                 alignment = TextAnchor.MiddleCenter,
                 normal = { textColor = new Color(0.95f, 0.95f, 0.95f, 1f) }
+            };
+
+            _bannerCueStyle = new GUIStyle(GUI.skin.label)
+            {
+                fontSize = 13,
+                fontStyle = FontStyle.Bold,
+                richText = false,
+                wordWrap = true,
+                alignment = TextAnchor.MiddleCenter,
+                normal = { textColor = new Color(1.0f, 0.90f, 0.56f, 1f) }
             };
 
             _toastStyle = new GUIStyle(GUI.skin.box)
@@ -2554,8 +2639,9 @@ namespace ValheimTTT.UI
             Color prev = GUI.color;
             GUI.color = new Color(1f, 1f, 1f, alpha);
 
-            const float w = 700f;
-            const float h = 132f;
+            float w = Mathf.Min(760f, virtualWidth - 64f);
+            bool hasCue = !string.IsNullOrEmpty(_bannerNewcomerCue);
+            float h = hasCue ? 158f : 132f;
             Rect rect = new Rect((virtualWidth - w) * 0.5f, virtualHeight * 0.22f, w, h);
             GUILayout.BeginArea(rect, _panelStyle);
 
@@ -2565,6 +2651,12 @@ namespace ValheimTTT.UI
             if (!string.IsNullOrEmpty(_bannerSubtitle))
             {
                 GUILayout.Label(_bannerSubtitle, _bannerSubStyle);
+            }
+
+            if (hasCue)
+            {
+                GUILayout.Space(2f);
+                GUILayout.Label(_bannerNewcomerCue, _bannerCueStyle ?? _bannerSubStyle);
             }
 
             if (!string.IsNullOrEmpty(_bannerHotkeys))
@@ -3149,10 +3241,12 @@ namespace ValheimTTT.UI
             return $"<color=#CCCCCC><b>{clean}</b></color>";
         }
 
+        [MethodImpl(MethodImplOptions.NoInlining)]
         private static string GetCachedTraitorWorldLabel(Player p)
         {
+            _worldNameCacheInitialized = true;
             ZDOID id = p.GetZDOID();
-            if (!id.IsNone() && _sanitizedWorldNames.TryGetValue(id, out string? cached))
+            if (!id.IsNone() && WorldNameCache.ById.TryGetValue(id, out string? cached))
             {
                 return cached;
             }
@@ -3161,12 +3255,12 @@ namespace ValheimTTT.UI
             string label = $"<color=#FF3333>[T]</color> {safeName}";
             if (!id.IsNone())
             {
-                if (_sanitizedWorldNames.Count > 64)
+                if (WorldNameCache.ById.Count > 64)
                 {
-                    _sanitizedWorldNames.Clear();
+                    WorldNameCache.ById.Clear();
                 }
 
-                _sanitizedWorldNames[id] = label;
+                WorldNameCache.ById[id] = label;
             }
 
             return label;

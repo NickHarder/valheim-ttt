@@ -370,6 +370,7 @@ namespace ValheimTTT.UI
                    Menu.IsVisible() ||
                    InventoryGui.IsVisible() ||
                    TextInput.IsVisible() ||
+                   Minimap.IsOpen() ||
                    BuyMenuModal.IsOpen ||
                    CorpseInspectModal.IsOpen ||
                    ShopTransactionService.TttArsenalRuntime.IsDefuseModalOpen ||

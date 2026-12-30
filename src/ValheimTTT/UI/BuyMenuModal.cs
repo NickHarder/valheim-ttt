@@ -967,6 +967,7 @@ namespace ValheimTTT.UI
                    Menu.IsVisible() ||
                    InventoryGui.IsVisible() ||
                    TextInput.IsVisible() ||
+                   Minimap.IsOpen() ||
                    CorpseInspectModal.IsOpen ||
                    ShopTransactionService.TttArsenalRuntime.IsDefuseModalOpen ||
                    ScoreboardModal.IsPostSummaryInteractive ||

@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Globalization;
 using System.Runtime.CompilerServices;
 using UnityEngine;
 using ValheimTTT.Core;
@@ -219,6 +220,50 @@ namespace ValheimTTT.Arena
             }
 
             return PlacementModeGrounded;
+        }
+
+        /// <summary>
+        /// Pure-C# 1-line live venue readiness summary for the [F6] Host Menu Section 6.
+        /// </summary>
+        public static string FormatLiveVenueReadinessLine(
+            string? biomeName,
+            float elevationY,
+            bool wardClear,
+            string? nearestVillageName,
+            float nearestVillageDistMeters,
+            string? placementMode)
+        {
+            string safeBiome = TttTextSanitizer.SanitizeRichText(biomeName, 24);
+            if (string.IsNullOrWhiteSpace(safeBiome))
+            {
+                safeBiome = "Unknown";
+            }
+
+            string elevText = (!float.IsNaN(elevationY) && !float.IsInfinity(elevationY))
+                ? Math.Round(elevationY).ToString("0", CultureInfo.InvariantCulture) + "m"
+                : "?m";
+
+            string wardText = wardClear
+                ? "Ward Clear (150m)"
+                : "Ward Nearby (<150m)";
+
+            string safeVillage = TttTextSanitizer.SanitizeRichText(nearestVillageName, 28);
+            string villageText;
+            if (!string.IsNullOrWhiteSpace(safeVillage) &&
+                !float.IsNaN(nearestVillageDistMeters) &&
+                !float.IsInfinity(nearestVillageDistMeters) &&
+                nearestVillageDistMeters >= 0f)
+            {
+                string distText = Math.Round(nearestVillageDistMeters).ToString("0", CultureInfo.InvariantCulture);
+                villageText = $"Nearest Village: {safeVillage} ({distText}m)";
+            }
+            else
+            {
+                villageText = "Nearest Village: None";
+            }
+
+            string mode = NormalizePlacementMode(placementMode);
+            return $"Live Site: {safeBiome} (Y={elevText}) | {wardText} | {villageText} | Mode: {mode}";
         }
 
         public static bool IsOceanFjordArena(string? arenaName)
@@ -1829,6 +1874,54 @@ namespace ValheimTTT.Arena
 
                 return (hash % 4u) * (step * 0.25f);
             }
+        }
+
+        /// <summary>
+        /// Live Valheim 1.0 check returning true when (worldX, worldZ) has zero player PrivateArea wards
+        /// within exclusionRadiusMeters (default 150m). Call throttled, never per-frame in OnGUI.
+        /// </summary>
+        [MethodImpl(MethodImplOptions.NoInlining)]
+        public static bool IsPositionWardClearLive(
+            float worldX,
+            float worldZ,
+            float exclusionRadiusMeters = RealVillagePrivateAreaExclusionRadiusMeters)
+        {
+            float radius = Math.Max(0f, exclusionRadiusMeters);
+            float exclSq = radius * radius;
+            List<(float x, float z)> privateAreas = CollectPrivateAreaPositionsLive();
+            return !IsNearAnyPrivateArea(worldX, worldZ, privateAreas, exclSq);
+        }
+
+        /// <summary>
+        /// Live Valheim 1.0 biome display name sampler for a player position.
+        /// </summary>
+        [MethodImpl(MethodImplOptions.NoInlining)]
+        public static string SampleLivePlayerBiomeName(Player? player)
+        {
+            if (player == null)
+            {
+                return "Unknown";
+            }
+
+            Heightmap.Biome biome = player.GetCurrentBiome();
+            if (biome == Heightmap.Biome.None && WorldGenerator.instance != null)
+            {
+                biome = WorldGenerator.instance.GetBiome(player.transform.position);
+            }
+
+            return biome switch
+            {
+                Heightmap.Biome.Meadows => "Meadows",
+                Heightmap.Biome.BlackForest => "Black Forest",
+                Heightmap.Biome.Swamp => "Swamp",
+                Heightmap.Biome.Mountain => "Mountain",
+                Heightmap.Biome.Plains => "Plains",
+                Heightmap.Biome.Mistlands => "Mistlands",
+                Heightmap.Biome.DeepNorth => "Deep North",
+                Heightmap.Biome.AshLands => "Ashlands",
+                Heightmap.Biome.Ocean => "Ocean",
+                _ => "Unknown"
+            };
         }
 
         [MethodImpl(MethodImplOptions.NoInlining)]

@@ -247,6 +247,17 @@ namespace ValheimTTT.UI
         private static string _cachedArenaHeader = string.Empty;
         private static string _lastRequestedPlacementMode = string.Empty;
 
+        // Throttled (2.0s) live venue readiness telemetry cache (never scanned per-frame in OnGUI)
+        private const float LiveVenueRefreshIntervalSeconds = 2.0f;
+        private static float _nextLiveVenueRefreshTime;
+        private static string _cachedLiveBiome = "Unknown";
+        private static float _cachedLiveElevY;
+        private static bool _cachedLiveWardClear = true;
+        private static string _cachedLiveVillageName = string.Empty;
+        private static float _cachedLiveVillageDistMeters = -1f;
+        private static string _cachedLiveVenuePlacementMode = string.Empty;
+        private static string _cachedLiveVenueRichLine = string.Empty;
+
         private static int _cachedEclipseDur = -1;
         private static int _cachedEclipseCd = -1;
         private static string _cachedSabotageFooter = string.Empty;
@@ -355,6 +366,7 @@ namespace ValheimTTT.UI
             _isOpen = true;
             RefreshArenaList();
             RefreshProfileList();
+            RefreshLiveVenueReadinessSnapshot(force: true);
 
             if (!_inputBlocked)
             {
@@ -412,6 +424,14 @@ namespace ValheimTTT.UI
             _cachedMutator = (RoundMutator)ushort.MaxValue;
             _cachedArenaKey = string.Empty;
             _lastRequestedPlacementMode = string.Empty;
+            _nextLiveVenueRefreshTime = 0f;
+            _cachedLiveBiome = "Unknown";
+            _cachedLiveElevY = 0f;
+            _cachedLiveWardClear = true;
+            _cachedLiveVillageName = string.Empty;
+            _cachedLiveVillageDistMeters = -1f;
+            _cachedLiveVenuePlacementMode = string.Empty;
+            _cachedLiveVenueRichLine = string.Empty;
             _cachedEclipseDur = -1;
             _cachedEclipseCd = -1;
             _cachedBotCount = -1;
@@ -671,6 +691,64 @@ namespace ValheimTTT.UI
             }
         }
 
+        private static void RefreshLiveVenueReadinessSnapshot(bool force)
+        {
+            float now = Time.unscaledTime;
+            if (!force && now < _nextLiveVenueRefreshTime)
+            {
+                return;
+            }
+
+            _nextLiveVenueRefreshTime = now + LiveVenueRefreshIntervalSeconds;
+
+            Player? local = Player.m_localPlayer;
+            if (local == null)
+            {
+                _cachedLiveBiome = "Unknown";
+                _cachedLiveElevY = 0f;
+                _cachedLiveWardClear = true;
+                _cachedLiveVillageName = string.Empty;
+                _cachedLiveVillageDistMeters = -1f;
+                _cachedLiveVenuePlacementMode = string.Empty;
+                return;
+            }
+
+            try
+            {
+                Vector3 pos = local.transform.position;
+                _cachedLiveBiome = TttGroundedSiteLocator.SampleLivePlayerBiomeName(local);
+                _cachedLiveElevY = pos.y;
+                _cachedLiveWardClear = TttGroundedSiteLocator.IsPositionWardClearLive(
+                    pos.x,
+                    pos.z,
+                    TttGroundedSiteLocator.RealVillagePrivateAreaExclusionRadiusMeters);
+
+                if (TttGroundedSiteLocator.TryLocateRealWorldVillage(
+                        out GroundedSiteResult villageSite,
+                        out string matchedPrefab,
+                        pos.x,
+                        pos.z))
+                {
+                    float dx = villageSite.CenterX - pos.x;
+                    float dz = villageSite.CenterZ - pos.z;
+                    _cachedLiveVillageName = matchedPrefab;
+                    _cachedLiveVillageDistMeters = Mathf.Sqrt(dx * dx + dz * dz);
+                }
+                else
+                {
+                    _cachedLiveVillageName = string.Empty;
+                    _cachedLiveVillageDistMeters = -1f;
+                }
+            }
+            catch
+            {
+                _cachedLiveVillageName = string.Empty;
+                _cachedLiveVillageDistMeters = -1f;
+            }
+
+            _cachedLiveVenuePlacementMode = string.Empty;
+        }
+
         private void Update()
         {
             if (ZNet.instance == null || Player.m_localPlayer == null)
@@ -697,6 +775,11 @@ namespace ValheimTTT.UI
                 {
                     Cursor.lockState = CursorLockMode.None;
                     Cursor.visible = true;
+                }
+
+                if (_activeTab == 0)
+                {
+                    RefreshLiveVenueReadinessSnapshot(force: false);
                 }
             }
 
@@ -738,7 +821,8 @@ namespace ValheimTTT.UI
 
             return Console.IsVisible() ||
                    Menu.IsVisible() ||
-                   TextInput.IsVisible();
+                   TextInput.IsVisible() ||
+                   Minimap.IsOpen();
         }
 
         private static bool IsOtherBlockingUiOpen()
@@ -751,6 +835,7 @@ namespace ValheimTTT.UI
             return Console.IsVisible() ||
                    Menu.IsVisible() ||
                    TextInput.IsVisible() ||
+                   Minimap.IsOpen() ||
                    InventoryGui.IsVisible() ||
                    BuyMenuModal.IsOpen ||
                    CorpseInspectModal.IsOpen ||
@@ -1354,6 +1439,35 @@ namespace ValheimTTT.UI
             }
             GUILayout.EndHorizontal();
 
+            string activePlacement = !IsRemoteClientConnected()
+                ? TttGroundedSiteLocator.NormalizePlacementMode(TttConfig.Instance?.ArenaPlacementMode.Value)
+                : (!string.IsNullOrEmpty(_lastRequestedPlacementMode)
+                    ? _lastRequestedPlacementMode
+                    : TttGroundedSiteLocator.NormalizePlacementMode(TttConfig.Instance?.ArenaPlacementMode.Value));
+
+            // Throttled (2.0s cached in Update) live biome, ward, & nearest real village readiness strip
+            if (!string.Equals(_cachedLiveVenuePlacementMode, activePlacement, StringComparison.Ordinal) ||
+                string.IsNullOrEmpty(_cachedLiveVenueRichLine))
+            {
+                _cachedLiveVenuePlacementMode = activePlacement;
+                string readinessPlain = TttGroundedSiteLocator.FormatLiveVenueReadinessLine(
+                    _cachedLiveBiome,
+                    _cachedLiveElevY,
+                    _cachedLiveWardClear,
+                    _cachedLiveVillageName,
+                    _cachedLiveVillageDistMeters,
+                    activePlacement);
+                string badgeDot = _cachedLiveWardClear
+                    ? "<color=#66FF88><b>●</b></color>"
+                    : "<color=#FFA64D><b>●</b></color>";
+                _cachedLiveVenueRichLine = $"{badgeDot} {readinessPlain}";
+            }
+
+            GUILayout.Space(4f);
+            GUILayout.BeginVertical(_cardStyle);
+            GUILayout.Label(_cachedLiveVenueRichLine, _smallStyle);
+            GUILayout.EndVertical();
+
             // 1-Click Open-World Quick Actions
             GUILayout.Space(4f);
             GUILayout.BeginHorizontal();
@@ -1378,11 +1492,6 @@ namespace ValheimTTT.UI
 
             // 1-Click Arena Placement Mode Bar: Placement: Grounded | OpenWorld | SkyPlatform
             GUILayout.Space(4f);
-            string activePlacement = !IsRemoteClientConnected()
-                ? TttGroundedSiteLocator.NormalizePlacementMode(TttConfig.Instance?.ArenaPlacementMode.Value)
-                : (!string.IsNullOrEmpty(_lastRequestedPlacementMode)
-                    ? _lastRequestedPlacementMode
-                    : TttGroundedSiteLocator.NormalizePlacementMode(TttConfig.Instance?.ArenaPlacementMode.Value));
 
             GUILayout.BeginHorizontal();
             GUILayout.Label("Placement:", _smallStyle, GUILayout.Width(76f), GUILayout.Height(26f));

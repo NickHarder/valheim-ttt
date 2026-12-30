@@ -9,6 +9,7 @@ using ValheimTTT.Combat;
 using ValheimTTT.Config;
 using ValheimTTT.Core;
 using ValheimTTT.Server;
+using ValheimTTT.UI;
 using Xunit;
 
 namespace ValheimTTT.Tests
@@ -741,6 +742,99 @@ namespace ValheimTTT.Tests
             var (trOk, trMsg) = TttAdminCommands.ExecuteServerAdminCommandCore(fsm, traitor.SteamId, cmd, arg1, string.Empty);
             Assert.True(trOk, trMsg);
             Assert.True(fsm.LastSabotageSyncForTest.RavenFogActive);
+        }
+
+        [Fact]
+        public void FormatLiveVenueReadinessLine_FormatsBiomeElevationWardVillageAndPlacementCleanly()
+        {
+            string readyLine = TttGroundedSiteLocator.FormatLiveVenueReadinessLine(
+                biomeName: "Meadows",
+                elevationY: 38.4f,
+                wardClear: true,
+                nearestVillageName: "WoodVillage1",
+                nearestVillageDistMeters: 412.6f,
+                placementMode: TttGroundedSiteLocator.PlacementModeGrounded);
+
+            Assert.DoesNotContain("\n", readyLine);
+            Assert.Contains("Meadows", readyLine);
+            Assert.Contains("Y=38m", readyLine);
+            Assert.Contains("Ward Clear", readyLine);
+            Assert.Contains("WoodVillage1", readyLine);
+            Assert.Contains("413m", readyLine);
+            Assert.Contains("Mode: Grounded", readyLine);
+
+            string wardBlockedLine = TttGroundedSiteLocator.FormatLiveVenueReadinessLine(
+                biomeName: "Black Forest",
+                elevationY: 44.2f,
+                wardClear: false,
+                nearestVillageName: "DraugrVillage",
+                nearestVillageDistMeters: 85.0f,
+                placementMode: "openworld");
+
+            Assert.DoesNotContain("\n", wardBlockedLine);
+            Assert.Contains("Black Forest", wardBlockedLine);
+            Assert.Contains("Y=44m", wardBlockedLine);
+            Assert.Contains("Ward Nearby (<150m)", wardBlockedLine);
+            Assert.Contains("DraugrVillage (85m)", wardBlockedLine);
+            Assert.Contains("Mode: OpenWorld", wardBlockedLine);
+
+            string noVillageLine = TttGroundedSiteLocator.FormatLiveVenueReadinessLine(
+                biomeName: "<color=#FF0000>Ocean\nInject</color>",
+                elevationY: float.NaN,
+                wardClear: true,
+                nearestVillageName: "",
+                nearestVillageDistMeters: -1f,
+                placementMode: "SkyPlatform");
+
+            Assert.DoesNotContain("\n", noVillageLine);
+            Assert.DoesNotContain("<color", noVillageLine);
+            Assert.Contains("OceanInject", noVillageLine);
+            Assert.Contains("Y=?m", noVillageLine);
+            Assert.Contains("Nearest Village: None", noVillageLine);
+            Assert.Contains("Mode: SkyPlatform", noVillageLine);
+        }
+
+        [Fact]
+        public void FormatNewcomerRoleCue_CoversEveryTttRoleWithSingleLineObjectiveAndKeybindCue()
+        {
+            foreach (TttRole role in Enum.GetValues(typeof(TttRole)))
+            {
+                string cue = TttHudOverlay.FormatNewcomerRoleCue(role);
+                Assert.False(string.IsNullOrWhiteSpace(cue), $"Role {role} returned empty cue.");
+                Assert.DoesNotContain("\n", cue);
+                Assert.DoesNotContain("\r", cue);
+                Assert.Contains("—", cue);
+                Assert.Contains("[", cue);
+            }
+
+            string traitorCue = TttHudOverlay.FormatNewcomerRoleCue(TttRole.Traitor);
+            Assert.Contains("TRAITOR", traitorCue);
+            Assert.Contains("[M]", traitorCue);
+            Assert.Contains("[Y]", traitorCue);
+            Assert.Contains("/ttt_fog", traitorCue);
+
+            string detectiveCue = TttHudOverlay.FormatNewcomerRoleCue(TttRole.Detective);
+            Assert.Contains("DETECTIVE", detectiveCue);
+            Assert.Contains("[E]", detectiveCue);
+            Assert.Contains("[M]", detectiveCue);
+            Assert.Contains("[Z]", detectiveCue);
+
+            string innocentCue = TttHudOverlay.FormatNewcomerRoleCue(TttRole.Innocent);
+            Assert.Contains("INNOCENT", innocentCue);
+            Assert.Contains("[E]", innocentCue);
+            Assert.Contains("[Z]", innocentCue);
+
+            string jesterCue = TttHudOverlay.FormatNewcomerRoleCue(TttRole.Jester);
+            Assert.Contains("JESTER", jesterCue);
+            Assert.Contains("0 damage", jesterCue);
+
+            string jackalCue = TttHudOverlay.FormatNewcomerRoleCue(TttRole.Jackal);
+            Assert.Contains("JACKAL", jackalCue);
+            Assert.Contains("[M]", jackalCue);
+
+            string spectatorCue = TttHudOverlay.FormatNewcomerRoleCue(TttRole.None);
+            Assert.Contains("SPECTATOR", spectatorCue);
+            Assert.Contains("[F1]", spectatorCue);
         }
     }
 }
