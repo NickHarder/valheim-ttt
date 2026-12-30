@@ -188,6 +188,10 @@ namespace ValheimTTT.Combat
         private static Vector3 _localDnaPingPos;
         private static float _localDnaPingRemainingSec;
         private static float _localDnaPingReceivedTime;
+        private static bool _localPendingPortalAnchorB;
+        private static Vector3 _lastLocalTarThrowOrigin;
+        private static Vector3 _lastLocalTarThrowTarget;
+        private static float _lastLocalTarThrowTime = -10f;
 
         public static bool LocalOwnsDisguiser { get; private set; }
         public static bool LocalDisguiserActive { get; private set; }
@@ -937,7 +941,9 @@ namespace ValheimTTT.Combat
         {
             try
             {
-                TttArsenalRuntime.PlayGadgetCueAt(new Vector3(x, y, z), TttArsenalRuntime.GadgetCueKind.Horn);
+                Vector3 pos = new Vector3(x, y, z);
+                TttArsenalRuntime.PlayGadgetCueAt(pos, TttArsenalRuntime.GadgetCueKind.Horn);
+                TttValheimTwistsRuntime.SpawnClientSwoopingHuginVisual(pos);
             }
             catch
             {
@@ -1071,6 +1077,8 @@ namespace ValheimTTT.Combat
             ActiveMeadsByUid.Clear();
 
             PendingClientPortalAnchorA.Clear();
+            _localPendingPortalAnchorB = false;
+            _lastLocalTarThrowTime = -10f;
             TttValheimTwistsRuntime.ClearClientVisuals();
 
             CloseDefuseModalSafe();
@@ -3379,6 +3387,7 @@ namespace ValheimTTT.Combat
                 }
                 else if (stateFlag == 2)
                 {
+                    _localPendingPortalAnchorB = false;
                     if (PendingClientPortalAnchorA.TryGetValue(uid, out Vector3 anchorA))
                     {
                         PendingClientPortalAnchorA.Remove(uid);
@@ -3387,15 +3396,18 @@ namespace ValheimTTT.Combat
                 }
                 else if (stateFlag == 0)
                 {
+                    _localPendingPortalAnchorB = false;
                     PendingClientPortalAnchorA.Remove(uid);
                     TttValheimTwistsRuntime.RemoveClientPortalPairVisual(uid);
                 }
                 else if (stateFlag == 3)
                 {
+                    _localPendingPortalAnchorB = true;
                     TttHudOverlay.NotifyToast("Bifrost Pocket Portal: Anchor A placed — use again to link Anchor B!", 3.5f);
                 }
                 else if (stateFlag == 4)
                 {
+                    TttValheimTwistsRuntime.NotifyClientPortalTransit(uid);
                     ApplyLocalPortalTransitWarp(new Vector3(x, y, z));
                 }
             }
@@ -3404,7 +3416,9 @@ namespace ValheimTTT.Combat
                 if (stateFlag == 1)
                 {
                     float radius = TttBalanceConfig.Current?.TarFlaskRadiusMeters ?? TarFlaskHazardEngine.TarFlaskDefaultRadiusMeters;
-                    TttValheimTwistsRuntime.SpawnClientTarPuddleVisual(uid, new Vector3(x, y, z), radius);
+                    Vector3 landingPos = new Vector3(x, y, z);
+                    Vector3 throwOrigin = ResolveClientTarThrowOrigin(landingPos);
+                    TttValheimTwistsRuntime.SpawnClientTarFlaskArcThenPuddle(uid, throwOrigin, landingPos, radius);
                 }
                 else if (stateFlag == 2)
                 {
@@ -3419,10 +3433,12 @@ namespace ValheimTTT.Combat
             {
                 if (stateFlag == 1)
                 {
+                    TttValheimTwistsRuntime.SpawnClientFramingShimmer(new Vector3(x, y, z) + Vector3.up * 0.35f);
                     TttHudOverlay.NotifyToast("Loki's Framing Vial: DNA sampled! Plant on an unconfirmed corpse (<=4.5m) or kill within 45s.", 4.0f);
                 }
                 else if (stateFlag == 2)
                 {
+                    TttValheimTwistsRuntime.SpawnClientFramingShimmer(new Vector3(x, y, z) + Vector3.up * 0.35f);
                     TttHudOverlay.NotifyToast("Loki's Framing Vial: Framed DNA planted on corpse!", 3.5f);
                 }
                 else if (stateFlag == 3)
@@ -3430,6 +3446,44 @@ namespace ValheimTTT.Combat
                     TttHudOverlay.NotifyToast("Loki's Framing Vial: Move within 6m of a living target to sample DNA.", 3.0f);
                 }
             }
+        }
+
+        private static Vector3 ResolveClientTarThrowOrigin(Vector3 landingPos)
+        {
+            if ((Time.time - _lastLocalTarThrowTime) <= 1.2f &&
+                (_lastLocalTarThrowTarget - landingPos).sqrMagnitude <= 6.25f)
+            {
+                return _lastLocalTarThrowOrigin;
+            }
+
+            List<Player>? players = Player.GetAllPlayers();
+            if (players != null)
+            {
+                Player? best = null;
+                float bestDistSq = 16f * 16f;
+                for (int i = 0; i < players.Count; i++)
+                {
+                    Player? p = players[i];
+                    if (p == null || p.IsDead())
+                    {
+                        continue;
+                    }
+
+                    float dSq = (p.transform.position - landingPos).sqrMagnitude;
+                    if (dSq < bestDistSq)
+                    {
+                        bestDistSq = dSq;
+                        best = p;
+                    }
+                }
+
+                if (best != null)
+                {
+                    return best.transform.position + Vector3.up * 1.55f + best.transform.forward * 0.30f;
+                }
+            }
+
+            return landingPos + new Vector3(0f, 1.85f, -2.2f);
         }
 
         private static void ApplyLocalPortalTransitWarp(Vector3 dest)
@@ -4164,6 +4218,7 @@ namespace ValheimTTT.Combat
                     }
 
                     Vector3 pos = ComputeGroundDeployPosition(player);
+                    TttArsenalRuntime.RequestBriefCrouch(player, 0.65f);
                     player.m_zanim?.SetTrigger("interact");
                     TttArsenalRuntime.PlayGadgetCueAt(pos, TttArsenalRuntime.GadgetCueKind.Deploy);
                     player.UnequipItem(weapon, triggerEquipEffects: false);
@@ -4241,7 +4296,7 @@ namespace ValheimTTT.Combat
                     }
 
                     Vector3 pos = ComputeGroundDeployPosition(player);
-                    player.m_zanim?.SetTrigger("interact");
+                    player.m_zanim?.SetTrigger("swing_hammer");
                     TttArsenalRuntime.PlayGadgetCueAt(pos, TttArsenalRuntime.GadgetCueKind.Deploy);
                     player.UnequipItem(weapon, triggerEquipEffects: false);
                     player.GetInventory()?.RemoveOneItem(weapon);
@@ -4265,8 +4320,10 @@ namespace ValheimTTT.Combat
                     }
 
                     Vector3 pos = ComputeGroundDeployPosition(player);
+                    TttArsenalRuntime.RequestBriefCrouch(player, 0.65f);
                     player.m_zanim?.SetTrigger("interact");
                     TttArsenalRuntime.PlayGadgetCueAt(pos, TttArsenalRuntime.GadgetCueKind.Deploy);
+                    TttValheimTwistsRuntime.SpawnClientVenomMistPuff(pos);
                     player.UnequipItem(weapon, triggerEquipEffects: false);
                     player.GetInventory()?.RemoveOneItem(weapon);
 
@@ -4288,7 +4345,9 @@ namespace ValheimTTT.Combat
                     }
 
                     Vector3 pos = player.transform.position;
-                    player.m_zanim?.SetTrigger("interact");
+                    player.m_zanim?.SetTrigger("eat");
+                    TttArsenalRuntime.PlayGadgetCueAt(pos, TttArsenalRuntime.GadgetCueKind.Horn);
+                    TttValheimTwistsRuntime.SpawnClientSwoopingHuginVisual(pos);
                     if (ZNet.instance != null && ZRoutedRpc.instance != null)
                     {
                         UnicastRpcBus.SendSpecialGadget(SpecialGadgetEvent.OdinRavenScout, 0UL, pos.x, pos.y, pos.z);
@@ -4306,7 +4365,7 @@ namespace ValheimTTT.Combat
                     }
 
                     Vector3 pos = ComputeGroundDeployPosition(player);
-                    player.m_zanim?.SetTrigger("interact");
+                    player.m_zanim?.SetTrigger(_localPendingPortalAnchorB ? "gpower" : "swing_hammer");
                     TttArsenalRuntime.PlayGadgetCueAt(pos, TttArsenalRuntime.GadgetCueKind.Deploy);
                     if (ZNet.instance != null && ZRoutedRpc.instance != null)
                     {
@@ -4325,7 +4384,10 @@ namespace ValheimTTT.Combat
                     }
 
                     Vector3 pos = ComputeTarFlaskTargetPosition(player);
-                    player.m_zanim?.SetTrigger("interact");
+                    _lastLocalTarThrowOrigin = player.transform.position + Vector3.up * 1.55f + player.transform.forward * 0.30f;
+                    _lastLocalTarThrowTarget = pos;
+                    _lastLocalTarThrowTime = Time.time;
+                    player.m_zanim?.SetTrigger("throw_bomb");
                     TttArsenalRuntime.PlayGadgetCueAt(pos, TttArsenalRuntime.GadgetCueKind.Deploy);
                     player.UnequipItem(weapon, triggerEquipEffects: false);
                     player.GetInventory()?.RemoveOneItem(weapon);
@@ -4347,8 +4409,9 @@ namespace ValheimTTT.Combat
 
                     Vector3 pos = player.transform.position;
                     ulong targetSteamId = TryRaycastLivingPlayerSteamId(6.0f);
-                    player.m_zanim?.SetTrigger("interact");
+                    player.m_zanim?.SetTrigger("knife_stab0");
                     TttArsenalRuntime.PlayGadgetCueAt(pos, TttArsenalRuntime.GadgetCueKind.Scan);
+                    TttValheimTwistsRuntime.SpawnClientFramingShimmer(pos + player.transform.forward * 0.85f + Vector3.up * 0.90f);
                     if (ZNet.instance != null && ZRoutedRpc.instance != null)
                     {
                         UnicastRpcBus.SendSpecialGadget(SpecialGadgetEvent.ApplyFramingVial, targetSteamId, pos.x, pos.y, pos.z);
@@ -4527,9 +4590,32 @@ namespace ValheimTTT.Combat
             private static AudioClip? _scanCueClip;
             private static AudioClip? _flareCueClip;
             private static AudioClip? _hornCueClip;
+            private static bool _wasCrouchedBeforeDefuse;
+            private static float _nextDefuseInteractAnimTime;
+            private static bool _briefCrouchActive;
+            private static bool _wasCrouchedBeforeBrief;
+            private static float _briefCrouchEndTime;
             private bool _binocularZoomActive;
 
             public static bool IsDefuseModalOpen => _defuseModalOpen;
+
+            public static void RequestBriefCrouch(Player? player, float durationSec)
+            {
+                if (player == null || player.IsDead() || GUIManager.IsHeadless())
+                {
+                    return;
+                }
+
+                if (!_briefCrouchActive)
+                {
+                    _wasCrouchedBeforeBrief = player.m_crouchToggled;
+                }
+
+                _briefCrouchActive = true;
+                _briefCrouchEndTime = Time.time + Mathf.Clamp(durationSec, 0.2f, 2.0f);
+                player.m_crouchToggled = true;
+                player.m_zanim?.SetBool(Player.s_crouching, true);
+            }
 
             public static void EnsureCreated()
             {
@@ -4733,6 +4819,16 @@ namespace ValheimTTT.Combat
                 {
                     _defuseModalOpen = true;
                     GUIManager.BlockInput(true);
+
+                    Player? local = Player.m_localPlayer;
+                    if (local != null && !local.IsDead())
+                    {
+                        _wasCrouchedBeforeDefuse = local.m_crouchToggled;
+                        local.m_crouchToggled = true;
+                        local.m_zanim?.SetBool(Player.s_crouching, true);
+                        local.m_zanim?.SetTrigger("interact");
+                        _nextDefuseInteractAnimTime = Time.time + 1.15f;
+                    }
                 }
 
                 Cursor.lockState = CursorLockMode.None;
@@ -4749,6 +4845,13 @@ namespace ValheimTTT.Combat
 
                 _defuseModalOpen = false;
                 GUIManager.BlockInput(false);
+
+                Player? local = Player.m_localPlayer;
+                if (local != null && !local.IsDead() && !_wasCrouchedBeforeDefuse)
+                {
+                    local.m_crouchToggled = false;
+                    local.m_zanim?.SetBool(Player.s_crouching, false);
+                }
 
                 if (ZNet.instance != null && !IsOtherBlockingUiOpen())
                 {
@@ -4798,12 +4901,35 @@ namespace ValheimTTT.Combat
 
                 TickClientEclipseEffect(Time.deltaTime);
 
+                if (_briefCrouchActive && !_defuseModalOpen && Time.time >= _briefCrouchEndTime)
+                {
+                    _briefCrouchActive = false;
+                    Player? localBrief = Player.m_localPlayer;
+                    if (localBrief != null && !localBrief.IsDead() && !_wasCrouchedBeforeBrief)
+                    {
+                        localBrief.m_crouchToggled = false;
+                        localBrief.m_zanim?.SetBool(Player.s_crouching, false);
+                    }
+                }
+
                 if (_defuseModalOpen)
                 {
                     if (_defuseTarget == null || _defuseTarget.IsResolved)
                     {
                         CloseDefuseModal();
                         return;
+                    }
+
+                    Player? localDefuser = Player.m_localPlayer;
+                    if (localDefuser != null && !localDefuser.IsDead())
+                    {
+                        localDefuser.m_crouchToggled = true;
+                        localDefuser.m_zanim?.SetBool(Player.s_crouching, true);
+                        if (Time.time >= _nextDefuseInteractAnimTime)
+                        {
+                            localDefuser.m_zanim?.SetTrigger("interact");
+                            _nextDefuseInteractAnimTime = Time.time + 1.15f;
+                        }
                     }
 
                     if (Input.GetKeyDown(KeyCode.Escape))
@@ -4985,9 +5111,16 @@ namespace ValheimTTT.Combat
     {
         private static AudioClip? _sharedBeepClip;
         private static AudioClip? _sharedBoomClip;
+        private static Material? _fuseSparkMat;
+        private static Material? _defuseBlueSparkMat;
+        private static Material? _defuseGreenSparkMat;
+        private static Material? _shortCircuitMat;
+        private static Material? _shortCircuitLineMat;
 
         private int _uid;
+        private float _initialFuseSeconds = 45f;
         private float _nextBeepTime;
+        private float _nextSparkTime;
         private float _beepFlashIntensity = 0.8f;
         private Light? _light;
         private AudioSource? _audioSource;
@@ -4998,9 +5131,11 @@ namespace ValheimTTT.Combat
         public void Initialize(int uid, float fuseSeconds)
         {
             _uid = uid;
+            _initialFuseSeconds = Mathf.Max(5f, fuseSeconds);
             RemainingFuse = fuseSeconds;
             _light = GetComponent<Light>();
             _nextBeepTime = 0f;
+            _nextSparkTime = Time.time + 0.35f;
             _beepFlashIntensity = 0.8f;
 
             if (!GUIManager.IsHeadless())
@@ -5024,7 +5159,8 @@ namespace ValheimTTT.Combat
 
             RemainingFuse = Mathf.Max(0f, RemainingFuse - Time.deltaTime);
 
-            float curve = Mathf.Pow(Mathf.Clamp01(RemainingFuse / 45f), 1.6f);
+            float fuseFraction = Mathf.Clamp01(RemainingFuse / Mathf.Max(5f, _initialFuseSeconds));
+            float curve = Mathf.Pow(fuseFraction, 1.6f);
 
             if (Time.time >= _nextBeepTime && RemainingFuse > 0f)
             {
@@ -5033,6 +5169,16 @@ namespace ValheimTTT.Combat
                 _beepFlashIntensity = 4.2f;
                 float interval = Mathf.Lerp(0.14f, 1.35f, curve);
                 _nextBeepTime = Time.time + interval;
+            }
+
+            if (!GUIManager.IsHeadless() && Time.time >= _nextSparkTime && RemainingFuse > 0f)
+            {
+                float sparkT = Mathf.Clamp01((fuseFraction - 0.15f) / 0.85f);
+                float sparkInterval = Mathf.Lerp(0.12f, 1.20f, sparkT);
+                _nextSparkTime = Time.time + sparkInterval;
+                int sparkCount = fuseFraction <= 0.25f ? 6 : 4;
+                Color sparkColor = Color.Lerp(new Color(1.0f, 0.24f, 0.12f), new Color(1.0f, 0.72f, 0.18f), fuseFraction);
+                SpawnSparkShower(transform.position + Vector3.up * 0.34f, sparkColor, sparkCount, 0.32f, 1.8f, ref _fuseSparkMat);
             }
 
             if (_light != null)
@@ -5110,6 +5256,13 @@ namespace ValheimTTT.Combat
                 _light.intensity = 1.0f;
             }
 
+            if (!GUIManager.IsHeadless())
+            {
+                Vector3 sparkOrigin = transform.position + Vector3.up * 0.34f;
+                SpawnSparkShower(sparkOrigin, new Color(0.22f, 0.85f, 1.0f), 8, 0.58f, 2.4f, ref _defuseBlueSparkMat);
+                SpawnSparkShower(sparkOrigin, new Color(0.30f, 1.0f, 0.60f), 6, 0.52f, 2.0f, ref _defuseGreenSparkMat);
+            }
+
             Player.m_localPlayer?.Message(MessageHud.MessageType.Center, "Runic C4 Defused!");
             ShopTransactionService.UnregisterC4(_uid);
             Destroy(gameObject, 2f);
@@ -5124,11 +5277,108 @@ namespace ValheimTTT.Combat
 
             IsResolved = true;
             Vector3 pos = transform.position;
+            if (!GUIManager.IsHeadless())
+            {
+                SpawnShortCircuitArc(pos + Vector3.up * 0.34f);
+            }
+
             VikingArsenalFactory.SpawnSmokeCloud(pos);
             ShopTransactionService.TttArsenalRuntime.PlayBoomAt(pos);
             Player.m_localPlayer?.Message(MessageHud.MessageType.Center, "Runic C4 Detonated!");
             ShopTransactionService.UnregisterC4(_uid);
             Destroy(gameObject);
+        }
+
+        private static void SpawnSparkShower(
+            Vector3 origin,
+            Color color,
+            int count,
+            float lifetimeSec,
+            float speed,
+            ref Material? cachedMat)
+        {
+            if (GUIManager.IsHeadless() || count <= 0)
+            {
+                return;
+            }
+
+            if (cachedMat == null)
+            {
+                Shader? shader = Shader.Find("Unlit/Color") ?? Shader.Find("Sprites/Default") ?? Shader.Find("Standard");
+                if (shader != null)
+                {
+                    cachedMat = new Material(shader) { color = color };
+                }
+            }
+            else
+            {
+                cachedMat.color = color;
+            }
+
+            var root = new GameObject("TTT_C4SparkBurst");
+            root.hideFlags = HideFlags.HideAndDontSave;
+            root.transform.position = origin;
+
+            TttSparkBurstBehaviour burst = root.AddComponent<TttSparkBurstBehaviour>();
+            burst.Initialize(count, lifetimeSec, speed, cachedMat);
+        }
+
+        private static void SpawnShortCircuitArc(Vector3 origin)
+        {
+            if (GUIManager.IsHeadless())
+            {
+                return;
+            }
+
+            SpawnSparkShower(origin, new Color(1.0f, 0.17f, 0.17f), 10, 0.40f, 3.2f, ref _shortCircuitMat);
+
+            var arcGo = new GameObject("TTT_C4ShortCircuitArc");
+            arcGo.hideFlags = HideFlags.HideAndDontSave;
+            arcGo.transform.position = origin;
+
+            LineRenderer lr = arcGo.AddComponent<LineRenderer>();
+            lr.useWorldSpace = true;
+            lr.positionCount = 7;
+            lr.startWidth = 0.07f;
+            lr.endWidth = 0.02f;
+            lr.startColor = new Color(1.0f, 0.85f, 0.85f, 1.0f);
+            lr.endColor = new Color(1.0f, 0.17f, 0.17f, 0.9f);
+            if (_shortCircuitLineMat == null)
+            {
+                Shader? shader = Shader.Find("Sprites/Default") ?? Shader.Find("Unlit/Color");
+                if (shader != null)
+                {
+                    _shortCircuitLineMat = new Material(shader);
+                }
+            }
+
+            if (_shortCircuitLineMat != null)
+            {
+                lr.sharedMaterial = _shortCircuitLineMat;
+            }
+
+            Vector3 dir = UnityEngine.Random.onUnitSphere;
+            dir.y = Mathf.Abs(dir.y) * 0.8f + 0.35f;
+            dir.Normalize();
+            for (int i = 0; i < 7; i++)
+            {
+                float frac = i / 6.0f;
+                Vector3 jitter = i == 0 || i == 6
+                    ? Vector3.zero
+                    : new Vector3(
+                        UnityEngine.Random.Range(-0.22f, 0.22f),
+                        UnityEngine.Random.Range(-0.18f, 0.18f),
+                        UnityEngine.Random.Range(-0.22f, 0.22f));
+                lr.SetPosition(i, origin + dir * (frac * 1.45f) + jitter);
+            }
+
+            Light arcFlash = arcGo.AddComponent<Light>();
+            arcFlash.type = LightType.Point;
+            arcFlash.color = new Color(1.0f, 0.20f, 0.16f);
+            arcFlash.range = 6.5f;
+            arcFlash.intensity = 6.5f;
+
+            Destroy(arcGo, 0.36f);
         }
 
         internal static AudioClip? GetOrCreateBoomClip()
@@ -5314,11 +5564,17 @@ namespace ValheimTTT.Combat
     public sealed class TttWardStoneBehaviour : MonoBehaviour, Hoverable, Interactable
     {
         private static AudioClip? _sharedWardChimeClip;
+        private static readonly Color IdleRuneColor = new Color(0.28f, 0.88f, 1.0f, 1.0f);
+        private static readonly Color AlertRuneColor = new Color(1.0f, 0.28f, 0.16f, 1.0f);
 
         private int _uid;
         private Light? _light;
         private AudioSource? _audioSource;
+        private Transform? _floatingRune;
+        private Material? _runeMaterial;
         private float _flashIntensity = 1.8f;
+        private float _alertPulseTimer;
+        private Vector3 _runeBaseScale = Vector3.one * 0.22f;
 
         public int Uid => _uid;
 
@@ -5327,6 +5583,7 @@ namespace ValheimTTT.Combat
             _uid = uid;
             _light = GetComponent<Light>();
             _flashIntensity = 1.8f;
+            _alertPulseTimer = 0f;
 
             if (!GUIManager.IsHeadless())
             {
@@ -5337,15 +5594,41 @@ namespace ValheimTTT.Combat
                 _audioSource.rolloffMode = AudioRolloffMode.Logarithmic;
                 _audioSource.playOnAwake = false;
                 _audioSource.loop = false;
+
+                GameObject runeGo = GameObject.CreatePrimitive(PrimitiveType.Cube);
+                runeGo.name = $"TTT_WardRuneCrystal_{uid}";
+                runeGo.hideFlags = HideFlags.HideAndDontSave;
+                runeGo.transform.SetParent(transform, worldPositionStays: false);
+                runeGo.transform.localPosition = new Vector3(0f, 1.38f, 0f);
+                runeGo.transform.localRotation = Quaternion.Euler(45f, 0f, 45f);
+                runeGo.transform.localScale = _runeBaseScale;
+
+                Collider? runeCol = runeGo.GetComponent<Collider>();
+                if (runeCol != null)
+                {
+                    Destroy(runeCol);
+                }
+
+                Renderer? rend = runeGo.GetComponent<Renderer>();
+                Shader? shader = Shader.Find("Unlit/Color") ?? Shader.Find("Sprites/Default") ?? Shader.Find("Standard");
+                if (rend != null && shader != null)
+                {
+                    _runeMaterial = new Material(shader) { color = IdleRuneColor };
+                    rend.sharedMaterial = _runeMaterial;
+                }
+
+                _floatingRune = runeGo.transform;
             }
         }
 
         public void TriggerChimePulse()
         {
             _flashIntensity = 5.5f;
+            _alertPulseTimer = 0.50f;
             if (_light != null)
             {
                 _light.intensity = _flashIntensity;
+                _light.color = AlertRuneColor;
             }
 
             if (_audioSource != null)
@@ -5360,18 +5643,51 @@ namespace ValheimTTT.Combat
 
         private void Update()
         {
+            float dt = Time.deltaTime;
+            float alertT = 0f;
+            if (_alertPulseTimer > 0f)
+            {
+                _alertPulseTimer = Mathf.Max(0f, _alertPulseTimer - dt);
+                alertT = _alertPulseTimer / 0.50f;
+            }
+
+            if (_floatingRune != null)
+            {
+                float bobY = 1.38f + Mathf.Sin(Time.time * 2.4f) * 0.14f;
+                _floatingRune.localPosition = new Vector3(0f, bobY, 0f);
+                _floatingRune.Rotate(Vector3.up, (alertT > 0f ? 140f : 55f) * dt, Space.World);
+                float scaleMult = Mathf.Lerp(1.0f, 1.40f, alertT);
+                _floatingRune.localScale = _runeBaseScale * scaleMult;
+            }
+
+            if (_runeMaterial != null)
+            {
+                _runeMaterial.color = Color.Lerp(IdleRuneColor, AlertRuneColor, alertT);
+            }
+
             if (_light != null)
             {
                 float idlePulse = 1.55f + Mathf.Sin(Time.time * 2.2f) * 0.25f;
                 if (_flashIntensity > idlePulse)
                 {
-                    _flashIntensity = Mathf.MoveTowards(_flashIntensity, idlePulse, Time.deltaTime * 4.5f);
+                    _flashIntensity = Mathf.MoveTowards(_flashIntensity, idlePulse, dt * 4.5f);
                     _light.intensity = _flashIntensity;
                 }
                 else
                 {
                     _light.intensity = idlePulse;
                 }
+
+                _light.color = Color.Lerp(IdleRuneColor, AlertRuneColor, alertT);
+            }
+        }
+
+        private void OnDestroy()
+        {
+            if (_runeMaterial != null)
+            {
+                Destroy(_runeMaterial);
+                _runeMaterial = null;
             }
         }
 
@@ -5504,7 +5820,7 @@ namespace ValheimTTT.Combat
             }
 
             _nextInteractTime = Time.time + 1.0f;
-            player.m_zanim?.SetTrigger("interact");
+            player.m_zanim?.SetTrigger("eat");
             ShopTransactionService.TttArsenalRuntime.PlayGadgetCueAt(transform.position, ShopTransactionService.TttArsenalRuntime.GadgetCueKind.Deploy);
 
             if (ZNet.instance != null && ZRoutedRpc.instance != null)
@@ -5522,5 +5838,79 @@ namespace ValheimTTT.Combat
         }
 
         public bool UseItem(Humanoid user, ItemDrop.ItemData item) => false;
+    }
+
+    internal sealed class TttSparkBurstBehaviour : MonoBehaviour
+    {
+        private Transform[]? _sparks;
+        private Vector3[]? _velocities;
+        private float _lifetime = 0.4f;
+        private float _elapsed;
+
+        public void Initialize(int count, float lifetimeSec, float speed, Material? mat)
+        {
+            _lifetime = Mathf.Max(0.15f, lifetimeSec);
+            _elapsed = 0f;
+            _sparks = new Transform[count];
+            _velocities = new Vector3[count];
+
+            for (int i = 0; i < count; i++)
+            {
+                GameObject spark = GameObject.CreatePrimitive(PrimitiveType.Cube);
+                spark.name = "TTT_Spark";
+                spark.hideFlags = HideFlags.HideAndDontSave;
+                spark.transform.SetParent(transform, worldPositionStays: false);
+                spark.transform.localPosition = Vector3.zero;
+                spark.transform.localScale = Vector3.one * 0.055f;
+
+                Collider? col = spark.GetComponent<Collider>();
+                if (col != null)
+                {
+                    Destroy(col);
+                }
+
+                Renderer? rend = spark.GetComponent<Renderer>();
+                if (rend != null && mat != null)
+                {
+                    rend.sharedMaterial = mat;
+                }
+
+                Vector3 vel = new Vector3(
+                    UnityEngine.Random.Range(-1f, 1f),
+                    UnityEngine.Random.Range(0.7f, 1.8f),
+                    UnityEngine.Random.Range(-1f, 1f)).normalized * (speed * UnityEngine.Random.Range(0.65f, 1.15f));
+                _sparks[i] = spark.transform;
+                _velocities[i] = vel;
+            }
+        }
+
+        private void Update()
+        {
+            float dt = Time.deltaTime;
+            _elapsed += dt;
+            float t = Mathf.Clamp01(_elapsed / _lifetime);
+
+            if (_sparks != null && _velocities != null)
+            {
+                float scale = Mathf.Lerp(0.055f, 0.008f, t);
+                for (int i = 0; i < _sparks.Length; i++)
+                {
+                    Transform? s = _sparks[i];
+                    if (s == null)
+                    {
+                        continue;
+                    }
+
+                    _velocities[i].y -= 7.5f * dt;
+                    s.localPosition += _velocities[i] * dt;
+                    s.localScale = Vector3.one * scale;
+                }
+            }
+
+            if (t >= 1.0f)
+            {
+                Destroy(gameObject);
+            }
+        }
     }
 }

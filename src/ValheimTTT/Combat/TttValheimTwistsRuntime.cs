@@ -906,12 +906,117 @@ namespace ValheimTTT.Combat
 
     /// <summary>
     /// Valheim 1.0 3-method Hoverable + Interactable visual marker attached to client-side
-    /// zero-ZDO Bifrost Pocket Portal rings.
+    /// zero-ZDO Bifrost Pocket Portal rings, with animated vortex spin (110 deg/s), ±5% breathing
+    /// pulse, light shimmer, transit shockwave pop (1.28x), and rapid warning flicker in the
+    /// final 4s or 1 remaining transit.
     /// </summary>
     public sealed class BifrostPocketPortalVisual : MonoBehaviour, Hoverable, Interactable
     {
+        private const float VortexSpinDegPerSec = 110f;
+        private const float WarningSpinDegPerSec = 165f;
+        private const float BreathingAmplitude = 0.05f;
+        private const float TransitPopScaleMultiplier = 1.28f;
+        private const float TransitPopDurationSec = 0.35f;
+        private const float WarningRemainingSeconds = 4.0f;
+
+        private static readonly Color BaseCyanColor = new Color(0.25f, 0.85f, 1.0f);
+        private static readonly Color WarningAmberColor = new Color(1.0f, 0.52f, 0.14f);
+
         public int PairId { get; set; }
         public string RingLabel { get; set; } = "A";
+        public float RemainingDurationSec { get; set; } = PocketPortalPairEngine.PocketPortalDurationSec;
+        public int RemainingTransits { get; set; } = PocketPortalPairEngine.PocketPortalMaxTransits;
+        public Transform? VortexTransform { get; set; }
+        public Light? GlowLight { get; set; }
+
+        private Vector3 _baseScale = Vector3.one;
+        private bool _hasBaseScale;
+        private float _baseLightIntensity = 2.2f;
+        private float _transitPopTimer;
+        private float _elapsed;
+
+        public void InitializeVisualState(Vector3 baseScale, float durationSec, int maxTransits, float baseLightIntensity)
+        {
+            _baseScale = baseScale;
+            _hasBaseScale = true;
+            RemainingDurationSec = Mathf.Max(0.5f, durationSec);
+            RemainingTransits = Math.Max(1, maxTransits);
+            _baseLightIntensity = Mathf.Max(0.5f, baseLightIntensity);
+            _transitPopTimer = 0f;
+            _elapsed = 0f;
+        }
+
+        public void TriggerTransitShockwave(bool decrementRemaining = true)
+        {
+            _transitPopTimer = TransitPopDurationSec;
+            if (decrementRemaining && RemainingTransits > 0)
+            {
+                RemainingTransits--;
+            }
+        }
+
+        private void Update()
+        {
+            if (GUIManager.IsHeadless())
+            {
+                return;
+            }
+
+            if (!_hasBaseScale)
+            {
+                _baseScale = transform.localScale;
+                _hasBaseScale = true;
+            }
+
+            float dt = Time.deltaTime;
+            _elapsed += dt;
+            RemainingDurationSec = Mathf.Max(0f, RemainingDurationSec - dt);
+
+            bool isWarning = RemainingDurationSec <= WarningRemainingSeconds || RemainingTransits <= 1;
+
+            float spinRate = isWarning ? WarningSpinDegPerSec : VortexSpinDegPerSec;
+            if (VortexTransform != null)
+            {
+                VortexTransform.Rotate(Vector3.up, spinRate * dt, Space.Self);
+            }
+            else
+            {
+                transform.Rotate(Vector3.up, spinRate * dt, Space.Self);
+            }
+
+            float breathe = 1.0f + Mathf.Sin(_elapsed * 3.0f) * BreathingAmplitude;
+            float popScale = 1.0f;
+            float popLightBoost = 0f;
+            if (_transitPopTimer > 0f)
+            {
+                _transitPopTimer = Mathf.Max(0f, _transitPopTimer - dt);
+                float popT = _transitPopTimer / TransitPopDurationSec;
+                popScale = Mathf.Lerp(1.0f, TransitPopScaleMultiplier, popT);
+                popLightBoost = popT * 2.6f;
+            }
+
+            transform.localScale = _baseScale * (breathe * popScale);
+
+            if (GlowLight != null)
+            {
+                float shimmer = _baseLightIntensity
+                    + Mathf.Sin(_elapsed * 7.5f) * 0.35f
+                    + Mathf.Cos(_elapsed * 13.0f) * 0.15f
+                    + popLightBoost;
+
+                if (isWarning)
+                {
+                    float flicker = Mathf.Sin(_elapsed * 28.0f) >= 0f ? 1.35f : 0.25f;
+                    GlowLight.intensity = Mathf.Max(0.15f, shimmer * flicker);
+                    GlowLight.color = Color.Lerp(BaseCyanColor, WarningAmberColor, 0.5f + 0.5f * Mathf.Sin(_elapsed * 24.0f));
+                }
+                else
+                {
+                    GlowLight.intensity = Mathf.Max(0.4f, shimmer);
+                    GlowLight.color = BaseCyanColor;
+                }
+            }
+        }
 
         public string GetHoverText() =>
             $"Bifrost Pocket Portal ({RingLabel})\n[<color=yellow><b>E</b></color>] Step Through (2-Way)";
@@ -945,6 +1050,154 @@ namespace ValheimTTT.Combat
         public bool UseItem(Humanoid user, ItemDrop.ItemData item) => false;
     }
 
+    internal sealed class TarFlaskArcProjectileBehaviour : MonoBehaviour
+    {
+        private const float FlightDurationSec = 0.25f;
+
+        private int _puddleId;
+        private Vector3 _startPos;
+        private Vector3 _midPos;
+        private Vector3 _endPos;
+        private float _radius;
+        private float _elapsed;
+        private bool _completed;
+
+        public void Launch(int puddleId, Vector3 startPos, Vector3 endPos, float radius)
+        {
+            _puddleId = puddleId;
+            _startPos = startPos;
+            _endPos = endPos;
+            _radius = radius;
+            float dist = Vector3.Distance(startPos, endPos);
+            float apexHeight = Mathf.Clamp(dist * 0.22f + 0.75f, 0.85f, 3.0f);
+            _midPos = (startPos + endPos) * 0.5f + Vector3.up * apexHeight;
+            _elapsed = 0f;
+            _completed = false;
+            transform.position = startPos;
+        }
+
+        private void Update()
+        {
+            if (_completed)
+            {
+                return;
+            }
+
+            _elapsed += Time.deltaTime;
+            float t = Mathf.Clamp01(_elapsed / FlightDurationSec);
+            float omt = 1.0f - t;
+            transform.position = (omt * omt) * _startPos + (2.0f * omt * t) * _midPos + (t * t) * _endPos;
+            transform.Rotate(390f * Time.deltaTime, 250f * Time.deltaTime, 170f * Time.deltaTime, Space.Self);
+
+            if (t >= 1.0f)
+            {
+                _completed = true;
+                TttValheimTwistsRuntime.OnTarFlaskArcArrived(_puddleId, _endPos, _radius);
+                Destroy(gameObject);
+            }
+        }
+    }
+
+    internal sealed class SwoopingHuginBehaviour : MonoBehaviour
+    {
+        private const float FlightDurationSec = 2.2f;
+
+        private Vector3 _anchorPos;
+        private Vector3 _baseScale = Vector3.one;
+        private float _elapsed;
+
+        public void Launch(Vector3 callerPos)
+        {
+            _anchorPos = callerPos;
+            _baseScale = transform.localScale;
+            _elapsed = 0f;
+            transform.position = callerPos + Vector3.up * 2.1f;
+        }
+
+        private void Update()
+        {
+            _elapsed += Time.deltaTime;
+            float t = Mathf.Clamp01(_elapsed / FlightDurationSec);
+
+            float angle = t * Mathf.PI * 2.4f;
+            float radius = Mathf.Lerp(1.3f, 3.8f, t);
+            float height = Mathf.Lerp(2.1f, 7.6f, t * t * 0.65f + t * 0.35f);
+            Vector3 nextPos = _anchorPos + new Vector3(
+                Mathf.Cos(angle) * radius,
+                height,
+                Mathf.Sin(angle) * radius);
+
+            Vector3 velocity = nextPos - transform.position;
+            transform.position = nextPos;
+            if (velocity.sqrMagnitude > 0.0001f)
+            {
+                transform.rotation = Quaternion.LookRotation(velocity.normalized, Vector3.up);
+            }
+
+            if (t > 0.80f)
+            {
+                float fade = Mathf.Clamp01((1.0f - t) / 0.20f);
+                transform.localScale = _baseScale * Mathf.Max(0.05f, fade);
+            }
+
+            if (t >= 1.0f)
+            {
+                Destroy(gameObject);
+            }
+        }
+    }
+
+    internal sealed class TransientTwistShimmerBehaviour : MonoBehaviour
+    {
+        private float _durationSec = 0.65f;
+        private float _elapsed;
+        private float _riseSpeed = 1.1f;
+        private float _spinDegPerSec = 190f;
+        private Vector3 _startScale = Vector3.one;
+        private Vector3 _endScale = Vector3.one * 1.4f;
+        private Light? _light;
+        private float _startLightIntensity;
+
+        public void Initialize(
+            float durationSec,
+            float riseSpeed,
+            float spinDegPerSec,
+            Vector3 startScale,
+            Vector3 endScale,
+            Light? light,
+            float startLightIntensity)
+        {
+            _durationSec = Mathf.Max(0.15f, durationSec);
+            _riseSpeed = riseSpeed;
+            _spinDegPerSec = spinDegPerSec;
+            _startScale = startScale;
+            _endScale = endScale;
+            _light = light;
+            _startLightIntensity = startLightIntensity;
+            _elapsed = 0f;
+            transform.localScale = startScale;
+        }
+
+        private void Update()
+        {
+            _elapsed += Time.deltaTime;
+            float t = Mathf.Clamp01(_elapsed / _durationSec);
+            transform.position += Vector3.up * (_riseSpeed * Time.deltaTime);
+            transform.Rotate(Vector3.up, _spinDegPerSec * Time.deltaTime, Space.Self);
+            transform.localScale = Vector3.Lerp(_startScale, _endScale, t);
+
+            if (_light != null)
+            {
+                _light.intensity = _startLightIntensity * (1.0f - t);
+            }
+
+            if (t >= 1.0f)
+            {
+                Destroy(gameObject);
+            }
+        }
+    }
+
     /// <summary>
     /// Self-contained Valheim 1.0 runtime bridge and zero-ZDO client visual renderer for all four
     /// ValheimTTT v3.5.0 twists (Paired Bifrost Pocket Portals, Gjall Tar Flask + Fire Ignition,
@@ -971,6 +1224,9 @@ namespace ValheimTTT.Combat
         private static readonly Dictionary<int, GameObject> ClientTarPuddleVisuals =
             new Dictionary<int, GameObject>();
 
+        private static readonly Dictionary<int, GameObject> ClientInFlightTarArcs =
+            new Dictionary<int, GameObject>();
+
         private static readonly Dictionary<int, ClientTarPuddleRecord> ClientSyncedTarPuddles =
             new Dictionary<int, ClientTarPuddleRecord>();
 
@@ -979,6 +1235,11 @@ namespace ValheimTTT.Combat
         private static Material? _tarMaterial;
         private static Material? _ignitedTarMaterial;
         private static Material? _portalFallbackMaterial;
+        private static Material? _framingShimmerMaterial;
+        private static Material? _venomMistMaterial;
+        private static Material? _tarFlaskFallbackMaterial;
+        private static float _lastHuginSpawnTime = -10f;
+        private static Vector3 _lastHuginSpawnPos;
         private static float _nextLocalHearthPollTime;
         private static float _lastLocalHearthPollTime;
         private static ulong _localHearthSteamId;
@@ -1196,6 +1457,117 @@ namespace ValheimTTT.Combat
             }
         }
 
+        public static void NotifyClientPortalTransit(int pairId)
+        {
+            if (GUIManager.IsHeadless() || pairId <= 0)
+            {
+                return;
+            }
+
+            if (!ClientPortalVisuals.TryGetValue(pairId, out var pair))
+            {
+                return;
+            }
+
+            if (pair.RingA != null)
+            {
+                BifrostPocketPortalVisual? visA = pair.RingA.GetComponent<BifrostPocketPortalVisual>();
+                visA?.TriggerTransitShockwave(decrementRemaining: true);
+                SpawnClientTransientVfx(pair.RingA.transform.position, "vfx_portal_teleport", "sfx_portal_teleport", 1.5f);
+            }
+
+            if (pair.RingB != null)
+            {
+                BifrostPocketPortalVisual? visB = pair.RingB.GetComponent<BifrostPocketPortalVisual>();
+                visB?.TriggerTransitShockwave(decrementRemaining: true);
+                SpawnClientTransientVfx(pair.RingB.transform.position, "vfx_portal_teleport", "sfx_portal_teleport", 1.5f);
+            }
+        }
+
+        public static void SpawnClientTarFlaskArcThenPuddle(
+            int puddleId,
+            Vector3 originEyePos,
+            Vector3 landingPos,
+            float radius = TarFlaskHazardEngine.TarFlaskDefaultRadiusMeters)
+        {
+            RegisterClientTarPuddle(puddleId, landingPos, radius);
+
+            if (GUIManager.IsHeadless())
+            {
+                return;
+            }
+
+            CancelInFlightTarArc(puddleId);
+            EnsureVisualContainers();
+
+            GameObject? flaskGo = null;
+            GameObject? bombPrefab = ZNetScene.instance != null ? ZNetScene.instance.GetPrefab("BombOoze") : null;
+            if (bombPrefab != null)
+            {
+                bool prevDisable = ZNetView.m_forceDisableInit;
+                ZNetView.m_forceDisableInit = true;
+                try
+                {
+                    flaskGo = UnityEngine.Object.Instantiate(bombPrefab, originEyePos, Quaternion.identity, _inactiveStagingHolder!.transform);
+                }
+                finally
+                {
+                    ZNetView.m_forceDisableInit = prevDisable;
+                }
+
+                if (flaskGo != null)
+                {
+                    flaskGo.name = $"TTT_TarFlaskArc_{puddleId}";
+                    StripNetworkAndPhysicsComponents(flaskGo);
+                    StripComponentsImmediate<ZSFX>(flaskGo);
+                    StripComponentsImmediate<AudioSource>(flaskGo);
+                    DisableAllCloneAnimators(flaskGo);
+                    flaskGo.transform.localScale = Vector3.one * 0.85f;
+                    flaskGo.transform.SetParent(_visualRoot!.transform, worldPositionStays: true);
+                    flaskGo.hideFlags = HideFlags.HideAndDontSave;
+                    flaskGo.SetActive(true);
+                }
+            }
+
+            if (flaskGo == null)
+            {
+                flaskGo = GameObject.CreatePrimitive(PrimitiveType.Sphere);
+                flaskGo.name = $"TTT_TarFlaskArcFallback_{puddleId}";
+                flaskGo.hideFlags = HideFlags.HideAndDontSave;
+                flaskGo.transform.SetParent(_visualRoot!.transform, worldPositionStays: false);
+                flaskGo.transform.position = originEyePos;
+                flaskGo.transform.localScale = Vector3.one * 0.24f;
+
+                Collider? primCol = flaskGo.GetComponent<Collider>();
+                if (primCol != null)
+                {
+                    UnityEngine.Object.Destroy(primCol);
+                }
+
+                Renderer? rend = flaskGo.GetComponent<Renderer>();
+                Material? mat = GetOrCreateTarFlaskFallbackMaterial();
+                if (rend != null && mat != null)
+                {
+                    rend.sharedMaterial = mat;
+                }
+            }
+
+            TarFlaskArcProjectileBehaviour arc = flaskGo.AddComponent<TarFlaskArcProjectileBehaviour>();
+            arc.Launch(puddleId, originEyePos, landingPos, radius);
+            ClientInFlightTarArcs[puddleId] = flaskGo;
+        }
+
+        internal static void OnTarFlaskArcArrived(int puddleId, Vector3 center, float radius)
+        {
+            ClientInFlightTarArcs.Remove(puddleId);
+            if (!ClientSyncedTarPuddles.ContainsKey(puddleId))
+            {
+                return;
+            }
+
+            SpawnClientTarPuddleVisualOnly(puddleId, center, radius);
+        }
+
         public static void SpawnClientTarPuddleVisual(int puddleId, Vector3 center, float radius = TarFlaskHazardEngine.TarFlaskDefaultRadiusMeters)
         {
             RegisterClientTarPuddle(puddleId, center, radius);
@@ -1205,6 +1577,12 @@ namespace ValheimTTT.Combat
                 return;
             }
 
+            CancelInFlightTarArc(puddleId);
+            SpawnClientTarPuddleVisualOnly(puddleId, center, radius);
+        }
+
+        private static void SpawnClientTarPuddleVisualOnly(int puddleId, Vector3 center, float radius)
+        {
             RemoveClientTarPuddleVisualOnly(puddleId);
             EnsureVisualContainers();
 
@@ -1232,6 +1610,194 @@ namespace ValheimTTT.Combat
             SpawnClientTransientVfx(center, "vfx_tar_hit", "sfx_oozebomb_explode", 2.5f);
         }
 
+        public static void SpawnClientSwoopingHuginVisual(Vector3 callerPos)
+        {
+            if (GUIManager.IsHeadless() || ZNetScene.instance == null)
+            {
+                return;
+            }
+
+            float now = Time.time;
+            if ((now - _lastHuginSpawnTime) < 0.45f && (callerPos - _lastHuginSpawnPos).sqrMagnitude < 9.0f)
+            {
+                return;
+            }
+
+            _lastHuginSpawnTime = now;
+            _lastHuginSpawnPos = callerPos;
+
+            EnsureVisualContainers();
+
+            GameObject? ravenPrefab = ZNetScene.instance.GetPrefab("Hugin") ?? ZNetScene.instance.GetPrefab("Munin");
+            GameObject? clone = null;
+
+            if (ravenPrefab != null)
+            {
+                bool prevDisable = ZNetView.m_forceDisableInit;
+                ZNetView.m_forceDisableInit = true;
+                try
+                {
+                    clone = UnityEngine.Object.Instantiate(
+                        ravenPrefab,
+                        callerPos + Vector3.up * 2.1f,
+                        Quaternion.identity,
+                        _inactiveStagingHolder!.transform);
+                }
+                finally
+                {
+                    ZNetView.m_forceDisableInit = prevDisable;
+                }
+
+                if (clone != null)
+                {
+                    clone.name = "TTT_OdinRavenHorn_Hugin";
+                    clone.hideFlags = HideFlags.HideAndDontSave;
+                    StripNetworkAndPhysicsComponents(clone);
+                    StripComponentsImmediate<Raven>(clone);
+                    StripComponentsImmediate<CharacterAnimEvent>(clone);
+                    StripComponentsImmediate<ZSFX>(clone);
+                    StripComponentsImmediate<AudioSource>(clone);
+                    DisableAllCloneAnimators(clone);
+
+                    clone.transform.SetParent(_visualRoot!.transform, worldPositionStays: true);
+                    clone.SetActive(true);
+
+                    Animator? anim = clone.GetComponentInChildren<Animator>(true);
+                    if (anim != null && anim.isActiveAndEnabled)
+                    {
+                        anim.fireEvents = false;
+                        int flyInHash = Animator.StringToHash("flyin");
+                        AnimatorControllerParameter[] parameters = anim.parameters;
+                        bool hasFlyIn = false;
+                        if (parameters != null)
+                        {
+                            for (int i = 0; i < parameters.Length; i++)
+                            {
+                                if (parameters[i].nameHash == flyInHash)
+                                {
+                                    hasFlyIn = true;
+                                    break;
+                                }
+                            }
+                        }
+
+                        if (hasFlyIn)
+                        {
+                            anim.SetTrigger("flyin");
+                        }
+                    }
+                }
+            }
+
+            if (clone == null)
+            {
+                clone = GameObject.CreatePrimitive(PrimitiveType.Sphere);
+                clone.name = "TTT_OdinRavenHorn_Fallback";
+                clone.hideFlags = HideFlags.HideAndDontSave;
+                clone.transform.SetParent(_visualRoot!.transform, worldPositionStays: false);
+                clone.transform.position = callerPos + Vector3.up * 2.1f;
+                clone.transform.localScale = new Vector3(0.45f, 0.25f, 0.65f);
+                Collider? primCol = clone.GetComponent<Collider>();
+                if (primCol != null)
+                {
+                    UnityEngine.Object.Destroy(primCol);
+                }
+            }
+
+            SwoopingHuginBehaviour swoop = clone.AddComponent<SwoopingHuginBehaviour>();
+            swoop.Launch(callerPos);
+        }
+
+        public static void SpawnClientFramingShimmer(Vector3 worldPos)
+        {
+            if (GUIManager.IsHeadless())
+            {
+                return;
+            }
+
+            EnsureVisualContainers();
+
+            GameObject ring = GameObject.CreatePrimitive(PrimitiveType.Cylinder);
+            ring.name = "TTT_FramingVialShimmer";
+            ring.hideFlags = HideFlags.HideAndDontSave;
+            ring.transform.SetParent(_visualRoot!.transform, worldPositionStays: false);
+            ring.transform.position = worldPos;
+
+            Collider? col = ring.GetComponent<Collider>();
+            if (col != null)
+            {
+                UnityEngine.Object.Destroy(col);
+            }
+
+            Renderer? rend = ring.GetComponent<Renderer>();
+            Material? mat = GetOrCreateFramingShimmerMaterial();
+            if (rend != null && mat != null)
+            {
+                rend.sharedMaterial = mat;
+            }
+
+            Light light = ring.AddComponent<Light>();
+            light.type = LightType.Point;
+            light.color = new Color(0.82f, 0.24f, 0.72f);
+            light.range = 3.2f;
+            light.intensity = 2.0f;
+
+            TransientTwistShimmerBehaviour fx = ring.AddComponent<TransientTwistShimmerBehaviour>();
+            fx.Initialize(
+                durationSec: 0.72f,
+                riseSpeed: 1.05f,
+                spinDegPerSec: 220f,
+                startScale: new Vector3(0.55f, 0.03f, 0.55f),
+                endScale: new Vector3(1.15f, 0.02f, 1.15f),
+                light: light,
+                startLightIntensity: 2.0f);
+        }
+
+        public static void SpawnClientVenomMistPuff(Vector3 worldPos)
+        {
+            if (GUIManager.IsHeadless())
+            {
+                return;
+            }
+
+            EnsureVisualContainers();
+
+            GameObject mist = GameObject.CreatePrimitive(PrimitiveType.Sphere);
+            mist.name = "TTT_PoisonedMeadMist";
+            mist.hideFlags = HideFlags.HideAndDontSave;
+            mist.transform.SetParent(_visualRoot!.transform, worldPositionStays: false);
+            mist.transform.position = worldPos + Vector3.up * 0.45f;
+
+            Collider? col = mist.GetComponent<Collider>();
+            if (col != null)
+            {
+                UnityEngine.Object.Destroy(col);
+            }
+
+            Renderer? rend = mist.GetComponent<Renderer>();
+            Material? mat = GetOrCreateVenomMistMaterial();
+            if (rend != null && mat != null)
+            {
+                rend.sharedMaterial = mat;
+            }
+
+            Light light = mist.AddComponent<Light>();
+            light.type = LightType.Point;
+            light.color = new Color(0.32f, 0.92f, 0.44f);
+            light.range = 2.2f;
+            light.intensity = 1.4f;
+
+            TransientTwistShimmerBehaviour fx = mist.AddComponent<TransientTwistShimmerBehaviour>();
+            fx.Initialize(
+                durationSec: 0.45f,
+                riseSpeed: 0.65f,
+                spinDegPerSec: 90f,
+                startScale: Vector3.one * 0.18f,
+                endScale: Vector3.one * 0.48f,
+                light: light,
+                startLightIntensity: 1.4f);
+        }
+
         public static void IgniteClientTarPuddleVisual(int puddleId, Vector3 center)
         {
             if (GUIManager.IsHeadless())
@@ -1255,7 +1821,20 @@ namespace ValheimTTT.Combat
         public static void RemoveClientTarPuddleVisual(int puddleId)
         {
             UnregisterClientTarPuddle(puddleId);
+            CancelInFlightTarArc(puddleId);
             RemoveClientTarPuddleVisualOnly(puddleId);
+        }
+
+        private static void CancelInFlightTarArc(int puddleId)
+        {
+            if (ClientInFlightTarArcs.TryGetValue(puddleId, out GameObject? arcGo))
+            {
+                ClientInFlightTarArcs.Remove(puddleId);
+                if (arcGo != null)
+                {
+                    UnityEngine.Object.Destroy(arcGo);
+                }
+            }
         }
 
         private static void RemoveClientTarPuddleVisualOnly(int puddleId)
@@ -1340,6 +1919,19 @@ namespace ValheimTTT.Combat
                 ClientPortalVisuals.Clear();
             }
 
+            if (ClientInFlightTarArcs.Count > 0)
+            {
+                foreach (var kvp in ClientInFlightTarArcs)
+                {
+                    if (kvp.Value != null)
+                    {
+                        UnityEngine.Object.Destroy(kvp.Value);
+                    }
+                }
+
+                ClientInFlightTarArcs.Clear();
+            }
+
             if (ClientTarPuddleVisuals.Count > 0)
             {
                 foreach (var kvp in ClientTarPuddleVisuals)
@@ -1381,6 +1973,24 @@ namespace ValheimTTT.Combat
             {
                 UnityEngine.Object.Destroy(_portalFallbackMaterial);
                 _portalFallbackMaterial = null;
+            }
+
+            if (_framingShimmerMaterial != null)
+            {
+                UnityEngine.Object.Destroy(_framingShimmerMaterial);
+                _framingShimmerMaterial = null;
+            }
+
+            if (_venomMistMaterial != null)
+            {
+                UnityEngine.Object.Destroy(_venomMistMaterial);
+                _venomMistMaterial = null;
+            }
+
+            if (_tarFlaskFallbackMaterial != null)
+            {
+                UnityEngine.Object.Destroy(_tarFlaskFallbackMaterial);
+                _tarFlaskFallbackMaterial = null;
             }
         }
 
@@ -1444,9 +2054,36 @@ namespace ValheimTTT.Combat
             glow.intensity = 2.2f;
             glow.range = 6.0f;
 
+            // Dedicated rotating inner vortex ring so the 110 deg/s swirl reads clearly on both portal_wood and fallback meshes.
+            GameObject vortexRing = GameObject.CreatePrimitive(PrimitiveType.Cylinder);
+            vortexRing.name = $"TTT_PortalVortex_{pairId}_{ringLabel}";
+            vortexRing.hideFlags = HideFlags.HideAndDontSave;
+            vortexRing.transform.SetParent(visual.transform, worldPositionStays: false);
+            vortexRing.transform.localPosition = new Vector3(0f, 1.0f, 0f);
+            vortexRing.transform.localRotation = Quaternion.Euler(90f, 0f, 0f);
+            vortexRing.transform.localScale = new Vector3(1.15f, 0.04f, 1.15f);
+            Collider? vortexCol = vortexRing.GetComponent<Collider>();
+            if (vortexCol != null)
+            {
+                UnityEngine.Object.Destroy(vortexCol);
+            }
+
+            Renderer? vortexRend = vortexRing.GetComponent<Renderer>();
+            Material? vortexMat = GetOrCreatePortalFallbackMaterial();
+            if (vortexRend != null && vortexMat != null)
+            {
+                vortexRend.sharedMaterial = vortexMat;
+            }
+
+            float durationSec = TttBalanceConfig.Current?.PocketPortalDurationSec ?? PocketPortalPairEngine.PocketPortalDurationSec;
+            int maxTransits = TttBalanceConfig.Current?.PocketPortalMaxTransits ?? PocketPortalPairEngine.PocketPortalMaxTransits;
+
             BifrostPocketPortalVisual hoverComp = visual.AddComponent<BifrostPocketPortalVisual>();
             hoverComp.PairId = pairId;
             hoverComp.RingLabel = ringLabel;
+            hoverComp.VortexTransform = vortexRing.transform;
+            hoverComp.GlowLight = glow;
+            hoverComp.InitializeVisualState(visual.transform.localScale, durationSec, maxTransits, glow.intensity);
 
             return visual;
         }
@@ -1468,11 +2105,29 @@ namespace ValheimTTT.Combat
             }
         }
 
+        private static void DisableAllCloneAnimators(GameObject root)
+        {
+            Animator[] animators = root.GetComponentsInChildren<Animator>(true);
+            for (int i = 0; i < animators.Length; i++)
+            {
+                Animator? a = animators[i];
+                if (a != null)
+                {
+                    a.fireEvents = false;
+                    a.applyRootMotion = false;
+                    a.cullingMode = AnimatorCullingMode.CullUpdateTransforms;
+                }
+            }
+        }
+
         private static void StripNetworkAndPhysicsComponents(GameObject root)
         {
             StripComponentsImmediate<TeleportWorld>(root);
             StripComponentsImmediate<WearNTear>(root);
             StripComponentsImmediate<Piece>(root);
+            StripComponentsImmediate<ItemDrop>(root);
+            StripComponentsImmediate<Projectile>(root);
+            StripComponentsImmediate<ZSyncAnimation>(root);
             StripComponentsImmediate<ZSyncTransform>(root);
             StripComponentsImmediate<ZNetView>(root);
             StripComponentsImmediate<Collider>(root);
@@ -1540,6 +2195,57 @@ namespace ValheimTTT.Combat
             }
 
             return _portalFallbackMaterial;
+        }
+
+        private static Material? GetOrCreateFramingShimmerMaterial()
+        {
+            if (_framingShimmerMaterial == null)
+            {
+                Shader? shader = Shader.Find("Sprites/Default") ?? Shader.Find("Unlit/Color") ?? Shader.Find("Standard");
+                if (shader != null)
+                {
+                    _framingShimmerMaterial = new Material(shader)
+                    {
+                        color = new Color(0.84f, 0.22f, 0.72f, 0.65f)
+                    };
+                }
+            }
+
+            return _framingShimmerMaterial;
+        }
+
+        private static Material? GetOrCreateVenomMistMaterial()
+        {
+            if (_venomMistMaterial == null)
+            {
+                Shader? shader = Shader.Find("Sprites/Default") ?? Shader.Find("Unlit/Color") ?? Shader.Find("Standard");
+                if (shader != null)
+                {
+                    _venomMistMaterial = new Material(shader)
+                    {
+                        color = new Color(0.28f, 0.85f, 0.42f, 0.50f)
+                    };
+                }
+            }
+
+            return _venomMistMaterial;
+        }
+
+        private static Material? GetOrCreateTarFlaskFallbackMaterial()
+        {
+            if (_tarFlaskFallbackMaterial == null)
+            {
+                Shader? shader = Shader.Find("Standard") ?? Shader.Find("Unlit/Color") ?? Shader.Find("Sprites/Default");
+                if (shader != null)
+                {
+                    _tarFlaskFallbackMaterial = new Material(shader)
+                    {
+                        color = new Color(0.18f, 0.12f, 0.08f, 1.0f)
+                    };
+                }
+            }
+
+            return _tarFlaskFallbackMaterial;
         }
     }
 }

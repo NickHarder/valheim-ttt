@@ -276,8 +276,8 @@ namespace ValheimTTT.UI
                 anchorMin: new Vector2(0.5f, 0.5f),
                 anchorMax: new Vector2(0.5f, 0.5f),
                 position: new Vector2(0f, 0f),
-                width: 620f,
-                height: 560f,
+                width: 650f,
+                height: 576f,
                 draggable: false);
             _panel.name = "TTT_BuyMenuPanel";
 
@@ -440,7 +440,7 @@ namespace ValheimTTT.UI
                 row.transform.SetParent(_listContainer, false);
 
                 var le = row.GetComponent<LayoutElement>();
-                le.preferredHeight = 58f;
+                le.preferredHeight = 64f;
 
                 var bg = row.GetComponent<Image>();
                 bg.color = canBuy
@@ -452,12 +452,51 @@ namespace ValheimTTT.UI
                 string capturedId = item.ItemId;
                 btn.onClick.AddListener(() => OnPurchaseClicked(capturedId));
 
+                // Role-coded left accent bar (Traitor crimson / Detective azure / Shared gold / Jackal teal)
+                var accentGo = new GameObject("RoleAccentBar", typeof(RectTransform), typeof(Image));
+                accentGo.transform.SetParent(row.transform, false);
+                var accentRt = accentGo.GetComponent<RectTransform>();
+                accentRt.anchorMin = new Vector2(0f, 0f);
+                accentRt.anchorMax = new Vector2(0f, 1f);
+                accentRt.pivot = new Vector2(0f, 0.5f);
+                accentRt.anchoredPosition = Vector2.zero;
+                accentRt.sizeDelta = new Vector2(5f, 0f);
+                var accentImg = accentGo.GetComponent<Image>();
+                Color roleAccent = ResolveRowAccentColor(item, _role);
+                accentImg.color = canBuy
+                    ? roleAccent
+                    : new Color(roleAccent.r * 0.55f, roleAccent.g * 0.55f, roleAccent.b * 0.55f, 0.55f);
+                accentImg.raycastTarget = false;
+
+                // 44x44 procedural SDF item icon
+                var iconGo = new GameObject("ItemIcon", typeof(RectTransform), typeof(Image));
+                iconGo.transform.SetParent(row.transform, false);
+                var iconRt = iconGo.GetComponent<RectTransform>();
+                iconRt.anchorMin = new Vector2(0f, 0.5f);
+                iconRt.anchorMax = new Vector2(0f, 0.5f);
+                iconRt.pivot = new Vector2(0f, 0.5f);
+                iconRt.anchoredPosition = new Vector2(12f, 0f);
+                iconRt.sizeDelta = new Vector2(44f, 44f);
+                var iconImg = iconGo.GetComponent<Image>();
+                iconImg.preserveAspect = true;
+                iconImg.raycastTarget = false;
+                Sprite? itemSprite = !GUIManager.IsHeadless() ? TttIconAtlas.TryGetItemSprite(item.ItemId) : null;
+                if (itemSprite != null)
+                {
+                    iconImg.sprite = itemSprite;
+                    iconImg.color = canBuy ? Color.white : new Color(0.55f, 0.55f, 0.55f, 0.72f);
+                }
+                else
+                {
+                    iconImg.color = new Color(roleAccent.r * 0.35f, roleAccent.g * 0.35f, roleAccent.b * 0.35f, 0.55f);
+                }
+
                 var labelGo = new GameObject("Label", typeof(RectTransform));
                 labelGo.transform.SetParent(row.transform, false);
                 var labelRt = labelGo.GetComponent<RectTransform>();
                 labelRt.anchorMin = Vector2.zero;
                 labelRt.anchorMax = Vector2.one;
-                labelRt.offsetMin = new Vector2(12f, 4f);
+                labelRt.offsetMin = new Vector2(64f, 4f);
                 labelRt.offsetMax = new Vector2(-12f, -4f);
 
                 var tmp = labelGo.AddComponent<TextMeshProUGUI>();
@@ -472,6 +511,9 @@ namespace ValheimTTT.UI
                         : canAfford
                             ? $"<color=#FFD24C>[{effectiveCost} CR]</color>"
                             : $"<color=#888888>[{effectiveCost} CR]</color>";
+                string typePill = item.IsPassiveFlag
+                    ? (canBuy ? "<color=#4CE8D8>[PASSIVE]</color>" : "<color=#668888>[PASSIVE]</color>")
+                    : (canBuy ? "<color=#FFAA44>[ACTIVE]</color>" : "<color=#887766>[ACTIVE]</color>");
                 string stockSuffix = (!disabledByServerSetting && !atLimit && effectiveMax > 1)
                     ? $" <color=#99AABB>({bought}/{effectiveMax})</color>"
                     : string.Empty;
@@ -485,10 +527,25 @@ namespace ValheimTTT.UI
                     : disabledByMeadHallSetting
                         ? "Mead Hall Feast is disabled in server config."
                         : BuildLiveItemDescription(item);
-                tmp.text = $"{costBadge} <color={titleColor}><b>{item.DisplayName}</b></color>{stockSuffix}{invFullBadge}\n<size=12><color={descColor}>{liveDesc}</color></size>";
+                tmp.text = $"{costBadge} {typePill} <color={titleColor}><b>{item.DisplayName}</b></color>{stockSuffix}{invFullBadge}\n<size=12><color={descColor}>{liveDesc}</color></size>";
 
                 _itemRows.Add(row);
             }
+        }
+
+        private static Color ResolveRowAccentColor(ShopItemDef item, TttRole viewerRole)
+        {
+            if (viewerRole == TttRole.Jackal)
+            {
+                return new Color(0.11f, 0.91f, 0.71f, 1f); // #1CE8B5 Jackal
+            }
+
+            return item.Restriction switch
+            {
+                ShopRoleRestriction.TraitorOnly => new Color(1.00f, 0.30f, 0.30f, 1f),      // #FF4C4C Traitor
+                ShopRoleRestriction.DetectiveOnly => new Color(0.23f, 0.62f, 1.00f, 1f),    // #3B9EFF Detective
+                _ => new Color(1.00f, 0.82f, 0.30f, 1f)                                     // #FFD24C Shared
+            };
         }
 
         private static void AddInventoryFullWarningRow()

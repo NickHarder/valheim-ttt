@@ -5,6 +5,21 @@ All notable changes to **ValheimTTT** are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [3.6.0]
+
+### Added
+- **2 New Valheim 1.0 Sky Arenas (8 Total Built-In Arenas)**: Added **`DeepNorthBastion`** (`72×60m` Deep North frost citadel over an abyssal crevasse with a drop-bridge glacial span, central hearths, and frost-lantern Dvergr tester) and **`SunkenCatacombs`** (`72×60m` Swamp Sunken Crypt fortress with dual iron-grate poison-vent chambers, chasm bridge trapdoor, and central Meadhall sanctuary), wired into `BlueprintArenaLoader`, `MapRotationAndVoteManager`, and `[F6]` `TttHostMenuModal`.
+- **Procedural `4×-SSAA` `64×64` SDF Icon Atlas (`TttIconAtlas`)**:
+  - Generated **42 visually distinct `64×64` sprites** covering all `37` `WeaponStatRegistry` custom `TTT_*` prefabs plus all `5` passive shop upgrades (`TTT_BodyArmor`, `TTT_Disguiser`, `TTT_Radar`, `TTT_CorpseBag`, `TTT_Defuser`) with role-coded corner/frame accents (`TraitorOnly` `#FF4C4C`, `DetectiveOnly` `#3B9EFF`, `TraitorOrDetective` `#FFD24C`, floor/mode steel & violet) — eliminating all `30` vanilla `m_icons` collisions strictly on dedicated Jötunn `CustomItem` `TTT_*` prefabs (gated by `GUIManager.IsHeadless()`).
+  - Upgraded **`BuyMenuModal`** rows with `44×44` item icons, colored left role-accent bars (`Traitor` / `Detective` / `Shared` / `Jackal`), and crisp `[PASSIVE]` / `[ACTIVE]` tag pills.
+  - Added **8 `[Z]` Quick-Callout Wheel radial glyphs** (`20×20` icons with statically cached `GUIContent`), **`18×18` HUD passive status badge icons** (`Armor`, `Disguiser`, `Radar`, `Defuser`, `BodyBag`), and a **compact Tactical Radar Legend strip** below the minimap when `TttTacticalRadar` is active.
+- **Distinct Gadget Animations, Zero-ZDO World VFX & Synced Bot Emotes**:
+  - Added Valheim 1.0 gadget triggers and zero-ZDO client VFX for `TarFlask`, `PocketPortal` (counter-rotating Bifrost rings), `OdinRavenHorn` (swooping stripped `Hugin` puppet with `fireEvents = false`), `PoisonedMead`, `FramingVial`, `WardStone` (bobbing cyan rune), and `RunicC4` (accelerating fuse sparks + cyan/crimson wire-cut sparks).
+  - Added 1-byte `EmoteCode` sync inside `TTT_BotSync` so AI 2.0 bots perform contextual verified Valheim 1.0 emotes (`point`, `wave`, `toast`, `sit`, `cower`, `cheer`, `dance`, `flex`, `laugh`) without adding RPC channels or ZDO keys.
+
+### Fixed
+- **Valheim 1.0 AI 2.0 Bot Animator Parameters (`VikingVisualCloneFactory`)**: Fixed case-sensitive `"onGround"` (previously lowercase `"onground"`) and chain-indexed `"swing_longsword0"` / `"knife_stab0"` / `"throw_bomb"` attack triggers plus upper-body weapon stance (`"statei"` / `"statef"`) so bots walk, swing, and hold ranged/melee weapons cleanly in Valheim 1.0.
+
 ## [3.5.2]
 
 ### Added

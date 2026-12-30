@@ -235,11 +235,25 @@ namespace ValheimTTT.UI
         private static TttRole _lastSpecRole = (TttRole)255;
         private static string _cachedSpecLine = string.Empty;
 
+        private static readonly List<(TttHudBadgeKind Kind, string RichLabel)> _passiveBadgeScratch =
+            new List<(TttHudBadgeKind, string)>(5);
+
+        private static readonly (TttRadarLegendKind Kind, string Label)[] BaseRadarLegendEntries =
+        {
+            (TttRadarLegendKind.You, "You"),
+            (TttRadarLegendKind.Tester, "Test"),
+            (TttRadarLegendKind.Hearth, "Fire"),
+            (TttRadarLegendKind.Corpse, "Body"),
+            (TttRadarLegendKind.Intel, "Ping")
+        };
+
         private GUIStyle? _panelStyle;
         private GUIStyle? _titleStyle;
         private GUIStyle? _bodyStyle;
         private GUIStyle? _smallStyle;
         private GUIStyle? _pillStyle;
+        private GUIStyle? _badgeStripLabelStyle;
+        private GUIStyle? _legendLabelStyle;
         private GUIStyle? _bannerTitleStyle;
         private GUIStyle? _bannerSubStyle;
         private GUIStyle? _toastStyle;
@@ -1490,6 +1504,26 @@ namespace ValheimTTT.UI
                 normal = { textColor = new Color(0.84f, 0.90f, 1f, 1f) }
             };
 
+            _badgeStripLabelStyle = new GUIStyle(GUI.skin.label)
+            {
+                fontSize = 10,
+                fontStyle = FontStyle.Bold,
+                richText = true,
+                alignment = TextAnchor.MiddleLeft,
+                normal = { textColor = Color.white },
+                padding = new RectOffset(0, 0, 0, 0)
+            };
+
+            _legendLabelStyle = new GUIStyle(GUI.skin.label)
+            {
+                fontSize = 10,
+                fontStyle = FontStyle.Bold,
+                richText = false,
+                alignment = TextAnchor.MiddleLeft,
+                normal = { textColor = new Color(0.88f, 0.92f, 0.97f, 1f) },
+                padding = new RectOffset(0, 0, 0, 0)
+            };
+
             _bannerTitleStyle = new GUIStyle(GUI.skin.label)
             {
                 fontSize = 32,
@@ -1603,6 +1637,8 @@ namespace ValheimTTT.UI
                     DrawSpectatorBar(virtualWidth);
                     DrawSpectatorRespawnRoleBanner(virtualWidth);
                     DrawActiveGadgetPrompt(virtualWidth, virtualHeight);
+                    DrawPassiveStatusIconStrip(virtualHeight);
+                    DrawTacticalRadarLegendStrip(virtualWidth);
                 }
 
                 DrawRoleRevealBanner(virtualWidth, virtualHeight);
@@ -2089,6 +2125,140 @@ namespace ValheimTTT.UI
             GUILayout.Label(_cachedKeybindLine, _smallStyle);
 
             GUILayout.EndArea();
+        }
+
+        private void DrawPassiveStatusIconStrip(float virtualHeight)
+        {
+            if (_roundState.LocalIsDead || _roundState.Phase != RoundPhase.Active)
+            {
+                return;
+            }
+
+            _passiveBadgeScratch.Clear();
+            if (VitalsNormalizationPatches.LocalHasBodyArmor)
+            {
+                _passiveBadgeScratch.Add((TttHudBadgeKind.Armor, "<color=#66CCFF>ARM</color>"));
+            }
+
+            if (ShopTransactionService.LocalOwnsDisguiser)
+            {
+                bool active = ShopTransactionService.LocalDisguiserActive;
+                _passiveBadgeScratch.Add((
+                    active ? TttHudBadgeKind.DisguiserOn : TttHudBadgeKind.DisguiserOff,
+                    active ? "<color=#CC77FF>DISG</color>" : "<color=#888888>OFF</color>"));
+            }
+
+            if (ShopTransactionService.LocalOwnsRadar)
+            {
+                _passiveBadgeScratch.Add((TttHudBadgeKind.Radar, "<color=#66FF88>RDR</color>"));
+            }
+
+            if (ShopTransactionService.LocalOwnsDefuser)
+            {
+                _passiveBadgeScratch.Add((TttHudBadgeKind.Defuser, "<color=#4DA6FF>DEF</color>"));
+            }
+
+            if (TttCorpseComponent.LocalCarryingBaggedCorpse)
+            {
+                _passiveBadgeScratch.Add((TttHudBadgeKind.BodyBag, "<color=#FF9966>BAG</color>"));
+            }
+
+            if (_passiveBadgeScratch.Count == 0 || _bgTex == null)
+            {
+                return;
+            }
+
+            const float iconSize = 18f;
+            const float chipW = 68f;
+            const float chipGap = 4f;
+            const float stripH = 24f;
+            float stripW = 8f + (_passiveBadgeScratch.Count * chipW) + ((_passiveBadgeScratch.Count - 1) * chipGap);
+            float x = 18f;
+            float y = virtualHeight - 192f - 18f - stripH - 4f;
+
+            GUI.DrawTexture(new Rect(x, y, stripW, stripH), _bgTex);
+
+            float cursorX = x + 6f;
+            float iconY = y + (stripH - iconSize) * 0.5f;
+            for (int i = 0; i < _passiveBadgeScratch.Count; i++)
+            {
+                var badge = _passiveBadgeScratch[i];
+                Texture2D? tex = TttIconAtlas.TryGetHudBadgeTexture(badge.Kind);
+                if (tex != null)
+                {
+                    GUI.DrawTexture(
+                        new Rect(cursorX, iconY, iconSize, iconSize),
+                        tex,
+                        ScaleMode.ScaleToFit,
+                        alphaBlend: true);
+                }
+
+                GUI.Label(
+                    new Rect(cursorX + iconSize + 4f, y, chipW - iconSize - 6f, stripH),
+                    badge.RichLabel,
+                    _badgeStripLabelStyle);
+                cursorX += chipW + chipGap;
+            }
+        }
+
+        private void DrawTacticalRadarLegendStrip(float virtualWidth)
+        {
+            if (!TttTacticalRadar.IsRadarActive || _bgTex == null)
+            {
+                return;
+            }
+
+            bool showTraitorAlly = TttTacticalRadar.CanViewTraitorTeamIntel(_role, _roundState.LocalIsDead);
+            int totalEntries = BaseRadarLegendEntries.Length + (showTraitorAlly ? 1 : 0);
+
+            const float iconSize = 14f;
+            const float cellW = 46f;
+            const float stripH = 22f;
+            float stripW = 10f + (totalEntries * cellW);
+            float x = Mathf.Max(16f, virtualWidth - stripW - 18f);
+            const float y = 228f;
+
+            GUI.DrawTexture(new Rect(x, y, stripW, stripH), _bgTex);
+
+            float cursorX = x + 6f;
+            float iconY = y + (stripH - iconSize) * 0.5f;
+            for (int i = 0; i < BaseRadarLegendEntries.Length; i++)
+            {
+                var entry = BaseRadarLegendEntries[i];
+                Texture2D? tex = TttIconAtlas.TryGetRadarLegendTexture(entry.Kind);
+                if (tex != null)
+                {
+                    GUI.DrawTexture(
+                        new Rect(cursorX, iconY, iconSize, iconSize),
+                        tex,
+                        ScaleMode.ScaleToFit,
+                        alphaBlend: true);
+                }
+
+                GUI.Label(
+                    new Rect(cursorX + iconSize + 2f, y, cellW - iconSize - 2f, stripH),
+                    entry.Label,
+                    _legendLabelStyle);
+                cursorX += cellW;
+            }
+
+            if (showTraitorAlly)
+            {
+                Texture2D? allyTex = TttIconAtlas.TryGetRadarLegendTexture(TttRadarLegendKind.Traitor);
+                if (allyTex != null)
+                {
+                    GUI.DrawTexture(
+                        new Rect(cursorX, iconY, iconSize, iconSize),
+                        allyTex,
+                        ScaleMode.ScaleToFit,
+                        alphaBlend: true);
+                }
+
+                GUI.Label(
+                    new Rect(cursorX + iconSize + 2f, y, cellW - iconSize - 2f, stripH),
+                    "Ally",
+                    _legendLabelStyle);
+            }
         }
 
         private void DrawSpectatorBar(float virtualWidth)

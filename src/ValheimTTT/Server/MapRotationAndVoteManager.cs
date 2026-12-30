@@ -15,7 +15,9 @@ namespace ValheimTTT.Server
             "DvergrExcavation",
             "DrakkarSkyFleet",
             "AshlandsCitadel",
-            "MistlandsSanctum"
+            "MistlandsSanctum",
+            "DeepNorthBastion",
+            "SunkenCatacombs"
         };
 
         public static readonly TttGameMode[] DefaultAllowedGameModes =

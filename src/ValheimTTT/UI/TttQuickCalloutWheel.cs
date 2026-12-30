@@ -64,6 +64,9 @@ namespace ValheimTTT.UI
         private static float _nextAllowedSendTime;
 
         private static readonly List<ActiveCalloutEntry> ActiveCallouts = new List<ActiveCalloutEntry>(MaxActiveIncoming + 1);
+        private static readonly GUIContent[] CachedOptionContents = CreateOptionContentCache();
+        private static string _cachedOptionTargetName = string.Empty;
+        private static bool _optionContentsPopulated;
         private static AudioSource? _pingAudio2D;
         private static AudioClip? _pingClip;
 
@@ -376,10 +379,45 @@ namespace ValheimTTT.UI
 
         private static Texture2D MakeTex(Color c)
         {
-            var tex = new Texture2D(1, 1);
+            var tex = new Texture2D(1, 1)
+            {
+                hideFlags = HideFlags.HideAndDontSave
+            };
             tex.SetPixel(0, 0, c);
             tex.Apply();
             return tex;
+        }
+
+        private static GUIContent[] CreateOptionContentCache()
+        {
+            var arr = new GUIContent[TttCalloutCatalog.MaxId];
+            for (int i = 0; i < arr.Length; i++)
+            {
+                arr[i] = new GUIContent();
+            }
+
+            return arr;
+        }
+
+        private static void EnsureCachedOptionContents(IReadOnlyList<TttCalloutEntry> entries)
+        {
+            if (_optionContentsPopulated &&
+                string.Equals(_cachedOptionTargetName, _lockedTargetName, StringComparison.Ordinal))
+            {
+                return;
+            }
+
+            _cachedOptionTargetName = _lockedTargetName;
+            _optionContentsPopulated = true;
+
+            int count = Math.Min(entries.Count, CachedOptionContents.Length);
+            for (int i = 0; i < count; i++)
+            {
+                int calloutId = entries[i].Id;
+                CachedOptionContents[i].text =
+                    $"<color=#FFD24C>[{calloutId}]</color> {TttCalloutCatalog.FormatWheelLabel(calloutId, _lockedTargetName)}";
+                CachedOptionContents[i].image = null;
+            }
         }
 
         private void EnsureStyles()
@@ -413,10 +451,10 @@ namespace ValheimTTT.UI
                 fontStyle = FontStyle.Bold,
                 richText = true,
                 wordWrap = true,
-                alignment = TextAnchor.MiddleCenter,
+                alignment = TextAnchor.MiddleLeft,
                 normal = { background = _optTex, textColor = new Color(0.94f, 0.96f, 0.99f, 1f) },
                 hover = { background = _optHoverTex, textColor = Color.white },
-                padding = new RectOffset(8, 8, 6, 6)
+                padding = new RectOffset(34, 8, 6, 6)
             };
 
             _optionRadioStyle = new GUIStyle(GUI.skin.button)
@@ -425,10 +463,10 @@ namespace ValheimTTT.UI
                 fontStyle = FontStyle.Bold,
                 richText = true,
                 wordWrap = true,
-                alignment = TextAnchor.MiddleCenter,
+                alignment = TextAnchor.MiddleLeft,
                 normal = { background = _radioTex, textColor = new Color(1f, 0.90f, 0.90f, 1f) },
                 hover = { background = _optHoverTex, textColor = Color.white },
-                padding = new RectOffset(8, 8, 6, 6)
+                padding = new RectOffset(34, 8, 6, 6)
             };
 
             _bannerStyle = new GUIStyle(GUI.skin.box)
@@ -495,7 +533,7 @@ namespace ValheimTTT.UI
             float cy = virtualHeight * 0.5f;
             float radiusX = Mathf.Min(235f, virtualWidth * 0.28f);
             float radiusY = Mathf.Min(185f, virtualHeight * 0.28f);
-            const float btnW = 210f;
+            const float btnW = 228f;
             const float btnH = 48f;
 
             // Center hub showing target & channel mode
@@ -514,7 +552,8 @@ namespace ValheimTTT.UI
 
             GUIStyle style = _isTeamRadioMode ? _optionRadioStyle! : _optionStyle!;
             IReadOnlyList<TttCalloutEntry> entries = TttCalloutCatalog.GetEntries();
-            int entryCount = entries.Count;
+            EnsureCachedOptionContents(entries);
+            int entryCount = Math.Min(entries.Count, CachedOptionContents.Length);
             float angleStepDeg = entryCount > 0 ? 360f / entryCount : 45f;
             for (int i = 0; i < entryCount; i++)
             {
@@ -525,11 +564,21 @@ namespace ValheimTTT.UI
                 float by = cy + Mathf.Sin(angleRad) * radiusY - (btnH * 0.5f);
 
                 int calloutId = entry.Id;
-                string label = $"<color=#FFD24C>[{calloutId}]</color> {TttCalloutCatalog.FormatWheelLabel(calloutId, _lockedTargetName)}";
-                if (GUI.Button(new Rect(bx, by, btnW, btnH), label, style))
+                Rect btnRect = new Rect(bx, by, btnW, btnH);
+                if (GUI.Button(btnRect, CachedOptionContents[i], style))
                 {
                     TriggerCallout(calloutId);
                     return;
+                }
+
+                Texture2D? glyph = TttIconAtlas.TryGetCalloutTexture(calloutId);
+                if (glyph != null)
+                {
+                    GUI.DrawTexture(
+                        new Rect(bx + 8f, by + (btnH - 20f) * 0.5f, 20f, 20f),
+                        glyph,
+                        ScaleMode.ScaleToFit,
+                        alphaBlend: true);
                 }
             }
         }

@@ -320,6 +320,34 @@ namespace ValheimTTT.Server
         public const float EclipseBuddyDistanceMeters = 5.0f;
         public const float TrapdoorGravityAcceleration = 18.0f;
         public const float CryoSlowMoveSpeedMultiplier = 0.50f;
+
+        public const byte EmoteNone = 0;
+        public const byte EmotePoint = 1;
+        public const byte EmoteWave = 2;
+        public const byte EmoteToast = 3;
+        public const byte EmoteSit = 4;
+        public const byte EmoteCower = 5;
+        public const byte EmoteCheer = 6;
+        public const byte EmoteDance = 7;
+        public const byte EmoteFlex = 8;
+        public const byte EmoteLaugh = 9;
+
+        public static string? ResolveBotEmoteTrigger(byte emoteCode)
+        {
+            return emoteCode switch
+            {
+                EmotePoint => "emote_point",
+                EmoteWave => "emote_wave",
+                EmoteToast => "emote_toast",
+                EmoteSit => "emote_sit",
+                EmoteCower => "emote_cower",
+                EmoteCheer => "emote_cheer",
+                EmoteDance => "emote_dance",
+                EmoteFlex => "emote_flex",
+                EmoteLaugh => "emote_laugh",
+                _ => null
+            };
+        }
         private const ulong DraugrThrallMask = 0x0000_D000_0000_0000UL;
         private const long BotPeerIdBase = -0x00B0_7000L;
         private const long DraugrThrallPeerIdBase = -0x00D0_7000L;
@@ -394,6 +422,10 @@ namespace ValheimTTT.Server
             public ulong DnaPursuitTargetSteamId;
             public bool HasPoisonedMeadThisRound;
             public bool LastAttackWasRanged;
+            public byte EmoteCode;
+            public float EmoteUntilTime;
+            public float NextAmbientEmoteTime;
+            public float LastCorpseCowerTime;
         }
 
         public static TttBotManager Instance { get; } = new TttBotManager();
@@ -767,6 +799,10 @@ namespace ValheimTTT.Server
                 agent.DnaPursuitTargetSteamId = 0UL;
                 agent.HasPoisonedMeadThisRound = false;
                 agent.LastAttackWasRanged = false;
+                agent.EmoteCode = EmoteNone;
+                agent.EmoteUntilTime = 0f;
+                agent.NextAmbientEmoteTime = 0f;
+                agent.LastCorpseCowerTime = -10f;
                 AssignNextTarget(agent, fsm, waypoints);
 
                 if (fsm.TryGetSession(sid, out PlayerSessionState session))
@@ -1200,7 +1236,8 @@ namespace ValheimTTT.Server
                     IsCryoSlowed = isCryoSlowed,
                     AttackPulse = agent.AttackPulse,
                     HurtPulse = agent.HurtPulse,
-                    IsDraugrThrall = agent.IsDraugrThrall
+                    IsDraugrThrall = agent.IsDraugrThrall,
+                    EmoteCode = isAlive ? agent.EmoteCode : EmoteNone
                 });
             }
 
@@ -1580,6 +1617,65 @@ namespace ValheimTTT.Server
                 }
 
                 agent.AttackCooldown = Math.Max(0f, agent.AttackCooldown - clampedDt);
+
+                if (agent.EmoteCode != EmoteNone && now >= agent.EmoteUntilTime)
+                {
+                    agent.EmoteCode = EmoteNone;
+                }
+
+                if (agent.EmoteCode == EmoteSit && (isActivePhase || agent.WaitTimer <= 0.001f))
+                {
+                    agent.EmoteCode = EmoteNone;
+                }
+
+                if (!agent.IsDraugrThrall)
+                {
+                    if (fsm.CurrentPhase == RoundPhase.Post)
+                    {
+                        if (IsBotOnWinningTeam(session, fsm.LastWinningTeam))
+                        {
+                            agent.WaitTimer = Math.Max(agent.WaitTimer, 1.0f);
+                            if (agent.EmoteCode < EmoteCheer || now >= agent.EmoteUntilTime)
+                            {
+                                byte winEmote = SelectPostWinEmote(agent.Index, session.Role, now);
+                                SetBotEmote(agent, winEmote, now, 3.4f);
+                            }
+                        }
+                        else if (agent.EmoteCode >= EmoteCheer)
+                        {
+                            agent.EmoteCode = EmoteNone;
+                        }
+                    }
+                    else if (fsm.CurrentPhase == RoundPhase.Prep && now >= agent.NextAmbientEmoteTime)
+                    {
+                        bool nearHearth = canSyncUnity && IsNearLitArenaHearthSafe(agent.PosX, agent.PosY, agent.PosZ);
+                        if (nearHearth && agent.WaitTimer > 0.35f)
+                        {
+                            int pick = (agent.Index + (int)(now * 0.25f)) % 3;
+                            if (pick == 0)
+                            {
+                                agent.WaitTimer = Math.Max(agent.WaitTimer, 3.8f);
+                                SetBotEmote(agent, EmoteSit, now, 3.6f);
+                            }
+                            else if (pick == 1)
+                            {
+                                SetBotEmote(agent, EmoteToast, now, 2.4f);
+                            }
+                            else
+                            {
+                                SetBotEmote(agent, EmoteWave, now, 2.2f);
+                            }
+
+                            agent.NextAmbientEmoteTime = now + 5.2f + (agent.Index % 3) * 1.1f;
+                        }
+                        else if (HasNearbyLivingSession(fsm, session.SteamId, agent.PosX, agent.PosY, agent.PosZ, 7.0f))
+                        {
+                            byte socialEmote = ((agent.Index + (int)(now * 0.3f)) % 2 == 0) ? EmoteWave : EmoteToast;
+                            SetBotEmote(agent, socialEmote, now, 2.2f);
+                            agent.NextAmbientEmoteTime = now + 6.0f + (agent.Index % 4) * 1.2f;
+                        }
+                    }
+                }
 
                 // Sync agent coordinates if the server externally teleported/repositioned the bot session (e.g. respawn or test warp).
                 float extDx = session.LastX - agent.PosX;
@@ -1978,6 +2074,12 @@ namespace ValheimTTT.Server
             }
 
             fsm.HandleServerSearchCorpse(botSession.SteamId, foundCorpse.CorpseUid, covert: false);
+            if (!agent.IsDraugrThrall && (now - agent.LastCorpseCowerTime) >= 1.6f)
+            {
+                agent.LastCorpseCowerTime = now;
+                agent.WaitTimer = Math.Max(agent.WaitTimer, 1.2f);
+                SetBotEmote(agent, EmoteCower, now, 1.6f);
+            }
             TryEmitBotCallout(fsm, agent, botSession, calloutId: 4, foundCorpse.VictimName, isTeamRadio: false, now);
 
             // Detective bots sample DNA immediately after confirming a corpse to pursue the killer.
@@ -2289,7 +2391,93 @@ namespace ValheimTTT.Server
             }
 
             agent.NextCalloutAllowedTime = now + BotCalloutCooldownSeconds;
+            if (!agent.IsDraugrThrall && calloutId == 3)
+            {
+                SetBotEmote(agent, EmotePoint, now, 2.2f);
+            }
             fsm.HandleServerQuickCallout(botSession.SteamId, calloutId, targetName ?? string.Empty, isTeamRadio);
+        }
+
+        private static void SetBotEmote(BotAgentState agent, byte emoteCode, float now, float durationSec)
+        {
+            agent.EmoteCode = emoteCode;
+            agent.EmoteUntilTime = now + Math.Max(0.5f, durationSec);
+        }
+
+        private static bool IsBotOnWinningTeam(PlayerSessionState session, WinningTeam winner)
+        {
+            return winner switch
+            {
+                WinningTeam.Traitors => session.Role == TttRole.Traitor,
+                WinningTeam.Murderer => session.Role == TttRole.Traitor,
+                WinningTeam.Infected => session.Role == TttRole.Infected,
+                WinningTeam.Hunter => session.Role == TttRole.Hunter,
+                WinningTeam.Duelist => session.IsAlive,
+                WinningTeam.Innocents => session.Role.IsInnocentTeam(),
+                WinningTeam.Jester => session.Role == TttRole.Jester,
+                WinningTeam.Jackal => session.Role == TttRole.Jackal,
+                _ => false
+            };
+        }
+
+        private static byte SelectPostWinEmote(int botIndex, TttRole role, float now)
+        {
+            int beat = Math.Max(0, (int)(now / 3.5f));
+            int seed = Math.Abs(botIndex + beat);
+            if (role == TttRole.Traitor || role == TttRole.Jackal || role == TttRole.Jester || role == TttRole.Hunter)
+            {
+                return (seed % 4) switch
+                {
+                    0 => EmoteLaugh,
+                    1 => EmoteFlex,
+                    2 => EmoteDance,
+                    _ => EmoteCheer
+                };
+            }
+
+            return (seed % 4) switch
+            {
+                0 => EmoteCheer,
+                1 => EmoteDance,
+                2 => EmoteFlex,
+                _ => EmoteLaugh
+            };
+        }
+
+        private static bool HasNearbyLivingSession(
+            RoundStateMachine fsm,
+            ulong selfSteamId,
+            float x,
+            float y,
+            float z,
+            float rangeMeters)
+        {
+            float rangeSq = rangeMeters * rangeMeters;
+            foreach (PlayerSessionState other in fsm.Sessions.Values)
+            {
+                if (!other.IsAlive || other.SteamId == selfSteamId || IsDraugrThrallSteamId(other.SteamId))
+                {
+                    continue;
+                }
+
+                float dx = other.LastX - x;
+                float dy = other.LastY - y;
+                float dz = other.LastZ - z;
+                if (dx * dx + dy * dy + dz * dz <= rangeSq)
+                {
+                    return true;
+                }
+            }
+
+            return false;
+        }
+
+        [MethodImpl(MethodImplOptions.NoInlining)]
+        private static bool IsNearLitArenaHearthSafe(float x, float y, float z)
+        {
+            return TttValheimTwistsRuntime.IsNearLitArenaHearth(
+                new Vector3(x, y, z),
+                HearthSocialHubEngine.HearthGatherRadiusMeters);
         }
 
         private bool TryRedirectToNearestRoofedWaypoint(
@@ -3093,7 +3281,8 @@ namespace ValheimTTT.Server
                         e.IsCryoSlowed,
                         e.AttackPulse,
                         e.HurtPulse,
-                        e.IsDraugrThrall);
+                        e.IsDraugrThrall,
+                        e.EmoteCode);
                 }
             }
 
@@ -3208,7 +3397,8 @@ namespace ValheimTTT.Server
                     isCryoSlowed,
                     agent.AttackPulse,
                     agent.HurtPulse,
-                    agent.IsDraugrThrall);
+                    agent.IsDraugrThrall,
+                    agent.EmoteCode);
             }
         }
 
@@ -3300,6 +3490,10 @@ namespace ValheimTTT.Server
         private bool _isRangedWeapon;
         private bool _pendingAttackAnimTrigger;
         private bool _pendingFlinchAnimTrigger;
+        private bool _activeSitEmote;
+        private byte _lastOneShotEmoteCode;
+        private float _lastOneShotEmoteTime;
+        private string? _pendingEmoteTrigger;
         private float _lastAnimYaw;
         private VikingVisualCloneFactory.ClonedVikingVisual? _vikingVisual;
 
@@ -3352,11 +3546,38 @@ namespace ValheimTTT.Server
             bool isCryoSlowed = false,
             byte attackPulse = 0,
             byte hurtPulse = 0,
-            bool isDraugrThrall = false)
+            bool isDraugrThrall = false,
+            byte emoteCode = 0)
         {
             _isMoving = isMoving;
             _isCryoSlowed = isCryoSlowed;
             _isDraugrThrall = isDraugrThrall;
+
+            if (emoteCode == TttBotManager.EmoteSit)
+            {
+                _activeSitEmote = !isMoving;
+                _pendingEmoteTrigger = null;
+                _lastOneShotEmoteCode = emoteCode;
+            }
+            else
+            {
+                _activeSitEmote = false;
+                if (emoteCode == TttBotManager.EmoteNone)
+                {
+                    _lastOneShotEmoteCode = 0;
+                }
+                else if (emoteCode != _lastOneShotEmoteCode || (Time.time - _lastOneShotEmoteTime) >= 2.0f)
+                {
+                    string? resolved = TttBotManager.ResolveBotEmoteTrigger(emoteCode);
+                    if (!string.IsNullOrEmpty(resolved))
+                    {
+                        _pendingEmoteTrigger = resolved;
+                    }
+
+                    _lastOneShotEmoteCode = emoteCode;
+                    _lastOneShotEmoteTime = Time.time;
+                }
+            }
 
             if (_hasTargetTransform)
             {
@@ -3440,8 +3661,10 @@ namespace ValheimTTT.Server
                 _lastAnimYaw = _targetYaw;
                 bool attackTrigger = _pendingAttackAnimTrigger;
                 bool flinchTrigger = _pendingFlinchAnimTrigger;
+                string? emoteTrigger = _activeSitEmote ? "emote_sit" : _pendingEmoteTrigger;
                 _pendingAttackAnimTrigger = false;
                 _pendingFlinchAnimTrigger = false;
+                _pendingEmoteTrigger = null;
 
                 VikingVisualCloneFactory.UpdateLocomotion(
                     _vikingVisual,
@@ -3450,7 +3673,8 @@ namespace ValheimTTT.Server
                     isGrounded: true,
                     isAttacking: attackTrigger,
                     isRangedAttack: _isRangedWeapon,
-                    isFlinching: flinchTrigger);
+                    isFlinching: flinchTrigger,
+                    emoteTrigger: emoteTrigger);
                 return;
             }
 

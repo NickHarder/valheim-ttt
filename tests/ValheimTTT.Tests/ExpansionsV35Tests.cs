@@ -626,9 +626,9 @@ namespace ValheimTTT.Tests
         }
 
         [Fact]
-        public void PartyHubMutatorParser_SupportsAliasesAndCompoundSeparators_AndVersionIs352()
+        public void PartyHubMutatorParser_SupportsAliasesAndCompoundSeparators_AndVersionIs360()
         {
-            Assert.Equal("3.5.2", TttConstants.PluginVersion);
+            Assert.Equal("3.6.0", TttConstants.PluginVersion);
 
             Assert.True(RoundStateMachine.TryParsePartyHubMutator("ChaosMode", out RoundMutator chaos));
             Assert.Equal(RoundMutator.LowGravityValkyrieLeap | RoundMutator.SpeedHaste, chaos);

@@ -78,7 +78,9 @@ namespace ValheimTTT.Arena
             "DvergrExcavation",
             "DrakkarSkyFleet",
             "AshlandsCitadel",
-            "MistlandsSanctum"
+            "MistlandsSanctum",
+            "DeepNorthBastion",
+            "SunkenCatacombs"
         };
 
         private static readonly HashSet<string> DisallowedLegacyPrefabs = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
@@ -95,7 +97,14 @@ namespace ValheimTTT.Arena
                 { "wood_floor", (1.05f, 1.05f) },
                 { "wood_floor_1x1", (0.55f, 0.55f) },
                 { "blackmarble_floor", (1.05f, 1.05f) },
-                { "iron_grate", (1.05f, 1.05f) }
+                { "blackmarble_floor_large", (2.05f, 2.05f) },
+                { "grausten_floor_2x2", (1.05f, 1.05f) },
+                { "Piece_grausten_floor_2x2", (1.05f, 1.05f) },
+                { "grausten_floor_4x4", (2.05f, 2.05f) },
+                { "Piece_grausten_floor_4x4", (2.05f, 2.05f) },
+                { "ashwood_floor", (1.05f, 1.05f) },
+                { "iron_grate", (1.05f, 1.05f) },
+                { "piece_icecube", (1.05f, 1.05f) }
             };
 
         private static readonly HashSet<string> DoorPrefabs = new HashSet<string>(StringComparer.OrdinalIgnoreCase)

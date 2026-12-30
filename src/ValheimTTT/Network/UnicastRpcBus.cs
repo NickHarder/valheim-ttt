@@ -1000,6 +1000,7 @@ namespace ValheimTTT.Network
                 pkg.Write(b.AttackPulse);
                 pkg.Write(b.HurtPulse);
                 pkg.Write(b.IsDraugrThrall);
+                pkg.Write(b.EmoteCode);
             }
 
             SendToPeer(peerId, TttRpcNames.BotSync, pkg);
@@ -2137,6 +2138,7 @@ namespace ValheimTTT.Network
                     byte attackPulse = pkg.GetPos() < pkg.Size() ? pkg.ReadByte() : (byte)0;
                     byte hurtPulse = pkg.GetPos() < pkg.Size() ? pkg.ReadByte() : (byte)0;
                     bool isDraugrThrall = pkg.GetPos() < pkg.Size() && pkg.ReadBool();
+                    byte emoteCode = pkg.GetPos() < pkg.Size() ? pkg.ReadByte() : (byte)0;
                     if (!IsValidCoordinate(posX) || !IsValidCoordinate(posY) ||
                         !IsValidCoordinate(posZ) || !IsValidCoordinate(yaw))
                     {
@@ -2158,7 +2160,8 @@ namespace ValheimTTT.Network
                         IsCryoSlowed = isCryoSlowed,
                         AttackPulse = attackPulse,
                         HurtPulse = hurtPulse,
-                        IsDraugrThrall = isDraugrThrall
+                        IsDraugrThrall = isDraugrThrall,
+                        EmoteCode = emoteCode
                     });
                 }
 

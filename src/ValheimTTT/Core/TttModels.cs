@@ -133,7 +133,7 @@ namespace ValheimTTT.Core
     {
         public const string PluginGuid = "com.valheimttt.mod";
         public const string PluginName = "ValheimTTT";
-        public const string PluginVersion = "3.5.2";
+        public const string PluginVersion = "3.6.0";
         public const float DefaultArenaCenterX = -4096f;
         public const float DefaultArenaCenterZ = -4096f;
         public const float ArenaElevationY = 5600f;
@@ -582,6 +582,7 @@ namespace ValheimTTT.Core
         public byte AttackPulse { get; set; }
         public byte HurtPulse { get; set; }
         public bool IsDraugrThrall { get; set; }
+        public byte EmoteCode { get; set; }
     }
 
     public sealed class BotHitRequestPacket

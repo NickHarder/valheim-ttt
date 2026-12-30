@@ -103,7 +103,9 @@ namespace ValheimTTT.UI
                 ["DvergrExcavation"] = "Dvergr Excavation",
                 ["DrakkarSkyFleet"] = "Drakkar Sky Fleet",
                 ["AshlandsCitadel"] = "Ashlands Citadel",
-                ["MistlandsSanctum"] = "Mistlands Sanctum"
+                ["MistlandsSanctum"] = "Mistlands Sanctum",
+                ["DeepNorthBastion"] = "Deep North Bastion",
+                ["SunkenCatacombs"] = "Sunken Catacombs"
             };
 
         private static readonly RoleCardInfo[] RoleGuideCards =

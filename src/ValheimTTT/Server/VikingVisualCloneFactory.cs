@@ -25,6 +25,9 @@ namespace ValheimTTT.Server
 
             internal HashSet<int>? ValidAnimatorParams;
             internal string ActiveLoopEmote = string.Empty;
+            internal int CurrentWeaponStance;
+            internal float CurrentStateF;
+            internal int MeleeComboIndex;
         }
 
         // Exact palette shared with TttCorpsePrefab.SeedDeterministicBotCorpseAppearance for 1-to-1 corpse continuity.
@@ -85,27 +88,104 @@ namespace ValheimTTT.Server
         private static readonly int HashForwardSpeed = Animator.StringToHash("forward_speed");
         private static readonly int HashSidewaySpeed = Animator.StringToHash("sideway_speed");
         private static readonly int HashTurnSpeed = Animator.StringToHash("turn_speed");
-        private static readonly int HashOnGround = Animator.StringToHash("onground");
-        private static readonly int HashSwingLongsword = Animator.StringToHash("swing_longsword");
+        private static readonly int HashOnGround = Animator.StringToHash("onGround");
+        private static readonly int HashStateI = Animator.StringToHash("statei");
+        private static readonly int HashStateF = Animator.StringToHash("statef");
+        private static readonly int HashSwingLongsword0 = Animator.StringToHash("swing_longsword0");
+        private static readonly int HashSwingLongsword1 = Animator.StringToHash("swing_longsword1");
+        private static readonly int HashSwingLongsword2 = Animator.StringToHash("swing_longsword2");
+        private static readonly int HashKnifeStab0 = Animator.StringToHash("knife_stab0");
+        private static readonly int HashDualKnives0 = Animator.StringToHash("dual_knives0");
+        private static readonly int HashBattleaxeAttack0 = Animator.StringToHash("battleaxe_attack0");
+        private static readonly int HashAtgeirAttack0 = Animator.StringToHash("atgeir_attack0");
+        private static readonly int HashSwingSledge = Animator.StringToHash("swing_sledge");
+        private static readonly int HashSpearPoke = Animator.StringToHash("spear_poke");
+        private static readonly int HashStaffFireball = Animator.StringToHash("staff_fireball");
+        private static readonly int HashThrowBomb = Animator.StringToHash("throw_bomb");
+        private static readonly int HashCrossbowFire = Animator.StringToHash("crossbow_fire");
         private static readonly int HashBowFire = Animator.StringToHash("bow_fire");
+        private static readonly int HashSwingHammer = Animator.StringToHash("swing_hammer");
         private static readonly int HashStagger = Animator.StringToHash("stagger");
         private static readonly int HashEmoteStop = Animator.StringToHash("emote_stop");
         private static readonly int HashEmoteWave = Animator.StringToHash("emote_wave");
-        private static readonly int HashEmotePoint = Animator.StringToHash("emote_point");
-        private static readonly int HashEmoteCheer = Animator.StringToHash("emote_cheer");
         private static readonly int HashEmoteSit = Animator.StringToHash("emote_sit");
+        private static readonly int HashEmoteChallenge = Animator.StringToHash("emote_challenge");
+        private static readonly int HashEmoteCheer = Animator.StringToHash("emote_cheer");
+        private static readonly int HashEmoteNonono = Animator.StringToHash("emote_nonono");
+        private static readonly int HashEmoteThumbsup = Animator.StringToHash("emote_thumbsup");
+        private static readonly int HashEmotePoint = Animator.StringToHash("emote_point");
+        private static readonly int HashEmoteBlowkiss = Animator.StringToHash("emote_blowkiss");
+        private static readonly int HashEmoteBow = Animator.StringToHash("emote_bow");
+        private static readonly int HashEmoteCower = Animator.StringToHash("emote_cower");
+        private static readonly int HashEmoteCry = Animator.StringToHash("emote_cry");
+        private static readonly int HashEmoteDespair = Animator.StringToHash("emote_despair");
+        private static readonly int HashEmoteFlex = Animator.StringToHash("emote_flex");
+        private static readonly int HashEmoteComehere = Animator.StringToHash("emote_comehere");
+        private static readonly int HashEmoteHeadbang = Animator.StringToHash("emote_headbang");
+        private static readonly int HashEmoteKneel = Animator.StringToHash("emote_kneel");
+        private static readonly int HashEmoteLaugh = Animator.StringToHash("emote_laugh");
+        private static readonly int HashEmoteRoar = Animator.StringToHash("emote_roar");
+        private static readonly int HashEmoteShrug = Animator.StringToHash("emote_shrug");
+        private static readonly int HashEmoteDance = Animator.StringToHash("emote_dance");
+        private static readonly int HashEmoteRelax = Animator.StringToHash("emote_relax");
+        private static readonly int HashEmoteToast = Animator.StringToHash("emote_toast");
+        private static readonly int HashEmoteRest = Animator.StringToHash("emote_rest");
+        private static readonly int HashEmoteVibe = Animator.StringToHash("emote_vibe");
+        private static readonly int HashEmoteLoveyou = Animator.StringToHash("emote_loveyou");
 
         private static readonly Dictionary<string, int> EmoteHashCache =
             new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase)
             {
                 ["emote_wave"] = HashEmoteWave,
                 ["wave"] = HashEmoteWave,
-                ["emote_point"] = HashEmotePoint,
-                ["point"] = HashEmotePoint,
+                ["emote_sit"] = HashEmoteSit,
+                ["sit"] = HashEmoteSit,
+                ["emote_challenge"] = HashEmoteChallenge,
+                ["challenge"] = HashEmoteChallenge,
                 ["emote_cheer"] = HashEmoteCheer,
                 ["cheer"] = HashEmoteCheer,
-                ["emote_sit"] = HashEmoteSit,
-                ["sit"] = HashEmoteSit
+                ["emote_nonono"] = HashEmoteNonono,
+                ["nonono"] = HashEmoteNonono,
+                ["emote_thumbsup"] = HashEmoteThumbsup,
+                ["thumbsup"] = HashEmoteThumbsup,
+                ["emote_point"] = HashEmotePoint,
+                ["point"] = HashEmotePoint,
+                ["emote_blowkiss"] = HashEmoteBlowkiss,
+                ["blowkiss"] = HashEmoteBlowkiss,
+                ["emote_bow"] = HashEmoteBow,
+                ["bow"] = HashEmoteBow,
+                ["emote_cower"] = HashEmoteCower,
+                ["cower"] = HashEmoteCower,
+                ["emote_cry"] = HashEmoteCry,
+                ["cry"] = HashEmoteCry,
+                ["emote_despair"] = HashEmoteDespair,
+                ["despair"] = HashEmoteDespair,
+                ["emote_flex"] = HashEmoteFlex,
+                ["flex"] = HashEmoteFlex,
+                ["emote_comehere"] = HashEmoteComehere,
+                ["comehere"] = HashEmoteComehere,
+                ["emote_headbang"] = HashEmoteHeadbang,
+                ["headbang"] = HashEmoteHeadbang,
+                ["emote_kneel"] = HashEmoteKneel,
+                ["kneel"] = HashEmoteKneel,
+                ["emote_laugh"] = HashEmoteLaugh,
+                ["laugh"] = HashEmoteLaugh,
+                ["emote_roar"] = HashEmoteRoar,
+                ["roar"] = HashEmoteRoar,
+                ["emote_shrug"] = HashEmoteShrug,
+                ["shrug"] = HashEmoteShrug,
+                ["emote_dance"] = HashEmoteDance,
+                ["dance"] = HashEmoteDance,
+                ["emote_relax"] = HashEmoteRelax,
+                ["relax"] = HashEmoteRelax,
+                ["emote_toast"] = HashEmoteToast,
+                ["toast"] = HashEmoteToast,
+                ["emote_rest"] = HashEmoteRest,
+                ["rest"] = HashEmoteRest,
+                ["emote_vibe"] = HashEmoteVibe,
+                ["vibe"] = HashEmoteVibe,
+                ["emote_loveyou"] = HashEmoteLoveyou,
+                ["loveyou"] = HashEmoteLoveyou
             };
 
         private static readonly List<Component> SharedComponents = new List<Component>(128);
@@ -197,14 +277,25 @@ namespace ValheimTTT.Server
                 }
             }
 
-            Animator? animator = clone.GetComponentInChildren<Animator>(true);
-            if (animator != null)
+            Animator[] allAnimators = clone.GetComponentsInChildren<Animator>(true);
+            Animator? animator = null;
+            for (int i = 0; i < allAnimators.Length; i++)
             {
+                Animator? a = allAnimators[i];
+                if (a == null)
+                {
+                    continue;
+                }
+
                 // CRITICAL: CharacterAnimEvent was stripped, so fireEvents MUST be false to prevent
                 // AnimationEvent 'OnFootStep' / 'Hit' log spam every stride.
-                animator.fireEvents = false;
-                animator.applyRootMotion = false;
-                animator.cullingMode = AnimatorCullingMode.CullUpdateTransforms;
+                a.fireEvents = false;
+                a.applyRootMotion = false;
+                a.cullingMode = AnimatorCullingMode.CullUpdateTransforms;
+                if (animator == null)
+                {
+                    animator = a;
+                }
             }
 
             clone.transform.SetParent(null, false);
@@ -224,6 +315,7 @@ namespace ValheimTTT.Server
             }
 
             Transform? headBone = ResolveHeadBone(clone, animator);
+            int initialStance = ResolveWeaponStance(resolvedRightWeapon);
 
             var visual = new ClonedVikingVisual
             {
@@ -232,15 +324,68 @@ namespace ValheimTTT.Server
                 VisEquipment = visEq,
                 HeadBone = headBone,
                 IsRealPlayerMesh = isRealPlayerMesh,
-                CurrentRightWeapon = resolvedRightWeapon
+                CurrentRightWeapon = resolvedRightWeapon,
+                CurrentWeaponStance = initialStance,
+                CurrentStateF = initialStance
             };
 
             if (animator != null)
             {
-                EnsureAnimatorParams(visual);
+                HashSet<int> validParams = EnsureAnimatorParams(visual);
+                ApplyWeaponStanceImmediate(visual, validParams);
             }
 
             return visual;
+        }
+
+        /// <summary>
+        /// Resolves Valheim 1.0 upper-body Animator <c>statei</c>/<c>statef</c> weapon stance
+        /// from a weapon prefab name (<c>0</c>=Unarmed, <c>1</c>=1H, <c>2</c>=2HClub, <c>3</c>=Bow,
+        /// <c>7</c>=Atgeir, <c>10</c>=Crossbow, <c>11</c>=Knives, <c>12</c>=Staves).
+        /// </summary>
+        internal static int ResolveWeaponStance(string? prefabName)
+        {
+            if (string.IsNullOrWhiteSpace(prefabName))
+            {
+                return 0;
+            }
+
+            string name = prefabName!;
+            if (name.IndexOf("Crossbow", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                name.IndexOf("Arbalest", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                name.IndexOf("Repeater", StringComparison.OrdinalIgnoreCase) >= 0)
+            {
+                return 10;
+            }
+
+            if (name.IndexOf("Bow", StringComparison.OrdinalIgnoreCase) >= 0)
+            {
+                return 3;
+            }
+
+            if (name.IndexOf("Knife", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                name.IndexOf("Dagger", StringComparison.OrdinalIgnoreCase) >= 0)
+            {
+                return 11;
+            }
+
+            if (name.IndexOf("Atgeir", StringComparison.OrdinalIgnoreCase) >= 0)
+            {
+                return 7;
+            }
+
+            if (name.IndexOf("Battleaxe", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                name.IndexOf("Sledge", StringComparison.OrdinalIgnoreCase) >= 0)
+            {
+                return 2;
+            }
+
+            if (name.IndexOf("Staff", StringComparison.OrdinalIgnoreCase) >= 0)
+            {
+                return 12;
+            }
+
+            return 1;
         }
 
         public static void SetRightWeapon(ClonedVikingVisual? visual, string? rightWeaponPrefab)
@@ -257,9 +402,17 @@ namespace ValheimTTT.Server
             }
 
             visual.CurrentRightWeapon = resolved;
+            visual.CurrentWeaponStance = ResolveWeaponStance(resolved);
+            visual.CurrentStateF = visual.CurrentWeaponStance;
             visual.VisEquipment.m_nview = null;
             visual.VisEquipment.SetRightItem(HashOrZero(resolved), 1);
             visual.VisEquipment.UpdateVisuals();
+
+            if (visual.Animator != null && visual.Animator.isActiveAndEnabled)
+            {
+                HashSet<int> validParams = EnsureAnimatorParams(visual);
+                ApplyWeaponStanceImmediate(visual, validParams);
+            }
         }
 
         public static void UpdateLocomotion(
@@ -317,6 +470,18 @@ namespace ValheimTTT.Server
                 animator.SetBool(HashOnGround, isGrounded);
             }
 
+            if (validParams.Contains(HashStateI))
+            {
+                animator.SetInteger(HashStateI, visual.CurrentWeaponStance);
+            }
+
+            if (validParams.Contains(HashStateF))
+            {
+                float targetStateF = visual.CurrentWeaponStance;
+                visual.CurrentStateF = Mathf.Lerp(visual.CurrentStateF, targetStateF, Mathf.Clamp01(Time.deltaTime * 10f));
+                animator.SetFloat(HashStateF, visual.CurrentStateF);
+            }
+
             bool isMoving = Mathf.Abs(safeForward) > 0.35f;
             if ((isMoving || isAttacking || isFlinching) && !string.IsNullOrEmpty(visual.ActiveLoopEmote))
             {
@@ -325,10 +490,8 @@ namespace ValheimTTT.Server
 
             if (isAttacking)
             {
-                int attackHash = isRangedAttack && validParams.Contains(HashBowFire)
-                    ? HashBowFire
-                    : HashSwingLongsword;
-                if (validParams.Contains(attackHash))
+                int attackHash = ResolveAttackTriggerHash(visual, validParams, isRangedAttack);
+                if (attackHash != 0 && validParams.Contains(attackHash))
                 {
                     animator.SetTrigger(attackHash);
                 }
@@ -343,6 +506,130 @@ namespace ValheimTTT.Server
             {
                 TriggerEmote(visual, validParams, emoteTrigger!);
             }
+            else if (!string.IsNullOrEmpty(visual.ActiveLoopEmote))
+            {
+                ClearActiveLoopEmote(visual, validParams);
+            }
+        }
+
+        private static void ApplyWeaponStanceImmediate(ClonedVikingVisual visual, HashSet<int> validParams)
+        {
+            if (visual.Animator == null)
+            {
+                return;
+            }
+
+            if (validParams.Contains(HashStateI))
+            {
+                visual.Animator.SetInteger(HashStateI, visual.CurrentWeaponStance);
+            }
+
+            if (validParams.Contains(HashStateF))
+            {
+                visual.Animator.SetFloat(HashStateF, visual.CurrentWeaponStance);
+            }
+        }
+
+        private static int ResolveAttackTriggerHash(
+            ClonedVikingVisual visual,
+            HashSet<int> validParams,
+            bool isRangedAttack)
+        {
+            string weapon = visual.CurrentRightWeapon ?? string.Empty;
+            int stance = visual.CurrentWeaponStance;
+
+            if (weapon.IndexOf("Bomb", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                weapon.IndexOf("Flask", StringComparison.OrdinalIgnoreCase) >= 0)
+            {
+                if (validParams.Contains(HashThrowBomb))
+                {
+                    return HashThrowBomb;
+                }
+            }
+
+            if (weapon.IndexOf("Hammer", StringComparison.OrdinalIgnoreCase) >= 0)
+            {
+                if (validParams.Contains(HashSwingHammer))
+                {
+                    return HashSwingHammer;
+                }
+            }
+
+            if (stance == 10 || (isRangedAttack && weapon.IndexOf("Crossbow", StringComparison.OrdinalIgnoreCase) >= 0))
+            {
+                if (validParams.Contains(HashCrossbowFire))
+                {
+                    return HashCrossbowFire;
+                }
+
+                if (validParams.Contains(HashBowFire))
+                {
+                    return HashBowFire;
+                }
+            }
+
+            if (stance == 3 || isRangedAttack)
+            {
+                if (validParams.Contains(HashBowFire))
+                {
+                    return HashBowFire;
+                }
+
+                if (validParams.Contains(HashCrossbowFire))
+                {
+                    return HashCrossbowFire;
+                }
+            }
+
+            if (stance == 11)
+            {
+                if (weapon.IndexOf("Skoll", StringComparison.OrdinalIgnoreCase) >= 0 && validParams.Contains(HashDualKnives0))
+                {
+                    return HashDualKnives0;
+                }
+
+                if (validParams.Contains(HashKnifeStab0))
+                {
+                    return HashKnifeStab0;
+                }
+            }
+
+            if (stance == 7 && validParams.Contains(HashAtgeirAttack0))
+            {
+                return HashAtgeirAttack0;
+            }
+
+            if (stance == 2)
+            {
+                if (weapon.IndexOf("Sledge", StringComparison.OrdinalIgnoreCase) >= 0 && validParams.Contains(HashSwingSledge))
+                {
+                    return HashSwingSledge;
+                }
+
+                if (validParams.Contains(HashBattleaxeAttack0))
+                {
+                    return HashBattleaxeAttack0;
+                }
+            }
+
+            if (stance == 12 && validParams.Contains(HashStaffFireball))
+            {
+                return HashStaffFireball;
+            }
+
+            if (weapon.IndexOf("Spear", StringComparison.OrdinalIgnoreCase) >= 0 && validParams.Contains(HashSpearPoke))
+            {
+                return HashSpearPoke;
+            }
+
+            int comboHash = visual.MeleeComboIndex switch
+            {
+                1 when validParams.Contains(HashSwingLongsword1) => HashSwingLongsword1,
+                2 when validParams.Contains(HashSwingLongsword2) => HashSwingLongsword2,
+                _ => HashSwingLongsword0
+            };
+            visual.MeleeComboIndex = (visual.MeleeComboIndex + 1) % 3;
+            return comboHash;
         }
 
         private static void ApplyDeterministicBotOutfit(
@@ -411,6 +698,26 @@ namespace ValheimTTT.Server
                 candidate.IndexOf("Knife", StringComparison.OrdinalIgnoreCase) >= 0)
             {
                 return "KnifeCopper";
+            }
+
+            if (candidate.IndexOf("Battleaxe", StringComparison.OrdinalIgnoreCase) >= 0)
+            {
+                return "Battleaxe";
+            }
+
+            if (candidate.IndexOf("Atgeir", StringComparison.OrdinalIgnoreCase) >= 0)
+            {
+                return "AtgeirIron";
+            }
+
+            if (candidate.IndexOf("Staff", StringComparison.OrdinalIgnoreCase) >= 0)
+            {
+                return "StaffFireball";
+            }
+
+            if (candidate.IndexOf("Hammer", StringComparison.OrdinalIgnoreCase) >= 0)
+            {
+                return "Hammer";
             }
 
             return "MaceIron";

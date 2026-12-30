@@ -8,6 +8,7 @@ using UnityEngine;
 using ValheimTTT.Config;
 using ValheimTTT.Core;
 using ValheimTTT.Network;
+using ValheimTTT.UI;
 
 namespace ValheimTTT.Combat
 {
@@ -567,12 +568,21 @@ namespace ValheimTTT.Combat
                     continue;
                 }
 
+                Sprite? customIcon = !GUIManager.IsHeadless()
+                    ? TttIconAtlas.TryGetItemSprite(profile.PrefabId)
+                    : null;
+
                 ItemConfig cfg = new ItemConfig
                 {
                     Name = profile.DisplayName,
                     Description = BuildEffectiveDescription(profile),
                     Enabled = false
                 };
+
+                if (customIcon != null)
+                {
+                    cfg.Icons = new[] { customIcon };
+                }
 
                 CustomItem customItem = new CustomItem(profile.PrefabId, sourcePrefab, cfg);
                 ItemManager.Instance.AddItem(customItem);
@@ -677,6 +687,18 @@ namespace ValheimTTT.Combat
             shared.m_useDurability = false;
             shared.m_attackForce = profile.AttackForce;
             shared.m_movementModifier = profile.MovementModifier;
+
+            // Assign unique procedural icon strictly on ValheimTTT's dedicated Jotunn CustomItem TTT_* prefabs.
+            if (!GUIManager.IsHeadless() &&
+                profile.PrefabId.StartsWith("TTT_", StringComparison.Ordinal))
+            {
+                Sprite? customIcon = TttIconAtlas.TryGetItemSprite(profile.PrefabId);
+                if (customIcon != null)
+                {
+                    shared.m_icons = new[] { customIcon };
+                    shared.m_variants = 1;
+                }
+            }
 
             HitData.DamageTypes dmg = default;
             if (!profile.ZeroAllDamage)

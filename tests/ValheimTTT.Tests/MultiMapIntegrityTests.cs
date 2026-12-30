@@ -26,9 +26,12 @@ namespace ValheimTTT.Tests
                 { "blackmarble_floor", (1.05f, 1.05f) },
                 { "blackmarble_floor_large", (2.05f, 2.05f) },
                 { "grausten_floor_2x2", (1.05f, 1.05f) },
+                { "Piece_grausten_floor_2x2", (1.05f, 1.05f) },
                 { "grausten_floor_4x4", (2.05f, 2.05f) },
+                { "Piece_grausten_floor_4x4", (2.05f, 2.05f) },
                 { "ashwood_floor", (1.05f, 1.05f) },
-                { "iron_grate", (1.05f, 1.05f) }
+                { "iron_grate", (1.05f, 1.05f) },
+                { "piece_icecube", (1.05f, 1.05f) }
             };
 
         public static IEnumerable<object[]> BuiltInArenaData()
@@ -40,15 +43,17 @@ namespace ValheimTTT.Tests
         }
 
         [Fact]
-        public void BuiltInArenaNames_ContainsAllSixExpectedMaps()
+        public void BuiltInArenaNames_ContainsAllEightExpectedMaps()
         {
-            Assert.Equal(6, BlueprintArenaLoader.BuiltInArenaNames.Length);
+            Assert.Equal(8, BlueprintArenaLoader.BuiltInArenaNames.Length);
             Assert.Contains("FjordKeep", BlueprintArenaLoader.BuiltInArenaNames);
             Assert.Contains("MeadhallVillage", BlueprintArenaLoader.BuiltInArenaNames);
             Assert.Contains("DvergrExcavation", BlueprintArenaLoader.BuiltInArenaNames);
             Assert.Contains("DrakkarSkyFleet", BlueprintArenaLoader.BuiltInArenaNames);
             Assert.Contains("AshlandsCitadel", BlueprintArenaLoader.BuiltInArenaNames);
             Assert.Contains("MistlandsSanctum", BlueprintArenaLoader.BuiltInArenaNames);
+            Assert.Contains("DeepNorthBastion", BlueprintArenaLoader.BuiltInArenaNames);
+            Assert.Contains("SunkenCatacombs", BlueprintArenaLoader.BuiltInArenaNames);
         }
 
         [Theory]
@@ -144,7 +149,7 @@ namespace ValheimTTT.Tests
         }
 
         [Fact]
-        public void AllSixBuiltInArenas_PassValidateArenaDefinitionWithZeroErrors()
+        public void AllEightBuiltInArenas_PassValidateArenaDefinitionWithZeroErrors()
         {
             string[] expectedArenas =
             {
@@ -153,7 +158,9 @@ namespace ValheimTTT.Tests
                 "DvergrExcavation",
                 "DrakkarSkyFleet",
                 "AshlandsCitadel",
-                "MistlandsSanctum"
+                "MistlandsSanctum",
+                "DeepNorthBastion",
+                "SunkenCatacombs"
             };
 
             foreach (string mapName in expectedArenas)
