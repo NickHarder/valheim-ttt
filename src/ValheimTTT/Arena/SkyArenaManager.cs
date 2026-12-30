@@ -936,6 +936,7 @@ namespace ValheimTTT.Arena
                         StripTorchComponentsImmediate<MaterialVariation>(torchGo);
                         StripTorchComponentsImmediate<StaticPhysics>(torchGo);
                         StripTorchComponentsImmediate<EffectArea>(torchGo);
+                        StripTorchComponentsImmediate<CinderSpawner>(torchGo);
                         StripTorchComponentsImmediate<Fireplace>(torchGo);
                         StripTorchComponentsImmediate<SmokeSpawner>(torchGo);
                         StripTorchComponentsImmediate<Piece>(torchGo);

@@ -736,6 +736,14 @@ namespace ValheimTTT.Spectator
 
                 var restorePkg = new ZPackage(data);
                 local.UnequipAllItems();
+                // Valheim 1.0 Player.Load(ZPackage) calls Dictionary.Add() on m_knownStations & m_knownTexts
+                // without clearing first, throwing ArgumentException ("Key: $piece_workbench") on a live Player.
+                local.m_knownStations?.Clear();
+                local.m_knownRecipes?.Clear();
+                local.m_knownMaterial?.Clear();
+                local.m_knownBiome?.Clear();
+                local.m_knownTexts?.Clear();
+                local.m_trophies?.Clear();
                 local.Load(restorePkg);
 
                 Vector3 restoredPos = _hasSavedPreTttPose ? _savedPreTttPosition : local.transform.position;
@@ -1492,6 +1500,25 @@ namespace ValheimTTT.Spectator
 
                 if (!_waitingForFloor)
                 {
+                    // Safety rescue if a grounded/open-world player ever slips beneath a newly streaming Heightmap.
+                    if (SilentDeathPatches.IsTttSessionActive &&
+                        !SilentDeathPatches.IsLocalPlayerSpectating &&
+                        local.transform.position.y < SkyArenaMinY &&
+                        ZoneSystem.instance != null &&
+                        ZoneSystem.instance.GetGroundHeight(local.transform.position, out float rescueGroundY) &&
+                        !float.IsNaN(rescueGroundY) &&
+                        !float.IsInfinity(rescueGroundY) &&
+                        rescueGroundY > 25f &&
+                        local.transform.position.y < rescueGroundY - 2.5f)
+                    {
+                        Vector3 rescuedPos = new Vector3(
+                            local.transform.position.x,
+                            rescueGroundY + GroundedArrivalClearanceY,
+                            local.transform.position.z);
+                        ClampLocalPlayerToTargetSpawn(local, rescuedPos);
+                        SyncLocalPlayerPositionAndZones(local, rescuedPos, pokeZones: true);
+                    }
+
                     return;
                 }
 
@@ -1505,17 +1532,17 @@ namespace ValheimTTT.Spectator
                 // above terrain, and continuously sync ZDO + ZNet reference position so Player.m_localPlayer
                 // is never destroyed by ZNetScene sector cleanup or dropped through unstreamed terrain.
                 Poke3x3Zones(_targetSpawnPos);
-                bool hasGroundHeight = TryClampGroundedPosition(ref _targetSpawnPos, out _);
+                TryClampGroundedPosition(ref _targetSpawnPos, out _);
                 SyncLocalPlayerPositionAndZones(local, _targetSpawnPos, pokeZones: false);
 
                 bool zoneLoaded = ZoneSystem.instance == null ||
                                   ZoneSystem.instance.IsZoneLoaded(ZoneSystem.GetZone(_targetSpawnPos));
                 bool hasCollider = HasSolidFloorBeneath(local, _targetSpawnPos);
-                bool groundedReady = _targetSpawnPos.y < SkyArenaMinY &&
-                                     zoneLoaded &&
-                                     hasGroundHeight &&
-                                     (Time.unscaledTime - _floorWaitStartedAt) >= GroundedColliderSettleGraceSeconds;
-                bool floorReady = (zoneLoaded && hasCollider) || groundedReady;
+                // Require an actual solid collider beneath the player before releasing early so a 6km
+                // cross-sector warp never drops through a Heightmap whose MeshCollider is still baking.
+                bool floorReady = zoneLoaded &&
+                                  hasCollider &&
+                                  (Time.unscaledTime - _floorWaitStartedAt) >= 0.25f;
 
                 if (floorReady || Time.unscaledTime >= _floorWaitDeadline)
                 {
