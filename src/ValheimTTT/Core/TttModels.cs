@@ -130,7 +130,7 @@ namespace ValheimTTT.Core
     {
         public const string PluginGuid = "com.valheimttt.mod";
         public const string PluginName = "ValheimTTT";
-        public const string PluginVersion = "3.5.0";
+        public const string PluginVersion = "3.5.1";
         public const float DefaultArenaCenterX = -4096f;
         public const float DefaultArenaCenterZ = -4096f;
         public const float ArenaElevationY = 5600f;

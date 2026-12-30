@@ -621,6 +621,57 @@ namespace ValheimTTT.Tests
             }
         }
 
+        [Fact]
+        public void PartyHubMutatorParser_SupportsAliasesAndCompoundSeparators_AndVersionIs351()
+        {
+            Assert.Equal("3.5.1", TttConstants.PluginVersion);
+
+            Assert.True(RoundStateMachine.TryParsePartyHubMutator("ChaosMode", out RoundMutator chaos));
+            Assert.Equal(RoundMutator.LowGravityValkyrieLeap | RoundMutator.SpeedHaste, chaos);
+
+            Assert.True(RoundStateMachine.TryParsePartyHubMutator("PartyChaos", out RoundMutator partyChaos));
+            Assert.Equal(RoundMutator.LowGravityValkyrieLeap | RoundMutator.SpeedHaste, partyChaos);
+
+            Assert.True(RoundStateMachine.TryParsePartyHubMutator("NightHunt", out RoundMutator nightHunt));
+            Assert.Equal(RoundMutator.NiflheimDenseMist, nightHunt);
+
+            Assert.True(RoundStateMachine.TryParsePartyHubMutator("Mist", out RoundMutator mist));
+            Assert.Equal(RoundMutator.NiflheimDenseMist, mist);
+
+            Assert.True(RoundStateMachine.TryParsePartyHubMutator("Hardcore", out RoundMutator hardcore));
+            Assert.Equal(RoundMutator.DoubleTraitorsParanoia, hardcore);
+
+            Assert.True(RoundStateMachine.TryParsePartyHubMutator("CinderStorm", out RoundMutator cinder));
+            Assert.Equal(RoundMutator.AshlandsCinderStorm, cinder);
+
+            Assert.True(RoundStateMachine.TryParsePartyHubMutator("EikthyrRush", out RoundMutator eikthyr));
+            Assert.Equal(RoundMutator.ForsakenEikthyrRush, eikthyr);
+
+            Assert.True(RoundStateMachine.TryParsePartyHubMutator("ChaosMode | NightHunt", out RoundMutator pipeCompound));
+            Assert.Equal(
+                RoundMutator.LowGravityValkyrieLeap | RoundMutator.SpeedHaste | RoundMutator.NiflheimDenseMist,
+                pipeCompound);
+
+            Assert.True(RoundStateMachine.TryParsePartyHubMutator("CinderStorm+EikthyrRush", out RoundMutator plusCompound));
+            Assert.Equal(
+                RoundMutator.AshlandsCinderStorm | RoundMutator.ForsakenEikthyrRush,
+                plusCompound);
+
+            Assert.True(RoundStateMachine.TryParsePartyHubMutator("Hardcore, Mist, GoldenCrossbows", out RoundMutator commaCompound));
+            Assert.Equal(
+                RoundMutator.DoubleTraitorsParanoia | RoundMutator.NiflheimDenseMist | RoundMutator.GoldenCrossbowsOnly,
+                commaCompound);
+
+            Assert.True(RoundStateMachine.TryParsePartyHubMutator("Standard", out RoundMutator standard));
+            Assert.Equal(RoundMutator.None, standard);
+
+            Assert.False(RoundStateMachine.TryParsePartyHubMutator("", out RoundMutator empty));
+            Assert.Equal(RoundMutator.None, empty);
+
+            Assert.False(RoundStateMachine.TryParsePartyHubMutator("ChaosMode|NotARealMutator", out RoundMutator invalid));
+            Assert.Equal(RoundMutator.None, invalid);
+        }
+
         // ------------------------------------------------------------------
         // 6. P1 Fix: FgdEntityRuntime.IsClassicTttFamily
         // ------------------------------------------------------------------

@@ -4273,6 +4273,12 @@ namespace ValheimTTT.Server
                 TttBotManager.Instance.SpawnBots(requestedBots, this);
             }
 
+            if (_sessions.Count < 2)
+            {
+                int autoBots = Math.Max(2 - _sessions.Count, 3);
+                TttBotManager.Instance.SpawnBots(autoBots, this);
+            }
+
             MarkConfigDirty();
             BroadcastConfigSync();
 
@@ -4481,7 +4487,9 @@ namespace ValheimTTT.Server
                    Enum.IsDefined(typeof(TttGameMode), mode);
         }
 
-        private static bool TryParsePartyHubMutator(string raw, out RoundMutator mutator)
+        private static readonly char[] PartyHubMutatorSeparators = { '|', '+', ',' };
+
+        internal static bool TryParsePartyHubMutator(string raw, out RoundMutator mutator)
         {
             mutator = RoundMutator.None;
             if (string.IsNullOrWhiteSpace(raw))
@@ -4489,11 +4497,76 @@ namespace ValheimTTT.Server
                 return false;
             }
 
-            string trimmed = raw.Trim();
+            string[] tokens = raw.Split(PartyHubMutatorSeparators, StringSplitOptions.RemoveEmptyEntries);
+            RoundMutator combined = RoundMutator.None;
+            bool parsedAny = false;
+
+            for (int i = 0; i < tokens.Length; i++)
+            {
+                string trimmed = tokens[i].Trim();
+                if (trimmed.Length == 0)
+                {
+                    continue;
+                }
+
+                if (!TryParseSinglePartyHubMutatorToken(trimmed, out RoundMutator single))
+                {
+                    mutator = RoundMutator.None;
+                    return false;
+                }
+
+                combined |= single;
+                parsedAny = true;
+            }
+
+            if (!parsedAny)
+            {
+                return false;
+            }
+
+            mutator = combined;
+            return true;
+        }
+
+        private static bool TryParseSinglePartyHubMutatorToken(string trimmed, out RoundMutator mutator)
+        {
+            mutator = RoundMutator.None;
             if (string.Equals(trimmed, "Standard", StringComparison.OrdinalIgnoreCase) ||
                 string.Equals(trimmed, "None", StringComparison.OrdinalIgnoreCase))
             {
                 mutator = RoundMutator.None;
+                return true;
+            }
+
+            if (string.Equals(trimmed, "ChaosMode", StringComparison.OrdinalIgnoreCase) ||
+                string.Equals(trimmed, "PartyChaos", StringComparison.OrdinalIgnoreCase))
+            {
+                mutator = RoundMutator.LowGravityValkyrieLeap | RoundMutator.SpeedHaste;
+                return true;
+            }
+
+            if (string.Equals(trimmed, "NightHunt", StringComparison.OrdinalIgnoreCase) ||
+                string.Equals(trimmed, "Mist", StringComparison.OrdinalIgnoreCase))
+            {
+                mutator = RoundMutator.NiflheimDenseMist;
+                return true;
+            }
+
+            if (string.Equals(trimmed, "Hardcore", StringComparison.OrdinalIgnoreCase))
+            {
+                mutator = RoundMutator.DoubleTraitorsParanoia;
+                return true;
+            }
+
+            if (string.Equals(trimmed, "CinderStorm", StringComparison.OrdinalIgnoreCase))
+            {
+                mutator = RoundMutator.AshlandsCinderStorm;
+                return true;
+            }
+
+            if (string.Equals(trimmed, "EikthyrRush", StringComparison.OrdinalIgnoreCase))
+            {
+                mutator = RoundMutator.ForsakenEikthyrRush;
                 return true;
             }
 

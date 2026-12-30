@@ -1,6 +1,6 @@
 {
   "name": "ValheimTTT",
-  "version_number": "3.5.0",
+  "version_number": "3.5.1",
   "website_url": "https://github.com/NickHarder/valheim-ttt",
   "description": "Valheim 1.0 TTT with 6 modes, 12 roles, 22 shop items, Live Balance Studio JSON/profiles, dynamic firewall ceilings, 8 mutators, 6 sky arenas, smooth bots, F6 wizard, and 3D Opus voice.",
   "dependencies": [

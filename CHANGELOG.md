@@ -5,6 +5,14 @@ All notable changes to **ValheimTTT** are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [3.5.1]
+
+### Added
+- **PartyHub Friendly Mutator Aliases & Compound Presets**: Extended `RoundStateMachine.TryParsePartyHubMutator` to parse compound mutators separated by `|`, `+`, or `,` and added friendly `ValheimPartyHub` twist aliases (`ChaosMode` / `PartyChaos`, `NightHunt` / `Mist`, `Hardcore`, `CinderStorm`, and `EikthyrRush`).
+
+### Fixed
+- **Solo / 1-Human `ValheimPartyHub` Playlist Auto-Bot Fill**: `StartLegFromPartyHub` now auto-spawns enough AI bots (`Math.Max(2 - _sessions.Count, 3)`) via `TttBotManager.Instance.SpawnBots(...)` when fewer than 2 sessions are active after applying `requestedBots`, so solo host or 1-human playlist legs launch directly into `Prep` instead of stalling in `Wait`.
+
 ## [3.5.0]
 
 ### Added
