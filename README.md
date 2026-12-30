@@ -65,6 +65,17 @@ Native **Trouble in Terrorist Town (TTT)** total-conversion multiplayer mod for 
 
 ---
 
+## Seamless Grounded, Open-World & Real-Village Valheim 1.0 Integration
+
+ValheimTTT integrates directly into live Valheim 1.0 biomes, oceans, and generated villages without sacrificing survival safety or competitive fairness:
+
+- **Grounded Citadels & Ocean Fleet (Default)**: Built citadels (`FjordKeep`, `DeepNorthBastion`, `SunkenCatacombs`, and the rest of the built-in roster) scout real biome clearings and anchor cleanly to terrain with procedural foundation skirts, exterior `stone_stair` entrance flights, and enclosed trapdoor shafts. `DrakkarSkyFleet` floats directly over real `Y = 30m` Valheim ocean waves, while legacy `SkyPlatform` placement remains selectable via `ArenaPlacementMode`.
+- **Open-World & Real Valheim Villages**: Launch rounds anywhere in the world via 1-click **`Play Right Here (Open World)`** (`/ttt_here [radius]`) or **`Real Valheim Village`** (`OpenWorldRealVillage`) inside `[F6]`, complete with a live biome, ward, and nearest-village readiness preview, smart outdoor-square Runic Traitor Tester Shrine placement, 12 zero-ZDO Runic Boundary Ward Torches, and **Odin's Raven Fog Bank** (`/ttt_fog` or Traitor Buy Menu sabotage).
+- **100% Survival-Safe World Sandbox**: Active TTT rounds suppress vanilla `RandEventSystem` raids, prevent death pins, skill drain, and tombstones, protect tamed pets alongside vanilla world structures, carts, and ships, and persist crash-safe inventory, food, Eitr, and status-effect backups to disk (restoring cleanly via `Player.Load`).
+- **Grounded Bot AI 3.0 & Native Valheim 1.0 Voice**: `ObjectDB`-validated `VisEquipment` Viking bots navigate grounded terrain and multi-story citadels with dual-layer floor/stair snapping, 3-ray whisker obstacle steering, and automatic water recovery, paired with the PCL-retargeted `ILRepack` Opus voice codec verified clean on Valheim 1.0.32.
+
+---
+
 ## Survival Safety & Dual-Mod Coexistence
 
 ValheimTTT is **dormant by default** on non-`TTT*` worlds so you never have to uninstall or swap DLLs between survival worlds, Prop Hunt nights, and TTT sessions:
