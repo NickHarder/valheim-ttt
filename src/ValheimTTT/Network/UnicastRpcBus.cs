@@ -587,6 +587,7 @@ namespace ValheimTTT.Network
             pkg.Write((byte)pkt.ActiveMode);
             pkg.Write((ushort)pkt.ActiveMutators);
             pkg.Write(pkt.PresetLabel ?? "Classic");
+            pkg.Write(pkt.BoundaryRadius);
             SendToPeer(peerId, TttRpcNames.ArenaSync, pkg);
         }
 
@@ -1744,7 +1745,8 @@ namespace ValheimTTT.Network
                     MaxRoundsPerArena = pkg.ReadInt(),
                     ActiveMode = pkg.GetPos() < pkg.Size() ? (TttGameMode)pkg.ReadByte() : TttGameMode.ClassicTtt,
                     ActiveMutators = pkg.GetPos() < pkg.Size() ? (RoundMutator)pkg.ReadUShort() : RoundMutator.None,
-                    PresetLabel = pkg.GetPos() < pkg.Size() ? ClampString(pkg.ReadString()) : "Classic"
+                    PresetLabel = pkg.GetPos() < pkg.Size() ? ClampString(pkg.ReadString()) : "Classic",
+                    BoundaryRadius = pkg.GetPos() < pkg.Size() ? pkg.ReadSingle() : 0f
                 };
                 OnArenaSyncReceived?.Invoke(pkt);
             }

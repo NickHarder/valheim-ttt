@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using HarmonyLib;
+using Splatform;
 using UnityEngine;
 using ValheimTTT.Config;
 using ValheimTTT.Core;
@@ -107,6 +108,14 @@ namespace ValheimTTT.Death
 
         public static bool IsTttSessionActive =>
             TttSessionGate.IsActiveOrHeadlessTest && (ZNet.instance != null || Player.m_localPlayer != null);
+
+        public static bool IsSurvivalDeathShieldActive =>
+            IsTttSessionActive || HoldingRoomManager.HasCharacterSnapshot;
+
+        internal static bool ShouldBlockDeathPin(bool shieldActive, bool isDeathPinType)
+        {
+            return shieldActive && isDeathPinType;
+        }
 
         public static void ResetLocalDeathLatch()
         {
@@ -298,7 +307,7 @@ namespace ValheimTTT.Death
             [HarmonyPrefix]
             private static bool Prefix()
             {
-                return !IsTttSessionActive;
+                return !IsSurvivalDeathShieldActive;
             }
         }
 
@@ -308,7 +317,55 @@ namespace ValheimTTT.Death
             [HarmonyPrefix]
             private static bool Prefix()
             {
-                return !IsTttSessionActive;
+                return !IsSurvivalDeathShieldActive;
+            }
+        }
+
+        [HarmonyPatch(typeof(Skills), nameof(Skills.Clear))]
+        public static class SkillsClearPatch
+        {
+            [HarmonyPrefix]
+            private static bool Prefix()
+            {
+                return !IsSurvivalDeathShieldActive;
+            }
+        }
+
+        [HarmonyPatch(typeof(PlayerProfile), nameof(PlayerProfile.SetDeathPoint), new[] { typeof(Vector3) })]
+        public static class PlayerProfileSetDeathPointPatch
+        {
+            [HarmonyPrefix]
+            private static bool Prefix()
+            {
+                return !IsSurvivalDeathShieldActive;
+            }
+        }
+
+        [HarmonyPatch(
+            typeof(Minimap),
+            nameof(Minimap.AddPin),
+            new[]
+            {
+                typeof(Vector3),
+                typeof(Minimap.PinType),
+                typeof(string),
+                typeof(bool),
+                typeof(bool),
+                typeof(long),
+                typeof(PlatformUserID)
+            })]
+        public static class MinimapAddPinDeathShieldPatch
+        {
+            [HarmonyPrefix]
+            private static bool Prefix(Minimap.PinType type, ref Minimap.PinData? __result)
+            {
+                if (ShouldBlockDeathPin(IsSurvivalDeathShieldActive, type == Minimap.PinType.Death))
+                {
+                    __result = null;
+                    return false;
+                }
+
+                return true;
             }
         }
 
@@ -437,8 +494,14 @@ namespace ValheimTTT.Death
             [HarmonyPostfix]
             private static void Postfix(Player __instance)
             {
-                if (!IsTttSessionActive || __instance == null)
+                if (__instance == null)
                 {
+                    return;
+                }
+
+                if (!IsTttSessionActive)
+                {
+                    HoldingRoomManager.TryRecoverFromDiskBackupIfPresent(__instance);
                     return;
                 }
 

@@ -162,7 +162,7 @@ namespace ValheimTTT.Arena
 
         public static List<string> ListAvailableArenas(string? customDir = null)
         {
-            var result = new List<string>(BuiltInArenaNames.Length + 8);
+            var result = new List<string>(BuiltInArenaNames.Length + TttGroundedSiteLocator.OpenWorldArenaNames.Length + 8);
             var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
 
             for (int i = 0; i < BuiltInArenaNames.Length; i++)
@@ -171,6 +171,15 @@ namespace ValheimTTT.Arena
                 if (seen.Add(builtIn))
                 {
                     result.Add(builtIn);
+                }
+            }
+
+            for (int i = 0; i < TttGroundedSiteLocator.OpenWorldArenaNames.Length; i++)
+            {
+                string openWorld = TttGroundedSiteLocator.OpenWorldArenaNames[i];
+                if (seen.Add(openWorld))
+                {
+                    result.Add(openWorld);
                 }
             }
 
@@ -212,6 +221,7 @@ namespace ValheimTTT.Arena
         public static bool ArenaExists(string? arenaName, string? customDir = null)
         {
             if (string.IsNullOrWhiteSpace(arenaName)) return false;
+            if (TttGroundedSiteLocator.IsOpenWorldArenaName(arenaName)) return true;
             string safeName = SanitizeArenaFileName(arenaName);
             if (string.IsNullOrEmpty(safeName)) return false;
 
@@ -578,6 +588,17 @@ namespace ValheimTTT.Arena
         public static ArenaDefinition LoadArena(string? arenaName)
         {
             string resolvedName = string.IsNullOrWhiteSpace(arenaName) ? DefaultArenaName : arenaName!.Trim();
+
+            if (TttGroundedSiteLocator.IsOpenWorldArenaName(resolvedName))
+            {
+                return TttGroundedSiteLocator.BuildProceduralOpenWorldArena(
+                    resolvedName,
+                    originX: 0f,
+                    originY: TttGroundedSiteLocator.DefaultWaterLevelY + 4f,
+                    originZ: 0f,
+                    boundaryRadius: TttGroundedSiteLocator.DefaultOpenWorldBoundaryRadius,
+                    sampleGroundHeight: (_, _) => TttGroundedSiteLocator.DefaultWaterLevelY + 4f);
+            }
 
             string blueprintText = LoadArenaAssetText(resolvedName, ".blueprint")
                 ?? LoadArenaAssetText(DefaultArenaName, ".blueprint")

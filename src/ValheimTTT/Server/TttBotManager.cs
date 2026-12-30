@@ -4015,7 +4015,18 @@ namespace ValheimTTT.Server
 
             Transform? attachChild = prefab.transform.Find("attach");
             GameObject sourceObj = attachChild != null ? attachChild.gameObject : prefab;
-            GameObject prop = Instantiate(sourceObj, handParent);
+            GameObject prop;
+            bool prevForceDisable = ZNetView.m_forceDisableInit;
+            ZNetView.m_forceDisableInit = true;
+            try
+            {
+                prop = Instantiate(sourceObj, handParent);
+            }
+            finally
+            {
+                ZNetView.m_forceDisableInit = prevForceDisable;
+            }
+
             prop.name = $"HeldProp_{weaponPrefabName}";
             if (attachChild != null)
             {
@@ -4031,8 +4042,10 @@ namespace ValheimTTT.Server
             }
 
             // Strip all gameplay, network, and physics components immediately so prop is purely visual.
-            StripComponentAll<ZNetView>(prop);
             StripComponentAll<ItemDrop>(prop);
+            StripComponentAll<EffectArea>(prop);
+            StripComponentAll<RandomMaterialValues>(prop);
+            StripComponentAll<ZNetView>(prop);
             StripComponentAll<Rigidbody>(prop);
             StripComponentAll<Collider>(prop);
             StripComponentAll<ParticleSystem>(prop);

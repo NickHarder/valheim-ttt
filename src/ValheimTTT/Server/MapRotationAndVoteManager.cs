@@ -20,6 +20,33 @@ namespace ValheimTTT.Server
             "SunkenCatacombs"
         };
 
+        public static readonly string[] OpenWorldArenas =
+        {
+            "OpenWorldHere",
+            "OpenWorldRealVillage",
+            "OpenWorldMeadowsVillage",
+            "OpenWorldForestOutpost"
+        };
+
+        public static bool IsOpenWorldArena(string? arenaName)
+        {
+            if (string.IsNullOrWhiteSpace(arenaName))
+            {
+                return false;
+            }
+
+            string trimmed = arenaName!.Trim();
+            for (int i = 0; i < OpenWorldArenas.Length; i++)
+            {
+                if (string.Equals(trimmed, OpenWorldArenas[i], StringComparison.OrdinalIgnoreCase))
+                {
+                    return true;
+                }
+            }
+
+            return false;
+        }
+
         public static readonly TttGameMode[] DefaultAllowedGameModes =
         {
             TttGameMode.ClassicTtt,

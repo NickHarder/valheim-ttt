@@ -114,6 +114,8 @@ namespace ValheimTTT.Config
 
         // Arena
         public ConfigEntry<string> ActiveArenaName { get; }
+        public ConfigEntry<string> ArenaPlacementMode { get; }
+        public ConfigEntry<float> OpenWorldBoundaryRadius { get; }
         public ConfigEntry<float> ArenaCenterX { get; }
         public ConfigEntry<float> ArenaCenterZ { get; }
         public ConfigEntry<float> ArenaElevationY { get; }
@@ -587,6 +589,20 @@ namespace ValheimTTT.Config
 
             // [Arena]
             ActiveArenaName = Register(config.Bind("Arena", "ActiveArenaName", "FjordKeep", "Embedded or custom arena blueprint name."));
+            ArenaPlacementMode = Register(config.Bind(
+                "Arena",
+                "ArenaPlacementMode",
+                "Grounded",
+                new ConfigDescription(
+                    "Arena placement mode: Grounded (real Valheim terrain/ocean fjord), OpenWorld (live world/villages), or SkyPlatform (legacy Y=5600m sky arena).",
+                    new AcceptableValueList<string>("Grounded", "OpenWorld", "SkyPlatform"))));
+            OpenWorldBoundaryRadius = Register(config.Bind(
+                "Arena",
+                "OpenWorldBoundaryRadius",
+                65f,
+                new ConfigDescription(
+                    "Playable horizontal radius in meters for OpenWorld arenas (runic ward perimeter).",
+                    new AcceptableValueRange<float>(35f, 120f))));
             ArenaCenterX = Register(config.Bind(
                 "Arena",
                 "ArenaCenterX",
@@ -606,8 +622,8 @@ namespace ValheimTTT.Config
                 "ArenaElevationY",
                 5600f,
                 new ConfigDescription(
-                    "Sky arena elevation Y coordinate.",
-                    new AcceptableValueRange<float>(100f, 9000f))));
+                    "Arena elevation Y coordinate (used directly in SkyPlatform mode; grounded modes auto-align to terrain/ocean).",
+                    new AcceptableValueRange<float>(0f, 9000f))));
             ArenaRotation = Register(config.Bind("Arena", "ArenaRotation", "FjordKeep,MeadhallVillage,DvergrExcavation,DrakkarSkyFleet,AshlandsCitadel,MistlandsSanctum", "Comma-separated arena blueprint rotation list."));
             RoundsPerArena = Register(config.Bind(
                 "Arena",
@@ -906,6 +922,30 @@ namespace ValheimTTT.Config
 
                 CorpseConfirmMode.Value = parsedConfirm.ToString();
                 message = $"{entry.Definition.Section}.{canonicalKey} = {CorpseConfirmMode.Value}";
+                return true;
+            }
+
+            if (string.Equals(canonicalKey, "ArenaPlacementMode", StringComparison.OrdinalIgnoreCase))
+            {
+                if (string.Equals(normalizedValue, "Grounded", StringComparison.OrdinalIgnoreCase))
+                {
+                    ArenaPlacementMode.Value = "Grounded";
+                }
+                else if (string.Equals(normalizedValue, "OpenWorld", StringComparison.OrdinalIgnoreCase))
+                {
+                    ArenaPlacementMode.Value = "OpenWorld";
+                }
+                else if (string.Equals(normalizedValue, "SkyPlatform", StringComparison.OrdinalIgnoreCase))
+                {
+                    ArenaPlacementMode.Value = "SkyPlatform";
+                }
+                else
+                {
+                    message = $"Invalid ArenaPlacementMode '{normalizedValue}'. Valid: Grounded, OpenWorld, SkyPlatform.";
+                    return false;
+                }
+
+                message = $"{entry.Definition.Section}.{canonicalKey} = {ArenaPlacementMode.Value}";
                 return true;
             }
 

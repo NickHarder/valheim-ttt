@@ -18,9 +18,11 @@ namespace ValheimTTT.Voice
 
         public bool HasMicrophoneDevice => Microphone.devices != null && Microphone.devices.Length > 0;
 
-        public string MicStatus => HasMicrophoneDevice
-            ? (IsTransmitting ? "TRANSMITTING" : "READY")
-            : "NO MIC";
+        public string MicStatus => !HasMicrophoneDevice
+            ? "NO MIC"
+            : (_codec == null || !_codec.IsAvailable
+                ? "NO CODEC"
+                : (IsTransmitting ? "TRANSMITTING" : "READY"));
 
         private OpusCodecWrapper? _codec;
         private AudioClip? _micClip;
@@ -39,7 +41,15 @@ namespace ValheimTTT.Voice
 
         private void Awake()
         {
-            _codec = new OpusCodecWrapper();
+            try
+            {
+                _codec = new OpusCodecWrapper();
+            }
+            catch (Exception ex)
+            {
+                _codec = null;
+                Jotunn.Logger.LogWarning($"[ValheimTTT] Voice mic capture codec init failed ({ex.Message}); mic encoding disabled.");
+            }
         }
 
         private void OnEnable()
@@ -177,7 +187,7 @@ namespace ValheimTTT.Voice
                 return;
             }
 
-            if (_codec == null || _micClip == null || string.IsNullOrEmpty(_activeDevice) || !Microphone.IsRecording(_activeDevice))
+            if (_codec == null || !_codec.IsAvailable || _micClip == null || string.IsNullOrEmpty(_activeDevice) || !Microphone.IsRecording(_activeDevice))
             {
                 FinishTransmissionIfNeeded();
                 return;
@@ -354,7 +364,7 @@ namespace ValheimTTT.Voice
             IsTransmitting = false;
             _wasTransmitting = false;
 
-            if (_codec != null)
+            if (_codec != null && _codec.IsAvailable)
             {
                 Array.Clear(_framePcm, 0, _framePcm.Length);
                 int len = _codec.Encode(_framePcm, _opusOut);

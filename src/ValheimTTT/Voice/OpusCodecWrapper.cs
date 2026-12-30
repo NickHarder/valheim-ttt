@@ -1,4 +1,6 @@
 using System;
+using System.Runtime.CompilerServices;
+using System.Threading;
 using Concentus.Enums;
 using Concentus.Structs;
 using ValheimTTT.Core;
@@ -12,13 +14,34 @@ namespace ValheimTTT.Voice
         public const int FrameSamples = TttConstants.VoiceFrameSamples;
         public const int BitrateBps = TttConstants.VoiceBitrateBps;
 
-        private readonly OpusEncoder _encoder;
-        private readonly OpusDecoder _decoder;
+        private static int _initWarningLogged;
+
+        // Stored as object? so type-loading OpusCodecWrapper never triggers an uncaught
+        // TypeLoadException/FileNotFoundException if Concentus fails to bind at runtime.
+        private object? _encoder;
+        private object? _decoder;
         private readonly object _encodeLock = new object();
         private readonly object _decodeLock = new object();
         private bool _disposed;
 
+        public bool IsAvailable => !_disposed && _encoder != null && _decoder != null;
+
         public OpusCodecWrapper()
+        {
+            try
+            {
+                InitializeConcentusCore();
+            }
+            catch (Exception ex)
+            {
+                _encoder = null;
+                _decoder = null;
+                LogCodecUnavailableOnce(ex);
+            }
+        }
+
+        [MethodImpl(MethodImplOptions.NoInlining)]
+        private void InitializeConcentusCore()
         {
             _encoder = new OpusEncoder(SampleRate, Channels, OpusApplication.OPUS_APPLICATION_VOIP)
             {
@@ -48,8 +71,28 @@ namespace ValheimTTT.Voice
 
             lock (_encodeLock)
             {
-                return _encoder.Encode(pcm960, 0, FrameSamples, opusOut, 0, opusOut.Length);
+                if (_encoder == null)
+                {
+                    return 0;
+                }
+
+                try
+                {
+                    return EncodeConcentusCore(_encoder, pcm960, opusOut);
+                }
+                catch (Exception ex)
+                {
+                    _encoder = null;
+                    LogCodecUnavailableOnce(ex);
+                    return 0;
+                }
             }
+        }
+
+        [MethodImpl(MethodImplOptions.NoInlining)]
+        private static int EncodeConcentusCore(object encoderObj, short[] pcm960, byte[] opusOut)
+        {
+            return ((OpusEncoder)encoderObj).Encode(pcm960, 0, FrameSamples, opusOut, 0, opusOut.Length);
         }
 
         public int Decode(byte[]? opusIn, int length, short[] pcmOut960, bool decodeFec = false)
@@ -65,13 +108,58 @@ namespace ValheimTTT.Voice
 
             lock (_decodeLock)
             {
-                if (opusIn == null || length <= 0)
+                if (_decoder == null)
                 {
-                    return _decoder.Decode(null, 0, 0, pcmOut960, 0, FrameSamples, decodeFec);
+                    return 0;
                 }
 
-                int safeLength = length > opusIn.Length ? opusIn.Length : length;
-                return _decoder.Decode(opusIn, 0, safeLength, pcmOut960, 0, FrameSamples, decodeFec);
+                try
+                {
+                    return DecodeConcentusCore(_decoder, opusIn, length, pcmOut960, decodeFec);
+                }
+                catch (Exception ex)
+                {
+                    _decoder = null;
+                    LogCodecUnavailableOnce(ex);
+                    return 0;
+                }
+            }
+        }
+
+        [MethodImpl(MethodImplOptions.NoInlining)]
+        private static int DecodeConcentusCore(object decoderObj, byte[]? opusIn, int length, short[] pcmOut960, bool decodeFec)
+        {
+            var decoder = (OpusDecoder)decoderObj;
+            if (opusIn == null || length <= 0)
+            {
+                return decoder.Decode(null, 0, 0, pcmOut960, 0, FrameSamples, decodeFec);
+            }
+
+            int safeLength = length > opusIn.Length ? opusIn.Length : length;
+            return decoder.Decode(opusIn, 0, safeLength, pcmOut960, 0, FrameSamples, decodeFec);
+        }
+
+        private static void LogCodecUnavailableOnce(Exception ex)
+        {
+            if (Interlocked.CompareExchange(ref _initWarningLogged, 1, 0) != 0)
+            {
+                return;
+            }
+
+            string msg = $"[ValheimTTT] Opus voice codec unavailable ({ex.GetType().Name}: {ex.Message}); continuing cleanly with voice audio disabled.";
+            TryLogWarningSafe(msg);
+        }
+
+        [MethodImpl(MethodImplOptions.NoInlining)]
+        private static void TryLogWarningSafe(string message)
+        {
+            try
+            {
+                Jotunn.Logger.LogWarning(message);
+            }
+            catch
+            {
+                // Safe outside BepInEx/Unity runtime (e.g., headless xUnit tests).
             }
         }
 
@@ -85,6 +173,8 @@ namespace ValheimTTT.Voice
             _disposed = true;
             (_encoder as IDisposable)?.Dispose();
             (_decoder as IDisposable)?.Dispose();
+            _encoder = null;
+            _decoder = null;
         }
     }
 }

@@ -2762,7 +2762,8 @@ namespace ValheimTTT.Combat
                     }
 
                     // Ignore client-supplied (x, y, z); validate and store server-authoritative position only.
-                    float minAllowedY = RoundStateMachine.Instance.Settings.ArenaElevationY - 12f;
+                    float arenaElev = RoundStateMachine.Instance.Settings.ArenaElevationY;
+                    float minAllowedY = arenaElev >= 5000f ? (arenaElev - 12f) : (arenaElev - 45f);
                     if (sender.LastY < minAllowedY)
                     {
                         if (sender.PeerId != 0)
@@ -3688,6 +3689,8 @@ namespace ValheimTTT.Combat
                 StripComponentType<WearNTear>(visual);
                 StripComponentType<Piece>(visual);
                 StripComponentType<ItemDrop>(visual);
+                StripComponentType<EffectArea>(visual);
+                StripComponentType<RandomMaterialValues>(visual);
                 StripComponentType<ZSyncTransform>(visual);
                 StripComponentType<ZNetView>(visual);
                 StripComponentType<Rigidbody>(visual);

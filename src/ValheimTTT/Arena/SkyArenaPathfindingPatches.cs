@@ -56,6 +56,11 @@ namespace ValheimTTT.Arena
             pf.PokeArea(arenaOrigin + new Vector3(-24f, 0f, -24f), Pathfinding.AgentType.Humanoid);
         }
 
+        public static bool ShouldShiftTileCenterForElevation(float activeElevationY)
+        {
+            return activeElevationY >= SkyArenaAltitudeFloorY;
+        }
+
         [HarmonyPatch(nameof(Pathfinding.GetTilePos), new[] { typeof(Vector3Int) })]
         [HarmonyPostfix]
         private static void GetTilePos_Postfix(ref Vector3 __result)
@@ -66,6 +71,11 @@ namespace ValheimTTT.Arena
             }
 
             Vector3 origin = GetActiveArenaCenter();
+            if (!ShouldShiftTileCenterForElevation(origin.y))
+            {
+                return;
+            }
+
             if (Mathf.Abs(__result.x - origin.x) <= ActiveArenaHalfExtentXZ &&
                 Mathf.Abs(__result.z - origin.z) <= ActiveArenaHalfExtentXZ)
             {
@@ -84,6 +94,11 @@ namespace ValheimTTT.Arena
             }
 
             Vector3 origin = GetActiveArenaCenter();
+            if (!ShouldShiftTileCenterForElevation(origin.y))
+            {
+                return;
+            }
+
             if (Mathf.Abs(p.x - origin.x) <= ActiveArenaHalfExtentXZ &&
                 Mathf.Abs(p.z - origin.z) <= ActiveArenaHalfExtentXZ)
             {

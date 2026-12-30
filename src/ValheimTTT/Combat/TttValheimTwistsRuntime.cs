@@ -2127,6 +2127,8 @@ namespace ValheimTTT.Combat
             StripComponentsImmediate<Piece>(root);
             StripComponentsImmediate<ItemDrop>(root);
             StripComponentsImmediate<Projectile>(root);
+            StripComponentsImmediate<EffectArea>(root);
+            StripComponentsImmediate<RandomMaterialValues>(root);
             StripComponentsImmediate<ZSyncAnimation>(root);
             StripComponentsImmediate<ZSyncTransform>(root);
             StripComponentsImmediate<ZNetView>(root);

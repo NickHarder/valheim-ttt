@@ -39,6 +39,11 @@ namespace ValheimTTT.Audio
         public static bool IsIndoorOverrideActive => _indoorOverrideActive;
         public static bool IsCombatMusicActive => _combatMusicActive;
 
+        public static bool ShouldSuppressSkyWind(float playerY)
+        {
+            return playerY >= SkyArenaWindSuppressMinY;
+        }
+
         /// <summary>
         /// Pure decision helper determining whether combat tension music should be active
         /// for the given round state and sabotage flags.
@@ -92,17 +97,17 @@ namespace ValheimTTT.Audio
                 return;
             }
 
-            // 1. Suppress high-altitude sky wind roar while inside the sky arena (Y >= 5400m).
+            // 1. Suppress high-altitude sky wind roar ONLY while player is at sky altitude (Y >= 5400m).
             Player? local = Player.m_localPlayer;
             bool inSkyArena;
             if (local != null)
             {
-                inSkyArena = local.transform.position.y >= SkyArenaWindSuppressMinY;
+                inSkyArena = ShouldSuppressSkyWind(local.transform.position.y);
             }
             else
             {
                 inSkyArena = SkyArenaManager.Instance.IsArenaLoaded &&
-                             SkyArenaManager.Instance.GetArenaCenter().y >= SkyArenaWindSuppressMinY;
+                             ShouldSuppressSkyWind(SkyArenaManager.Instance.GetArenaCenter().y);
             }
 
             if (inSkyArena)

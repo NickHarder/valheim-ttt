@@ -151,6 +151,9 @@ namespace ValheimTTT.Server
             public string VoicePublicHost { get; set; } = string.Empty;
             public int VoicePublicPort { get; set; } = 0;
             public string ActiveArenaName { get; set; } = "FjordKeep";
+            public string ArenaPlacementMode { get; set; } = "Grounded";
+            public float OpenWorldBoundaryRadius { get; set; } = 65f;
+            public float ActiveOpenWorldRadius { get; set; } = 0f;
             public float ArenaCenterX { get; set; } = TttConstants.DefaultArenaCenterX;
             public float ArenaCenterZ { get; set; } = TttConstants.DefaultArenaCenterZ;
             public float ArenaElevationY { get; set; } = TttConstants.ArenaElevationY;
@@ -189,7 +192,67 @@ namespace ValheimTTT.Server
         private readonly Dictionary<ulong, (string Text, float WorldTime)> _lastWords =
             new Dictionary<ulong, (string Text, float WorldTime)>();
         private readonly Dictionary<ulong, float> _voidRespawnNextAllowed = new Dictionary<ulong, float>();
+        private readonly Dictionary<string, OpenTrapdoorZone> _openTrapdoors =
+            new Dictionary<string, OpenTrapdoorZone>(StringComparer.OrdinalIgnoreCase);
+        private readonly Dictionary<ulong, float> _lastBoundaryWarnTime = new Dictionary<ulong, float>();
+        private readonly Dictionary<ulong, float> _lastBoundarySnapbackTime = new Dictionary<ulong, float>();
         private readonly List<string> _killTimeline = new List<string>();
+
+        private sealed class OpenTrapdoorZone
+        {
+            public string Tag = string.Empty;
+            public float MinX;
+            public float MaxX;
+            public float TrapY;
+            public float MinZ;
+            public float MaxZ;
+            public float CloseAtWorldTime;
+            public ulong ActivatorSteamId;
+            public string Label = "Trapdoor Shaft";
+        }
+
+        public event Action<ulong, float, float, float>? OnServerBoundarySnapbackRequested;
+
+        public void RegisterOpenTrapdoor(
+            string trapTag,
+            float minX,
+            float maxX,
+            float trapY,
+            float minZ,
+            float maxZ,
+            float closeAtWorldTime,
+            ulong activatorSteamId,
+            string label = "Trapdoor Shaft")
+        {
+            if (string.IsNullOrWhiteSpace(trapTag))
+            {
+                return;
+            }
+
+            _openTrapdoors[trapTag.Trim()] = new OpenTrapdoorZone
+            {
+                Tag = trapTag.Trim(),
+                MinX = Math.Min(minX, maxX),
+                MaxX = Math.Max(minX, maxX),
+                TrapY = trapY,
+                MinZ = Math.Min(minZ, maxZ),
+                MaxZ = Math.Max(minZ, maxZ),
+                CloseAtWorldTime = closeAtWorldTime,
+                ActivatorSteamId = activatorSteamId,
+                Label = string.IsNullOrWhiteSpace(label) ? "Trapdoor Shaft" : label.Trim()
+            };
+        }
+
+        public void CloseOpenTrapdoor(string? trapTag)
+        {
+            if (string.IsNullOrWhiteSpace(trapTag)) return;
+            _openTrapdoors.Remove(trapTag!.Trim());
+        }
+
+        public void ClearOpenTrapdoors()
+        {
+            _openTrapdoors.Clear();
+        }
         private readonly List<RoundSummaryEntry> _disconnectedRoundEntries = new List<RoundSummaryEntry>();
         private readonly List<ServerFireZone> _serverFireZones = new List<ServerFireZone>();
         private readonly List<PendingMidRoundRespawn> _pendingMidRoundRespawns = new List<PendingMidRoundRespawn>();
@@ -1271,7 +1334,10 @@ namespace ValheimTTT.Server
                         return false;
                     }
 
-                    if (y < Settings.ArenaElevationY - 12f)
+                    float minPortalY = Settings.ArenaElevationY >= 5000f
+                        ? (Settings.ArenaElevationY - 12f)
+                        : (Settings.ArenaElevationY - 45f);
+                    if (y < minPortalY)
                     {
                         return false;
                     }
@@ -2893,6 +2959,9 @@ namespace ValheimTTT.Server
             }
 
             CurrentRoundId++;
+            _openTrapdoors.Clear();
+            _lastBoundaryWarnTime.Clear();
+            _lastBoundarySnapbackTime.Clear();
             ResolveModeAndMutatorsForRound();
 
             CurrentPhase = RoundPhase.Prep;
@@ -4583,7 +4652,7 @@ namespace ValheimTTT.Server
             TttSessionGate.DeactivateServerSession();
             TransitionToWait(suppressArenaEnsure: true);
 
-            if (CanSendNetwork && IsHeadlessSafe())
+            if (CanSendNetwork)
             {
                 ResetServerReferencePositionSafe();
             }
@@ -5101,7 +5170,9 @@ namespace ValheimTTT.Server
                         return;
                     }
 
-                    float voidKillY = Settings.ArenaElevationY - TttConstants.VoidKillPlaneOffset;
+                    float voidKillY = Settings.ArenaElevationY >= 5000f
+                        ? (Settings.ArenaElevationY - TttConstants.VoidKillPlaneOffset)
+                        : Math.Min(Settings.ArenaElevationY - 60f, -20f);
                     if (y < voidKillY)
                     {
                         float prevX = meta.PosX;
@@ -5183,7 +5254,9 @@ namespace ValheimTTT.Server
                         return;
                     }
 
-                    float voidKillY = Settings.ArenaElevationY - TttConstants.VoidKillPlaneOffset;
+                    float voidKillY = Settings.ArenaElevationY >= 5000f
+                        ? (Settings.ArenaElevationY - TttConstants.VoidKillPlaneOffset)
+                        : Math.Min(Settings.ArenaElevationY - 60f, -20f);
                     if (!IsFinite(s.LastX) || !IsFinite(s.LastY) || !IsFinite(s.LastZ) || s.LastY < voidKillY)
                     {
                         return;
@@ -5297,7 +5370,9 @@ namespace ValheimTTT.Server
                 return;
             }
 
-            float minSafeVoidY = Settings.ArenaElevationY - TttConstants.VoidKillPlaneOffset + 5f;
+            float minSafeVoidY = Settings.ArenaElevationY >= 5000f
+                ? (Settings.ArenaElevationY - TttConstants.VoidKillPlaneOffset + 5f)
+                : Math.Min(Settings.ArenaElevationY - 55f, -15f);
             if (session.ShadowHp > 15f && session.LastY >= minSafeVoidY)
             {
                 return;
@@ -5373,6 +5448,9 @@ namespace ValheimTTT.Server
             _casualtyInnocentSteamIds.Clear();
             _lastWords.Clear();
             _voidRespawnNextAllowed.Clear();
+            _openTrapdoors.Clear();
+            _lastBoundaryWarnTime.Clear();
+            _lastBoundarySnapbackTime.Clear();
             _killTimeline.Clear();
             _disconnectedRoundEntries.Clear();
             _lastRolePackets.Clear();
@@ -5713,9 +5791,137 @@ namespace ValheimTTT.Server
             session.LastZ = z;
 
             float elevationY = Settings.ArenaElevationY;
-            if (y >= elevationY - 12f)
+
+            // 1. Authoritative Trapdoor-Shaft Kill Check (>= 2.6m drop beneath an open TrapdoorDrop)
+            //    Preserves traitor activator & shover attribution on grounded/coastal maps!
+            if (session.IsAlive && CurrentPhase == RoundPhase.Active && _openTrapdoors.Count > 0)
             {
-                if (IsPositionSupportedByActiveArenaFloor(x, y, z))
+                OpenTrapdoorZone? triggeredZone = null;
+                foreach (OpenTrapdoorZone zone in _openTrapdoors.Values)
+                {
+                    if (now > zone.CloseAtWorldTime)
+                    {
+                        continue;
+                    }
+
+                    if (x >= zone.MinX && x <= zone.MaxX &&
+                        z >= zone.MinZ && z <= zone.MaxZ &&
+                        (zone.TrapY - y) >= 2.6f)
+                    {
+                        triggeredZone = zone;
+                        break;
+                    }
+                }
+
+                if (triggeredZone != null)
+                {
+                    ulong killerSteamId = 0UL;
+                    string weapon = triggeredZone.Label;
+                    float dist = 0f;
+
+                    if (session.LastDamagedBySteamId != 0UL &&
+                        session.LastDamagedBySteamId != session.SteamId &&
+                        (now - session.LastDamagedWorldTime) <= VoidAttributionWindowSeconds)
+                    {
+                        killerSteamId = session.LastDamagedBySteamId;
+                        weapon = !string.IsNullOrWhiteSpace(session.LastDamagedWeapon)
+                            ? session.LastDamagedWeapon
+                            : "Pushed into Trapdoor";
+                    }
+                    else if (triggeredZone.ActivatorSteamId != 0UL &&
+                             triggeredZone.ActivatorSteamId != session.SteamId)
+                    {
+                        killerSteamId = triggeredZone.ActivatorSteamId;
+                    }
+
+                    if (killerSteamId != 0UL && _sessions.TryGetValue(killerSteamId, out PlayerSessionState? killer))
+                    {
+                        dist = Distance3D(killer.LastX, killer.LastY, killer.LastZ, x, y, z);
+                    }
+
+                    HandlePlayerDeath(session.SteamId, killerSteamId, weapon, dist, x, y, z);
+                    return;
+                }
+            }
+
+            // 2. Open-World Horizontal Containment (soft warning at r > radius, snapback at r > radius + 5m)
+            float owRadius = Settings.ActiveOpenWorldRadius;
+            if (owRadius >= 10f)
+            {
+                float dx = x - Settings.ArenaCenterX;
+                float dz = z - Settings.ArenaCenterZ;
+                float horizDist = (float)Math.Sqrt(dx * dx + dz * dz);
+
+                if (horizDist <= owRadius)
+                {
+                    if (y >= elevationY - 45f)
+                    {
+                        session.LastSafeArenaX = x;
+                        session.LastSafeArenaY = y;
+                        session.LastSafeArenaZ = z;
+                    }
+                    return;
+                }
+
+                if (horizDist <= owRadius + 5.0f)
+                {
+                    if (CanSendNetwork && !session.IsBot && session.PeerId != 0L &&
+                        (!_lastBoundaryWarnTime.TryGetValue(session.SteamId, out float lastWarn) || (now - lastWarn) >= 3.0f))
+                    {
+                        _lastBoundaryWarnTime[session.SteamId] = now;
+                        SendReceiveChatSafe(
+                            session.PeerId,
+                            ChatChannel.System,
+                            "Runic Ward",
+                            0,
+                            $"You have reached the {owRadius:F0}m Open-World boundary — turn back!");
+                    }
+                    return;
+                }
+
+                if (!_lastBoundarySnapbackTime.TryGetValue(session.SteamId, out float lastSnap) || (now - lastSnap) >= 1.0f)
+                {
+                    _lastBoundarySnapbackTime[session.SteamId] = now;
+                    float safeX = session.LastSafeArenaY > 1f ? session.LastSafeArenaX : Settings.ArenaCenterX;
+                    float safeY = session.LastSafeArenaY > 1f ? session.LastSafeArenaY : elevationY + 1f;
+                    float safeZ = session.LastSafeArenaY > 1f ? session.LastSafeArenaZ : Settings.ArenaCenterZ;
+
+                    // Ensure snapback point itself lies safely inside the ward ring.
+                    float sdx = safeX - Settings.ArenaCenterX;
+                    float sdz = safeZ - Settings.ArenaCenterZ;
+                    float sDist = (float)Math.Sqrt(sdx * sdx + sdz * sdz);
+                    if (sDist > owRadius - 2f && sDist > 0.01f)
+                    {
+                        float pull = (owRadius - 3f) / sDist;
+                        safeX = Settings.ArenaCenterX + sdx * pull;
+                        safeZ = Settings.ArenaCenterZ + sdz * pull;
+                    }
+
+                    session.LastX = safeX;
+                    session.LastY = safeY;
+                    session.LastZ = safeZ;
+                    OnServerBoundarySnapbackRequested?.Invoke(session.SteamId, safeX, safeY, safeZ);
+
+                    if (CanSendNetwork && !session.IsBot && session.PeerId != 0L)
+                    {
+                        SendTeleportToSpawnSafe(session.PeerId, safeX, safeY, safeZ, 0f);
+                        SendReceiveChatSafe(
+                            session.PeerId,
+                            ChatChannel.System,
+                            "Runic Ward",
+                            0,
+                            "Returned inside the Runic Ward arena boundary.");
+                    }
+                }
+                return;
+            }
+
+            // 3. Standard Sky / Grounded Floor Tracking & Void Kill Plane
+            bool isSkyAltitude = elevationY >= 5000f;
+            float safeMinY = isSkyAltitude ? (elevationY - 12f) : (elevationY - 45f);
+            if (y >= safeMinY)
+            {
+                if (!isSkyAltitude || IsPositionSupportedByActiveArenaFloor(x, y, z))
                 {
                     session.LastSafeArenaX = x;
                     session.LastSafeArenaY = y;
@@ -5724,7 +5930,10 @@ namespace ValheimTTT.Server
                 return;
             }
 
-            if (!session.IsAlive || y >= elevationY - TttConstants.VoidKillPlaneOffset)
+            float voidKillY = isSkyAltitude
+                ? (elevationY - TttConstants.VoidKillPlaneOffset)
+                : Math.Min(elevationY - 60f, -20f);
+            if (!session.IsAlive || y >= voidKillY)
             {
                 return;
             }
@@ -5741,7 +5950,7 @@ namespace ValheimTTT.Server
             else if (CurrentPhase == RoundPhase.Active)
             {
                 ulong killerSteamId = 0UL;
-                string weapon = "Fell from Sky Arena";
+                string weapon = isSkyAltitude ? "Fell from Sky Arena" : "Fell into Abyss";
                 float dist = 0f;
 
                 if (session.LastDamagedBySteamId != 0UL &&
@@ -5830,7 +6039,8 @@ namespace ValheimTTT.Server
                 MaxRoundsPerArena = MapRotation.RoundsPerArena,
                 ActiveMode = ActiveGameMode,
                 ActiveMutators = ActiveMutators,
-                PresetLabel = BuildCurrentConfigSnapshot().PresetLabel
+                PresetLabel = BuildCurrentConfigSnapshot().PresetLabel,
+                BoundaryRadius = Settings.ActiveOpenWorldRadius
             };
         }
 
@@ -6012,9 +6222,25 @@ namespace ValheimTTT.Server
             {
                 Settings.ActiveArenaName = cfg.ActiveArenaName.Value;
             }
-            Settings.ArenaCenterX = cfg.ArenaCenterX.Value;
-            Settings.ArenaCenterZ = cfg.ArenaCenterZ.Value;
-            Settings.ArenaElevationY = cfg.ArenaElevationY.Value;
+            Settings.ArenaPlacementMode = cfg.ArenaPlacementMode.Value;
+            Settings.OpenWorldBoundaryRadius = cfg.OpenWorldBoundaryRadius.Value;
+
+            if (TryGetLoadedArenaRuntimeOriginSafe(out float activeCx, out float activeCy, out float activeCz, out float activeRadius) &&
+                (!string.Equals(cfg.ArenaPlacementMode.Value, "SkyPlatform", StringComparison.OrdinalIgnoreCase) ||
+                 activeRadius > 0.1f))
+            {
+                Settings.ArenaCenterX = activeCx;
+                Settings.ArenaElevationY = activeCy;
+                Settings.ArenaCenterZ = activeCz;
+                Settings.ActiveOpenWorldRadius = activeRadius;
+            }
+            else
+            {
+                Settings.ArenaCenterX = cfg.ArenaCenterX.Value;
+                Settings.ArenaCenterZ = cfg.ArenaCenterZ.Value;
+                Settings.ArenaElevationY = cfg.ArenaElevationY.Value;
+                Settings.ActiveOpenWorldRadius = 0f;
+            }
             Settings.ArenaRotation = cfg.ArenaRotation.Value;
             Settings.RoundsPerArena = cfg.RoundsPerArena.Value;
             Settings.EnableMapVote = cfg.EnableMapVote.Value;
@@ -6534,6 +6760,16 @@ namespace ValheimTTT.Server
         }
 
         [MethodImpl(MethodImplOptions.NoInlining)]
+        private static void SendTeleportToSpawnSafe(long peerId, float x, float y, float z, float yaw) =>
+            UnicastRpcBus.SendTeleportToSpawn(peerId, x, y, z, yaw);
+
+        [MethodImpl(MethodImplOptions.NoInlining)]
+        private static bool TryGetLoadedArenaRuntimeOriginSafe(out float cx, out float cy, out float cz, out float boundaryRadius)
+        {
+            return ValheimTTT.Arena.SkyArenaManager.Instance.TryGetActiveRuntimeOrigin(out cx, out cy, out cz, out boundaryRadius);
+        }
+
+        [MethodImpl(MethodImplOptions.NoInlining)]
         private static void SendArenaSyncSafe(long peerId, ArenaSyncPacket pkt) =>
             UnicastRpcBus.SendArenaSync(peerId, pkt);
 
@@ -6590,8 +6826,13 @@ namespace ValheimTTT.Server
             UnicastRpcBus.SendSyncDeployedObjectAll(uid, itemId, x, y, z, stateFlag);
 
         [MethodImpl(MethodImplOptions.NoInlining)]
-        private static void ResetServerReferencePositionSafe() =>
-            ZNet.instance?.SetReferencePosition(Vector3.zero);
+        private static void ResetServerReferencePositionSafe()
+        {
+            if (Jotunn.Managers.GUIManager.IsHeadless() || Player.m_localPlayer == null)
+            {
+                ZNet.instance?.SetReferencePosition(Vector3.zero);
+            }
+        }
 
         [MethodImpl(MethodImplOptions.NoInlining)]
         private static void SendBotSyncAllSafe(IReadOnlyList<BotSyncEntry> bots) =>
@@ -8073,6 +8314,11 @@ namespace ValheimTTT.Server
                     out float cz) ||
                 def == null ||
                 def.Pieces.Count == 0)
+            {
+                return true;
+            }
+
+            if (ValheimTTT.Arena.TttGroundedSiteLocator.IsOpenWorldArenaName(def.Name) || cy < 5000f)
             {
                 return true;
             }

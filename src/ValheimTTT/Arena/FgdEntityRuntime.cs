@@ -312,12 +312,16 @@ namespace ValheimTTT.Arena
                 arenaName = "FjordKeep";
             }
 
-            float centerX = TttConfig.Instance != null ? TttConfig.Instance.ArenaCenterX.Value : 0f;
-            float elevationY = TttConfig.Instance != null ? TttConfig.Instance.ArenaElevationY.Value : TttConstants.ArenaElevationY;
-            float centerZ = TttConfig.Instance != null ? TttConfig.Instance.ArenaCenterZ.Value : 0f;
+            float configCenterX = TttConfig.Instance != null ? TttConfig.Instance.ArenaCenterX.Value : 0f;
+            float configElevationY = TttConfig.Instance != null ? TttConfig.Instance.ArenaElevationY.Value : TttConstants.ArenaElevationY;
+            float configCenterZ = TttConfig.Instance != null ? TttConfig.Instance.ArenaCenterZ.Value : 0f;
 
-            SkyArenaManager.Instance.EnsureArenaLoaded(arenaName, centerX, elevationY, centerZ);
+            SkyArenaManager.Instance.EnsureArenaLoaded(arenaName, configCenterX, configElevationY, configCenterZ);
+            (float centerX, float elevationY, float centerZ) = SkyArenaManager.Instance.GetArenaCenter();
+            float boundaryRadius = SkyArenaManager.Instance.ActiveBoundaryRadius;
+
             RestoreAllDestroyedTrapPieces();
+            RoundStateMachine.Instance.ClearOpenTrapdoors();
             SkyArenaManager.Instance.RespawnAllMissingTaggedPieces();
             ZdoRoundCleaner.Instance.CleanupDynamicRoundZdos(centerX, elevationY, centerZ);
             _cachedTesterLightsByTag.Clear();
@@ -336,7 +340,8 @@ namespace ValheimTTT.Arena
                 MaxRoundsPerArena = mapRotation.RoundsPerArena,
                 ActiveMode = RoundStateMachine.Instance.ActiveGameMode,
                 ActiveMutators = RoundStateMachine.Instance.ActiveMutators,
-                PresetLabel = TttEffectiveConfig.Current.PresetLabel
+                PresetLabel = TttEffectiveConfig.Current.PresetLabel,
+                BoundaryRadius = boundaryRadius
             });
 
             SpawnRoundLoot(roundId);
@@ -596,7 +601,7 @@ namespace ValheimTTT.Arena
             switch (button.Action)
             {
                 case TraitorButtonAction.TrapdoorDrop:
-                    TriggerReplicatedTrapdoorDrop(button);
+                    TriggerReplicatedTrapdoorDrop(activatorSteamId, button);
                     break;
                 case TraitorButtonAction.PoisonVentBurst:
                     TriggerPoisonVentBurst(activatorSteamId, button);
@@ -617,7 +622,7 @@ namespace ValheimTTT.Arena
         /// Destroys matching tagged trapdoor floor ZDOs via ZDOMan.DestroyZDO so every remote client
         /// immediately drops through the opened hole (wood_floor lacks ZSyncTransform).
         /// </summary>
-        private void TriggerReplicatedTrapdoorDrop(TraitorButtonDef button)
+        private void TriggerReplicatedTrapdoorDrop(ulong activatorSteamId, TraitorButtonDef button)
         {
             if (ZDOMan.instance == null || ZNet.instance == null) return;
 
@@ -646,6 +651,11 @@ namespace ValheimTTT.Arena
 
             Vector3 wakeCenter = ResolveTrapWorldPosition(targetTag, new Vector3(button.PosX, button.PosY, button.PosZ));
             List<Vector3>? wakePositions = null;
+            float trapMinX = float.PositiveInfinity;
+            float trapMaxX = float.NegativeInfinity;
+            float trapMinZ = float.PositiveInfinity;
+            float trapMaxZ = float.NegativeInfinity;
+            float trapSurfaceY = wakeCenter.y;
             if (toDestroy.Count > 0)
             {
                 wakePositions = new List<Vector3>(toDestroy.Count);
@@ -657,16 +667,38 @@ namespace ValheimTTT.Arena
                         Vector3 zPos = toDestroy[i].GetPosition();
                         wakePositions.Add(zPos);
                         sum += zPos;
+                        if (zPos.x < trapMinX) trapMinX = zPos.x;
+                        if (zPos.x > trapMaxX) trapMaxX = zPos.x;
+                        if (zPos.z < trapMinZ) trapMinZ = zPos.z;
+                        if (zPos.z > trapMaxZ) trapMaxZ = zPos.z;
+                        trapSurfaceY = zPos.y;
                     }
                 }
 
                 if (wakePositions.Count > 0)
                 {
                     wakeCenter = sum / wakePositions.Count;
+                    trapSurfaceY = wakeCenter.y;
                 }
             }
 
             DestroyArenaZdosForTrap(toDestroy);
+            if (!float.IsInfinity(trapMinX))
+            {
+                float worldNow = ZNet.instance != null ? (float)ZNet.instance.GetTimeSeconds() : Time.time;
+                string trapKey = !string.IsNullOrWhiteSpace(targetTag) ? targetTag : ("trapdoor_btn_" + button.ButtonId);
+                string trapLabel = string.IsNullOrWhiteSpace(button.Label) ? "Trapdoor Shaft" : button.Label;
+                RoundStateMachine.Instance.RegisterOpenTrapdoor(
+                    trapKey,
+                    trapMinX - 1.1f,
+                    trapMaxX + 1.1f,
+                    trapSurfaceY,
+                    trapMinZ - 1.1f,
+                    trapMaxZ + 1.1f,
+                    worldNow + TrapdoorAutoRestoreSeconds,
+                    activatorSteamId,
+                    trapLabel);
+            }
             TttCorpseComponent.WakeCorpsesNear(wakeCenter, 4.0f);
             if (wakePositions != null)
             {
@@ -811,6 +843,7 @@ namespace ValheimTTT.Arena
 
         private void RestoreAllDestroyedTrapPieces()
         {
+            RoundStateMachine.Instance.ClearOpenTrapdoors();
             if (_destroyedTrapTagsToRestore.Count == 0) return;
 
             var tags = new List<string>(_destroyedTrapTagsToRestore.Keys);
@@ -1431,6 +1464,7 @@ namespace ValheimTTT.Arena
             {
                 string tag = readyToRestore[i];
                 _destroyedTrapTagsToRestore.Remove(tag);
+                RoundStateMachine.Instance.CloseOpenTrapdoor(tag);
                 SkyArenaManager.Instance.RespawnPiecesByTrapTag(tag);
             }
         }

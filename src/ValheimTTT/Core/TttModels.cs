@@ -441,6 +441,7 @@ namespace ValheimTTT.Core
         public TttGameMode ActiveMode { get; set; } = TttGameMode.ClassicTtt;
         public RoundMutator ActiveMutators { get; set; } = RoundMutator.None;
         public string PresetLabel { get; set; } = "Classic";
+        public float BoundaryRadius { get; set; }
         public List<string> ModeVoteCandidates { get; set; } = new List<string>();
         public int[] ModeVoteTallies { get; set; } = Array.Empty<int>();
     }

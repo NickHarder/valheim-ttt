@@ -180,11 +180,23 @@ namespace ValheimTTT.Server
 
             _ = new Terminal.ConsoleCommand(
                 "ttt_map",
-                "Switch active ValheimTTT sky arena and start Prep (ttt_map <arenaName>). Admin only.",
+                "Switch active ValheimTTT arena and start Prep (ttt_map <arenaName>). Admin only.",
                 args =>
                 {
                     string arg1 = args.Length >= 2 ? args[1] : string.Empty;
                     DispatchCommandFromConsole(args.Context, AdminCommandType.SetMap, arg1, string.Empty);
+                },
+                isCheat: false,
+                isNetwork: false,
+                onlyServer: false);
+
+            _ = new Terminal.ConsoleCommand(
+                "ttt_here",
+                "Start an Open-World TTT match anchored at your current ground position (ttt_here [radius]). Admin only.",
+                args =>
+                {
+                    string radiusArg = args.Length >= 2 ? args[1] : string.Empty;
+                    DispatchCommandFromConsole(args.Context, AdminCommandType.SetMap, ValheimTTT.Arena.TttGroundedSiteLocator.OpenWorldHere, radiusArg);
                 },
                 isCheat: false,
                 isNetwork: false,
@@ -371,7 +383,7 @@ namespace ValheimTTT.Server
             if (isHelpCommand)
             {
                 reply?.Invoke(
-                    "TTT commands: /ttt menu | enable | disable | stop | start | bots <n> | preset <p> | mode <m> | mutator <m> | map <name> | forcerole <role> [player] | eclipse | round <restart|end|pause|resume> | config <list|get|set|reload|reset> | profile <save|load|list|reset> [name]");
+                    "TTT commands: /ttt menu | enable | disable | stop | start | here [radius] | bots <n> | preset <p> | mode <m> | mutator <m> | map <name> | forcerole <role> [player] | eclipse | round <restart|end|pause|resume> | config <list|get|set|reload|reset> | profile <save|load|list|reset> [name]");
                 return true;
             }
 
@@ -525,6 +537,13 @@ namespace ValheimTTT.Server
                 case "map":
                     cmd = AdminCommandType.SetMap;
                     arg1 = firstArg;
+                    arg2 = secondArg;
+                    return true;
+
+                case "here":
+                    cmd = AdminCommandType.SetMap;
+                    arg1 = ValheimTTT.Arena.TttGroundedSiteLocator.OpenWorldHere;
+                    arg2 = firstArg;
                     return true;
 
                 case "round":
@@ -600,7 +619,9 @@ namespace ValheimTTT.Server
                     localSteamId,
                     cmd,
                     arg1,
-                    arg2);
+                    arg2,
+                    botManager: null,
+                    anchorPos: (pos.x, pos.y, pos.z));
                 reply?.Invoke(msg);
                 return;
             }
@@ -646,7 +667,9 @@ namespace ValheimTTT.Server
                     localSteamId,
                     cmd,
                     arg1,
-                    arg2);
+                    arg2,
+                    botManager: null,
+                    anchorPos: (pos.x, pos.y, pos.z));
                 context?.AddString($"[ValheimTTT] {msg}");
                 if (!IsDedicatedOrHeadlessSafe(znet))
                 {
@@ -711,13 +734,15 @@ namespace ValheimTTT.Server
                 senderSteamId,
                 cmd,
                 arg1,
-                arg2);
+                arg2,
+                botManager: null,
+                anchorPos: (x, y, z));
 
             SendAdminReplySafe(senderPeerId, message);
         }
 
         /// <summary>
-        /// Pure-C# server execution core for /ttt_bots, /ttt_clearbots, /ttt_map, /ttt_forcerole, and /ttt_addcredits.
+        /// Pure-C# server execution core for /ttt_bots, /ttt_clearbots, /ttt_map, /ttt_here, /ttt_forcerole, and /ttt_addcredits.
         /// Directly callable from net8.0 xUnit tests.
         /// </summary>
         internal static (bool Success, string Message) ExecuteServerAdminCommandCore(
@@ -726,7 +751,8 @@ namespace ValheimTTT.Server
             AdminCommandType cmd,
             string arg1,
             string arg2,
-            TttBotManager? botManager = null)
+            TttBotManager? botManager = null,
+            (float x, float y, float z)? anchorPos = null)
         {
             if (fsm == null)
             {
@@ -768,6 +794,45 @@ namespace ValheimTTT.Server
                     if (string.IsNullOrWhiteSpace(safeArg1))
                     {
                         return (false, "Usage: ttt_map <arenaName>");
+                    }
+
+                    if (string.Equals(safeArg1, ValheimTTT.Arena.TttGroundedSiteLocator.OpenWorldHere, StringComparison.OrdinalIgnoreCase))
+                    {
+                        float? parsedRadius = null;
+                        if (!string.IsNullOrWhiteSpace(safeArg2))
+                        {
+                            if (!float.TryParse(safeArg2, NumberStyles.Float, CultureInfo.InvariantCulture, out float rawRadius) ||
+                                float.IsNaN(rawRadius) || float.IsInfinity(rawRadius))
+                            {
+                                return (false, "Usage: ttt_here [radius 35-120]");
+                            }
+
+                            parsedRadius = Math.Max(
+                                ValheimTTT.Arena.TttGroundedSiteLocator.MinOpenWorldBoundaryRadius,
+                                Math.Min(ValheimTTT.Arena.TttGroundedSiteLocator.MaxOpenWorldBoundaryRadius, rawRadius));
+                        }
+
+                        float effectiveRadius = parsedRadius ?? fsm.Settings.OpenWorldBoundaryRadius;
+                        fsm.Settings.OpenWorldBoundaryRadius = effectiveRadius;
+                        fsm.Settings.ActiveOpenWorldRadius = effectiveRadius;
+
+                        if (anchorPos.HasValue)
+                        {
+                            fsm.Settings.ArenaCenterX = anchorPos.Value.x;
+                            fsm.Settings.ArenaElevationY = anchorPos.Value.y;
+                            fsm.Settings.ArenaCenterZ = anchorPos.Value.z;
+                            if (RoundStateMachine.IsValheimAssemblyAvailable())
+                            {
+                                SetOpenWorldHereAnchorSafe(anchorPos.Value.x, anchorPos.Value.y, anchorPos.Value.z, parsedRadius);
+                            }
+                        }
+
+                        if (!fsm.ForceSwitchArenaAndStartPrep(ValheimTTT.Arena.TttGroundedSiteLocator.OpenWorldHere))
+                        {
+                            return (false, "Failed to start OpenWorldHere arena.");
+                        }
+
+                        return (true, $"Started Open-World TTT here (radius {effectiveRadius:F0}m) and entered Prep.");
                     }
 
                     if (!fsm.ForceSwitchArenaAndStartPrep(safeArg1))
@@ -1697,6 +1762,17 @@ namespace ValheimTTT.Server
             }
 
             return false;
+        }
+
+        [MethodImpl(MethodImplOptions.NoInlining)]
+        private static void SetOpenWorldHereAnchorSafe(float x, float y, float z, float? radius)
+        {
+            ValheimTTT.Arena.SkyArenaManager.Instance.SetOpenWorldHereAnchor(x, y, z, radius);
+            if (radius.HasValue && TttConfig.Instance != null)
+            {
+                TttConfig.Instance.OpenWorldBoundaryRadius.Value = radius.Value;
+                try { TttConfig.Instance.ConfigFile.Save(); } catch { }
+            }
         }
 
         [MethodImpl(MethodImplOptions.NoInlining)]

@@ -16,14 +16,30 @@ namespace ValheimTTT.Arena
         public static SkyArenaManager Instance { get; } = new SkyArenaManager();
 
         private const float SkyArenaMinY = 5000f;
+        private const float InteriorFoliageSweepIntervalSeconds = 1.0f;
 
         private ArenaDefinition? _activeArena;
         private float _centerX;
         private float _elevationY = TttConstants.ArenaElevationY;
         private float _centerZ;
+        private float _activeBoundaryRadius;
+        private bool _isOpenWorldActive;
+        private bool _hasOpenWorldHereAnchor;
+        private float _openWorldHereX;
+        private float _openWorldHereY;
+        private float _openWorldHereZ;
+        private float? _openWorldHereRadiusOverride;
         private string _loadedArenaKey = string.Empty;
         private readonly List<(float x, float y, float z, float yaw)> _worldSpawns = new List<(float x, float y, float z, float yaw)>();
         private readonly Dictionary<string, List<ZDOID>> _taggedArenaZdos = new Dictionary<string, List<ZDOID>>(StringComparer.OrdinalIgnoreCase);
+        private readonly List<GameObject> _suppressedWorldVisuals = new List<GameObject>();
+        private readonly HashSet<int> _suppressedVisualInstanceIds = new HashSet<int>();
+        private float _nextFoliageSweepTime;
+        private GameObject? _wardRingObject;
+        private LineRenderer? _wardRingRenderer;
+        private float _wardRingCenterX;
+        private float _wardRingCenterZ;
+        private float _wardRingRadius;
         private static readonly Dictionary<GameObject, (bool hasSmoke, bool hasFireplace)> _prefabLightCache = new Dictionary<GameObject, (bool hasSmoke, bool hasFireplace)>();
         private bool _taggedIndexHydrated;
         private static bool _forcedClearSkyEnv;
@@ -44,6 +60,86 @@ namespace ValheimTTT.Arena
 
         public ArenaDefinition? ActiveArena => _activeArena;
         public bool IsArenaLoaded => _activeArena != null;
+        public float ActiveBoundaryRadius => _activeBoundaryRadius;
+        public bool IsOpenWorldActive => _isOpenWorldActive;
+
+        public void SetOpenWorldHereAnchor(float x, float y, float z, float? radius = null)
+        {
+            _hasOpenWorldHereAnchor = true;
+            _openWorldHereX = x;
+            _openWorldHereY = y;
+            _openWorldHereZ = z;
+            if (radius.HasValue && !float.IsNaN(radius.Value) && !float.IsInfinity(radius.Value))
+            {
+                _openWorldHereRadiusOverride = Math.Max(
+                    TttGroundedSiteLocator.MinOpenWorldBoundaryRadius,
+                    Math.Min(TttGroundedSiteLocator.MaxOpenWorldBoundaryRadius, radius.Value));
+            }
+            else
+            {
+                _openWorldHereRadiusOverride = null;
+            }
+
+            _loadedArenaKey = string.Empty;
+        }
+
+        public bool TryGetActiveRuntimeOrigin(out float cx, out float cy, out float cz, out float boundaryRadius)
+        {
+            if (_activeArena != null)
+            {
+                cx = _centerX;
+                cy = _elevationY;
+                cz = _centerZ;
+                boundaryRadius = _activeBoundaryRadius;
+                return true;
+            }
+
+            cx = 0f;
+            cy = TttConstants.ArenaElevationY;
+            cz = 0f;
+            boundaryRadius = 0f;
+            return false;
+        }
+
+        public static bool IsPointInsideArenaBounds(
+            float px,
+            float py,
+            float pz,
+            float cx,
+            float cy,
+            float cz,
+            float boundaryRadius)
+        {
+            if (cy >= SkyArenaMinY)
+            {
+                if (py >= SkyArenaMinY)
+                {
+                    return true;
+                }
+
+                float sdx = px - cx;
+                float sdz = pz - cz;
+                return (sdx * sdx + sdz * sdz) <= 180f * 180f && Math.Abs(py - cy) <= 120f;
+            }
+
+            float radius = boundaryRadius > 1f ? (boundaryRadius + 18f) : 110f;
+            float dx = px - cx;
+            float dz = pz - cz;
+            return (dx * dx + dz * dz) <= (radius * radius) && Math.Abs(py - cy) <= 90f;
+        }
+
+        public bool IsInsideActiveArenaBounds(Vector3 pos)
+        {
+            if (_activeArena == null)
+            {
+                return pos.y >= SkyArenaMinY;
+            }
+
+            return IsPointInsideArenaBounds(
+                pos.x, pos.y, pos.z,
+                _centerX, _elevationY, _centerZ,
+                _activeBoundaryRadius);
+        }
 
         public void EnsureSubscribed()
         {
@@ -74,16 +170,46 @@ namespace ValheimTTT.Arena
             _clientActiveMode = pkt.ActiveMode;
             _clientActiveMutators = pkt.ActiveMutators;
 
-            if (_activeArena != null &&
-                string.Equals(_activeArena.Name, pkt.ArenaName, StringComparison.OrdinalIgnoreCase) &&
-                Math.Abs(_centerX - pkt.CenterX) < 0.01f &&
-                Math.Abs(_elevationY - pkt.ElevationY) < 0.01f &&
-                Math.Abs(_centerZ - pkt.CenterZ) < 0.01f)
+            bool pktOpenWorld = TttGroundedSiteLocator.IsOpenWorldArenaName(pkt.ArenaName) || pkt.BoundaryRadius > 0.1f;
+            float pktRadius = pktOpenWorld
+                ? (pkt.BoundaryRadius > 1f ? pkt.BoundaryRadius : TttGroundedSiteLocator.DefaultOpenWorldBoundaryRadius)
+                : 0f;
+
+            bool unchanged = _activeArena != null &&
+                             string.Equals(_activeArena.Name, pkt.ArenaName, StringComparison.OrdinalIgnoreCase) &&
+                             Math.Abs(_centerX - pkt.CenterX) < 0.01f &&
+                             Math.Abs(_elevationY - pkt.ElevationY) < 0.01f &&
+                             Math.Abs(_centerZ - pkt.CenterZ) < 0.01f &&
+                             Math.Abs(_activeBoundaryRadius - pktRadius) < 0.01f;
+
+            if (!unchanged)
             {
-                return;
+                if (ZNet.instance == null || !ZNet.instance.IsServer())
+                {
+                    PopulateArenaMetadata(pkt.ArenaName, pkt.CenterX, pkt.ElevationY, pkt.CenterZ);
+                }
+
+                _centerX = pkt.CenterX;
+                _elevationY = pkt.ElevationY;
+                _centerZ = pkt.CenterZ;
+                _isOpenWorldActive = pktOpenWorld;
+                _activeBoundaryRadius = pktRadius;
+
+                if (!pktOpenWorld &&
+                    pkt.ElevationY < SkyArenaMinY &&
+                    _activeArena != null &&
+                    !TttGroundedSiteLocator.IsOceanFjordArena(_activeArena.Name))
+                {
+                    RestoreSuppressedWorldVisuals();
+                    SuppressOverlappingWorldVisualsIncremental(_activeArena, _centerX, _centerZ);
+                }
+                else
+                {
+                    RestoreSuppressedWorldVisuals();
+                }
             }
 
-            PopulateArenaMetadata(pkt.ArenaName, pkt.CenterX, pkt.ElevationY, pkt.CenterZ);
+            RefreshRunicWardPerimeterRing();
         }
 
         private static void HandleClientRoundState(RoundStatePacket pkt)
@@ -125,8 +251,15 @@ namespace ValheimTTT.Arena
 
         public void ResetSessionState()
         {
+            RestoreSuppressedWorldVisuals();
+            DestroyRunicWardPerimeterRing();
+            TttGroundedSiteLocator.ClearCache();
             _activeArena = null;
             _loadedArenaKey = string.Empty;
+            _activeBoundaryRadius = 0f;
+            _isOpenWorldActive = false;
+            _hasOpenWorldHereAnchor = false;
+            _openWorldHereRadiusOverride = null;
             _worldSpawns.Clear();
             _taggedArenaZdos.Clear();
             _taggedIndexHydrated = false;
@@ -162,23 +295,108 @@ namespace ValheimTTT.Arena
         public void EnsureArenaLoaded(string arenaName, float centerX, float elevationY, float centerZ)
         {
             EnsureSubscribed();
-            ArenaDefinition definition = PopulateArenaMetadata(arenaName, centerX, elevationY, centerZ);
+
+            string requestedName = string.IsNullOrWhiteSpace(arenaName) ? "FjordKeep" : arenaName.Trim();
+            string placementMode = TttGroundedSiteLocator.NormalizePlacementMode(TttConfig.Instance?.ArenaPlacementMode.Value);
+            bool explicitOpenWorld = TttGroundedSiteLocator.IsOpenWorldArenaName(requestedName);
+            bool useOpenWorld = explicitOpenWorld ||
+                                string.Equals(placementMode, TttGroundedSiteLocator.PlacementModeOpenWorld, StringComparison.OrdinalIgnoreCase);
+            bool useGrounded = !useOpenWorld &&
+                               string.Equals(placementMode, TttGroundedSiteLocator.PlacementModeGrounded, StringComparison.OrdinalIgnoreCase);
 
             if (ZNet.instance == null || !ZNet.instance.IsServer() || ZNetScene.instance == null)
             {
+                PopulateArenaMetadata(requestedName, centerX, elevationY, centerZ);
+                _isOpenWorldActive = explicitOpenWorld;
+                _activeBoundaryRadius = explicitOpenWorld
+                    ? (TttConfig.Instance?.OpenWorldBoundaryRadius.Value ?? TttGroundedSiteLocator.DefaultOpenWorldBoundaryRadius)
+                    : 0f;
                 return;
             }
 
-            if (ZNet.instance.IsDedicated() || GUIManager.IsHeadless())
+            float resolvedX = centerX;
+            float resolvedY = elevationY;
+            float resolvedZ = centerZ;
+            float boundaryRadius = 0f;
+            bool isOceanFjord = false;
+            ArenaDefinition definition;
+
+            if (useOpenWorld)
             {
-                ZNet.instance.SetReferencePosition(new Vector3(centerX, elevationY, centerZ));
+                string owName = explicitOpenWorld
+                    ? requestedName
+                    : (_hasOpenWorldHereAnchor ? TttGroundedSiteLocator.OpenWorldHere : TttGroundedSiteLocator.OpenWorldMeadowsVillage);
+
+                float cfgRadius = TttConfig.Instance != null
+                    ? TttConfig.Instance.OpenWorldBoundaryRadius.Value
+                    : TttGroundedSiteLocator.DefaultOpenWorldBoundaryRadius;
+                boundaryRadius = Math.Max(
+                    TttGroundedSiteLocator.MinOpenWorldBoundaryRadius,
+                    Math.Min(TttGroundedSiteLocator.MaxOpenWorldBoundaryRadius, _openWorldHereRadiusOverride ?? cfgRadius));
+
+                ResolveOpenWorldAnchor(owName, centerX, centerZ, out string effectiveOwName, out resolvedX, out resolvedY, out resolvedZ);
+                TttGroundedSiteLocator.PokeZonesAndSampleFootprint(resolvedX, resolvedZ, null, out _, out float waterLevel);
+                float groundCenterY = TttGroundedSiteLocator.SampleLiveGroundHeight(resolvedX, resolvedZ, resolvedY);
+                if (!string.Equals(effectiveOwName, TttGroundedSiteLocator.OpenWorldHere, StringComparison.OrdinalIgnoreCase) || resolvedY < waterLevel + 0.5f)
+                {
+                    resolvedY = Math.Max(waterLevel + 0.8f, groundCenterY);
+                }
+
+                definition = TttGroundedSiteLocator.BuildProceduralOpenWorldArena(
+                    effectiveOwName,
+                    resolvedX,
+                    resolvedY,
+                    resolvedZ,
+                    boundaryRadius,
+                    (wx, wz) => TttGroundedSiteLocator.SampleLiveGroundHeight(wx, wz, resolvedY),
+                    RaycastOpenWorldSurfaceY,
+                    waterLevel);
+
+                ApplyLoadedArenaDefinition(definition, resolvedX, resolvedY, resolvedZ, isOpenWorld: true, boundaryRadius: boundaryRadius);
+            }
+            else
+            {
+                definition = BlueprintArenaLoader.LoadArena(requestedName);
+                if (useGrounded && WorldGenerator.instance != null)
+                {
+                    if (TttGroundedSiteLocator.TryLocateGroundedSite(definition.Name, out GroundedSiteResult site))
+                    {
+                        resolvedX = site.CenterX;
+                        resolvedZ = site.CenterZ;
+                        isOceanFjord = site.IsOceanFjord;
+                    }
+
+                    TttGroundedSiteLocator.PokeZonesAndSampleFootprint(
+                        resolvedX,
+                        resolvedZ,
+                        definition,
+                        out float maxFootprintGroundY,
+                        out float waterLevel);
+
+                    float minPlayableRelY = TttGroundedSiteLocator.ComputeMinPlayableRelY(definition);
+                    resolvedY = TttGroundedSiteLocator.ComputePlinthElevationY(
+                        definition.Name,
+                        maxFootprintGroundY,
+                        minPlayableRelY,
+                        waterLevel);
+                }
+
+                ApplyLoadedArenaDefinition(definition, resolvedX, resolvedY, resolvedZ, isOpenWorld: false, boundaryRadius: 0f);
             }
 
-            string targetKey = $"{definition.Name}:{centerX:F1}:{elevationY:F1}:{centerZ:F1}";
-            if (_loadedArenaKey == targetKey && HasExistingArenaPiecesNear(centerX, elevationY, centerZ))
+            SyncResolvedOriginToServerSettings(resolvedX, resolvedY, resolvedZ, boundaryRadius);
+
+            if (GUIManager.IsHeadless() || Player.m_localPlayer == null)
+            {
+                ZNet.instance.SetReferencePosition(new Vector3(resolvedX, resolvedY, resolvedZ));
+            }
+
+            string targetKey = $"{definition.Name}:{resolvedX:F1}:{resolvedY:F1}:{resolvedZ:F1}:{boundaryRadius:F1}";
+            if (_loadedArenaKey == targetKey && HasExistingArenaPiecesNear(resolvedX, resolvedY, resolvedZ))
             {
                 HydrateTaggedArenaZdoIndexIfNeeded();
                 LockArenaPieces();
+                RefreshRunicWardPerimeterRing();
                 return;
             }
 
@@ -189,9 +407,57 @@ namespace ValheimTTT.Arena
                 clearedPrevious = true;
             }
 
-            if (clearedPrevious || !HasExistingArenaPiecesNear(centerX, elevationY, centerZ))
+            if (clearedPrevious || !HasExistingArenaPiecesNear(resolvedX, resolvedY, resolvedZ))
             {
-                SpawnArenaPieces(definition, centerX, elevationY, centerZ);
+                bool nonPersistent = resolvedY < SkyArenaMinY || useOpenWorld;
+                if (!useOpenWorld && resolvedY < SkyArenaMinY && !isOceanFjord)
+                {
+                    SuppressOverlappingWorldVisuals(definition, resolvedX, resolvedZ);
+                }
+
+                SpawnArenaPieces(definition, resolvedX, resolvedY, resolvedZ, nonPersistent);
+
+                if (!useOpenWorld && resolvedY < SkyArenaMinY)
+                {
+                    Vector3 origin = new Vector3(resolvedX, resolvedY, resolvedZ);
+                    List<BlueprintPieceDef> skirts = TttGroundedSiteLocator.ComputeFoundationSkirtPieces(
+                        definition,
+                        resolvedX,
+                        resolvedY,
+                        resolvedZ,
+                        (wx, wz) => TttGroundedSiteLocator.SampleLiveGroundHeight(wx, wz, resolvedY),
+                        isOceanFjord);
+                    for (int i = 0; i < skirts.Count; i++)
+                    {
+                        SpawnSinglePiece(skirts[i], origin, nonPersistent: true);
+                    }
+
+                    List<BlueprintPieceDef> trapShafts = TttGroundedSiteLocator.ComputeTrapdoorShaftPieces(
+                        definition,
+                        resolvedX,
+                        resolvedY,
+                        resolvedZ,
+                        (wx, wz) => TttGroundedSiteLocator.SampleLiveGroundHeight(wx, wz, resolvedY));
+                    for (int i = 0; i < trapShafts.Count; i++)
+                    {
+                        SpawnSinglePiece(trapShafts[i], origin, nonPersistent: true);
+                    }
+
+                    if (!isOceanFjord)
+                    {
+                        List<BlueprintPieceDef> entranceStairs = TttGroundedSiteLocator.ComputeExteriorEntranceStairPieces(
+                            definition,
+                            resolvedX,
+                            resolvedY,
+                            resolvedZ,
+                            (wx, wz) => TttGroundedSiteLocator.SampleLiveGroundHeight(wx, wz, resolvedY));
+                        for (int i = 0; i < entranceStairs.Count; i++)
+                        {
+                            SpawnSinglePiece(entranceStairs[i], origin, nonPersistent: true);
+                        }
+                    }
+                }
+
                 _taggedIndexHydrated = true;
             }
             else
@@ -201,6 +467,330 @@ namespace ValheimTTT.Arena
 
             _loadedArenaKey = targetKey;
             LockArenaPieces();
+            RefreshRunicWardPerimeterRing();
+        }
+
+        private void ApplyLoadedArenaDefinition(
+            ArenaDefinition definition,
+            float centerX,
+            float elevationY,
+            float centerZ,
+            bool isOpenWorld,
+            float boundaryRadius)
+        {
+            _activeArena = definition;
+            _centerX = centerX;
+            _elevationY = elevationY;
+            _centerZ = centerZ;
+            _isOpenWorldActive = isOpenWorld;
+            _activeBoundaryRadius = boundaryRadius;
+
+            _worldSpawns.Clear();
+            for (int i = 0; i < definition.PlayerSpawns.Count; i++)
+            {
+                ArenaSpawnDef sp = definition.PlayerSpawns[i];
+                _worldSpawns.Add((centerX + sp.X, elevationY + sp.Y, centerZ + sp.Z, sp.Yaw));
+            }
+
+            if (_worldSpawns.Count == 0)
+            {
+                _worldSpawns.Add((centerX, elevationY + 1.5f, centerZ, 0f));
+            }
+        }
+
+        private static void SyncResolvedOriginToServerSettings(float cx, float cy, float cz, float boundaryRadius)
+        {
+            ValheimTTT.Server.RoundStateMachine fsm = ValheimTTT.Server.RoundStateMachine.Instance;
+            if (fsm == null) return;
+            fsm.Settings.ArenaCenterX = cx;
+            fsm.Settings.ArenaElevationY = cy;
+            fsm.Settings.ArenaCenterZ = cz;
+            fsm.Settings.ActiveOpenWorldRadius = boundaryRadius;
+        }
+
+        private void ResolveOpenWorldAnchor(
+            string openWorldArenaName,
+            float fallbackX,
+            float fallbackZ,
+            out string effectiveOpenWorldName,
+            out float anchorX,
+            out float anchorY,
+            out float anchorZ)
+        {
+            effectiveOpenWorldName = openWorldArenaName;
+
+            if (string.Equals(openWorldArenaName, TttGroundedSiteLocator.OpenWorldHere, StringComparison.OrdinalIgnoreCase))
+            {
+                if (_hasOpenWorldHereAnchor)
+                {
+                    anchorX = _openWorldHereX;
+                    anchorY = _openWorldHereY;
+                    anchorZ = _openWorldHereZ;
+                    return;
+                }
+
+                if (Player.m_localPlayer != null)
+                {
+                    Vector3 lp = Player.m_localPlayer.transform.position;
+                    if (lp.y < SkyArenaMinY)
+                    {
+                        anchorX = lp.x;
+                        anchorY = lp.y;
+                        anchorZ = lp.z;
+                        return;
+                    }
+                }
+
+                if (ZNet.instance != null)
+                {
+                    List<ZNetPeer> peers = ZNet.instance.GetPeers();
+                    if (peers != null)
+                    {
+                        for (int i = 0; i < peers.Count; i++)
+                        {
+                            Vector3 rp = peers[i].m_refPos;
+                            if (rp.y < SkyArenaMinY && rp.sqrMagnitude > 1f)
+                            {
+                                anchorX = rp.x;
+                                anchorY = rp.y;
+                                anchorZ = rp.z;
+                                return;
+                            }
+                        }
+                    }
+                }
+            }
+
+            if (string.Equals(openWorldArenaName, TttGroundedSiteLocator.OpenWorldRealVillage, StringComparison.OrdinalIgnoreCase))
+            {
+                float refX = 0f;
+                float refZ = 0f;
+                if (Player.m_localPlayer != null && Player.m_localPlayer.transform.position.y < SkyArenaMinY)
+                {
+                    refX = Player.m_localPlayer.transform.position.x;
+                    refZ = Player.m_localPlayer.transform.position.z;
+                }
+
+                if (TttGroundedSiteLocator.TryLocateRealWorldVillage(out GroundedSiteResult villageSite, out string matchedPrefab, refX, refZ))
+                {
+                    anchorX = villageSite.CenterX;
+                    anchorY = villageSite.SampledGroundY;
+                    anchorZ = villageSite.CenterZ;
+                    Jotunn.Logger.LogInfo($"[ValheimTTT] Located real Valheim village '{matchedPrefab}' at ({anchorX:F0}, {anchorY:F1}, {anchorZ:F0}).");
+                    return;
+                }
+
+                Jotunn.Logger.LogWarning("[ValheimTTT] No unwarded vanilla Valheim village found; falling back to OpenWorldMeadowsVillage.");
+                effectiveOpenWorldName = TttGroundedSiteLocator.OpenWorldMeadowsVillage;
+            }
+
+            if (TttGroundedSiteLocator.TryLocateGroundedSite(effectiveOpenWorldName, out GroundedSiteResult scouted))
+            {
+                anchorX = scouted.CenterX;
+                anchorY = scouted.SampledGroundY;
+                anchorZ = scouted.CenterZ;
+                return;
+            }
+
+            anchorX = fallbackX;
+            anchorZ = fallbackZ;
+            anchorY = TttGroundedSiteLocator.SampleLiveGroundHeight(fallbackX, fallbackZ, TttGroundedSiteLocator.DefaultWaterLevelY + 4f);
+        }
+
+        private static float? RaycastOpenWorldSurfaceY(float worldX, float startY, float worldZ)
+        {
+            if (Physics.Raycast(
+                    new Vector3(worldX, startY, worldZ),
+                    Vector3.down,
+                    out RaycastHit hit,
+                    42f,
+                    Physics.DefaultRaycastLayers,
+                    QueryTriggerInteraction.Ignore))
+            {
+                return hit.point.y;
+            }
+
+            return null;
+        }
+
+        private void SuppressOverlappingWorldVisuals(ArenaDefinition arena, float originX, float originZ)
+        {
+            RestoreSuppressedWorldVisuals();
+            SuppressOverlappingWorldVisualsIncremental(arena, originX, originZ);
+        }
+
+        private void SuppressOverlappingWorldVisualsIncremental(ArenaDefinition arena, float originX, float originZ)
+        {
+            if (arena == null)
+            {
+                return;
+            }
+
+            TttGroundedSiteLocator.ComputeFootprintBounds(arena, out float minX, out float maxX, out float minZ, out float maxZ);
+            float worldMinX = originX + minX - 3.0f;
+            float worldMaxX = originX + maxX + 3.0f;
+            float worldMinZ = originZ + minZ - 3.0f;
+            float worldMaxZ = originZ + maxZ + 3.0f;
+
+            void TrySuppressComponent(Component comp)
+            {
+                if (comp == null || comp.gameObject == null || !comp.gameObject.activeSelf) return;
+                if (comp.GetComponentInParent<Player>() != null) return;
+
+                ZNetView nv = comp.GetComponentInParent<ZNetView>();
+                if (nv != null && nv.IsValid())
+                {
+                    ZDO? zdo = nv.GetZDO();
+                    if (zdo != null &&
+                        (zdo.GetBool(TttZdoKeys.ArenaPieceTag, false) ||
+                         zdo.GetInt(TttZdoKeys.RoundDynamicTag, 0) != 0 ||
+                         zdo.GetInt(TttZdoKeys.CorpseUid, 0) != 0))
+                    {
+                        return;
+                    }
+                }
+
+                Vector3 p = comp.transform.position;
+                if (p.x >= worldMinX && p.x <= worldMaxX && p.z >= worldMinZ && p.z <= worldMaxZ)
+                {
+                    GameObject go = comp.gameObject;
+                    go.SetActive(false);
+                    if (_suppressedVisualInstanceIds.Add(go.GetInstanceID()))
+                    {
+                        _suppressedWorldVisuals.Add(go);
+                    }
+                }
+            }
+
+            TreeBase[] trees = UnityEngine.Object.FindObjectsByType<TreeBase>(FindObjectsSortMode.None);
+            for (int i = 0; i < trees.Length; i++) TrySuppressComponent(trees[i]);
+
+            MineRock[] rocks = UnityEngine.Object.FindObjectsByType<MineRock>(FindObjectsSortMode.None);
+            for (int i = 0; i < rocks.Length; i++) TrySuppressComponent(rocks[i]);
+
+            MineRock5[] rocks5 = UnityEngine.Object.FindObjectsByType<MineRock5>(FindObjectsSortMode.None);
+            for (int i = 0; i < rocks5.Length; i++) TrySuppressComponent(rocks5[i]);
+
+            Destructible[] destructibles = UnityEngine.Object.FindObjectsByType<Destructible>(FindObjectsSortMode.None);
+            for (int i = 0; i < destructibles.Length; i++) TrySuppressComponent(destructibles[i]);
+        }
+
+        private void SweepInteriorFoliageIfDue()
+        {
+            if (!TttSessionGate.IsActiveSession ||
+                _activeArena == null ||
+                _isOpenWorldActive ||
+                _elevationY >= SkyArenaMinY ||
+                TttGroundedSiteLocator.IsOceanFjordArena(_activeArena.Name))
+            {
+                return;
+            }
+
+            float now = Time.unscaledTime;
+            if (now < _nextFoliageSweepTime)
+            {
+                return;
+            }
+
+            _nextFoliageSweepTime = now + InteriorFoliageSweepIntervalSeconds;
+            SuppressOverlappingWorldVisualsIncremental(_activeArena, _centerX, _centerZ);
+        }
+
+        private void RestoreSuppressedWorldVisuals()
+        {
+            for (int i = 0; i < _suppressedWorldVisuals.Count; i++)
+            {
+                GameObject go = _suppressedWorldVisuals[i];
+                if (go != null)
+                {
+                    go.SetActive(true);
+                }
+            }
+
+            _suppressedWorldVisuals.Clear();
+            _suppressedVisualInstanceIds.Clear();
+            _nextFoliageSweepTime = 0f;
+        }
+
+        private void RefreshRunicWardPerimeterRing()
+        {
+            if (GUIManager.IsHeadless() || (ZNet.instance != null && ZNet.instance.IsDedicated()))
+            {
+                return;
+            }
+
+            if (!_isOpenWorldActive || _activeBoundaryRadius < 10f)
+            {
+                DestroyRunicWardPerimeterRing();
+                return;
+            }
+
+            if (_wardRingObject != null &&
+                _wardRingRenderer != null &&
+                Math.Abs(_wardRingCenterX - _centerX) < 0.25f &&
+                Math.Abs(_wardRingCenterZ - _centerZ) < 0.25f &&
+                Math.Abs(_wardRingRadius - _activeBoundaryRadius) < 0.25f)
+            {
+                return;
+            }
+
+            DestroyRunicWardPerimeterRing();
+
+            const int segments = 72;
+            _wardRingObject = new GameObject("ValheimTTT_RunicWardPerimeterRing");
+            UnityEngine.Object.DontDestroyOnLoad(_wardRingObject);
+            LineRenderer lr = _wardRingObject.AddComponent<LineRenderer>();
+            lr.loop = true;
+            lr.useWorldSpace = true;
+            lr.positionCount = segments;
+            lr.startWidth = 0.22f;
+            lr.endWidth = 0.22f;
+            lr.shadowCastingMode = UnityEngine.Rendering.ShadowCastingMode.Off;
+            lr.receiveShadows = false;
+
+            Shader? shader = Shader.Find("Sprites/Default") ?? Shader.Find("Unlit/Color");
+            if (shader != null)
+            {
+                var mat = new Material(shader);
+                mat.color = new Color(0.28f, 0.85f, 1.0f, 0.42f);
+                lr.material = mat;
+            }
+
+            Color wardColor = new Color(0.28f, 0.85f, 1.0f, 0.42f);
+            lr.startColor = wardColor;
+            lr.endColor = wardColor;
+
+            float step = Mathf.PI * 2f / segments;
+            for (int i = 0; i < segments; i++)
+            {
+                float ang = i * step;
+                float wx = _centerX + Mathf.Cos(ang) * _activeBoundaryRadius;
+                float wz = _centerZ + Mathf.Sin(ang) * _activeBoundaryRadius;
+                float wy = TttGroundedSiteLocator.SampleLiveGroundHeight(wx, wz, _elevationY) + 0.65f;
+                lr.SetPosition(i, new Vector3(wx, wy, wz));
+            }
+
+            _wardRingRenderer = lr;
+            _wardRingCenterX = _centerX;
+            _wardRingCenterZ = _centerZ;
+            _wardRingRadius = _activeBoundaryRadius;
+        }
+
+        private void DestroyRunicWardPerimeterRing()
+        {
+            if (_wardRingRenderer != null && _wardRingRenderer.material != null)
+            {
+                UnityEngine.Object.Destroy(_wardRingRenderer.material);
+            }
+
+            if (_wardRingObject != null)
+            {
+                UnityEngine.Object.Destroy(_wardRingObject);
+            }
+
+            _wardRingObject = null;
+            _wardRingRenderer = null;
+            _wardRingRadius = 0f;
         }
 
         public void CollectTaggedArenaZdos(string tag, List<ZDO> results)
@@ -321,7 +911,7 @@ namespace ValheimTTT.Arena
                 return 0;
             }
 
-            if (ZNet.instance.IsDedicated() || GUIManager.IsHeadless())
+            if (GUIManager.IsHeadless() || Player.m_localPlayer == null)
             {
                 ZNet.instance.SetReferencePosition(new Vector3(centerX, elevationY, centerZ));
             }
@@ -589,18 +1179,18 @@ namespace ValheimTTT.Arena
             return total;
         }
 
-        private void SpawnArenaPieces(ArenaDefinition definition, float centerX, float elevationY, float centerZ)
+        private void SpawnArenaPieces(ArenaDefinition definition, float centerX, float elevationY, float centerZ, bool nonPersistent = false)
         {
             if (ZNetScene.instance == null) return;
 
             Vector3 origin = new Vector3(centerX, elevationY, centerZ);
             for (int i = 0; i < definition.Pieces.Count; i++)
             {
-                SpawnSinglePiece(definition.Pieces[i], origin);
+                SpawnSinglePiece(definition.Pieces[i], origin, nonPersistent);
             }
         }
 
-        private bool SpawnSinglePiece(BlueprintPieceDef pieceDef, Vector3 origin)
+        private bool SpawnSinglePiece(BlueprintPieceDef pieceDef, Vector3 origin, bool nonPersistent = false)
         {
             if (ZNetScene.instance == null || pieceDef == null) return false;
 
@@ -620,6 +1210,11 @@ namespace ValheimTTT.Arena
             ZNetView nview = instance.GetComponent<ZNetView>();
             if (nview != null)
             {
+                if (nonPersistent)
+                {
+                    nview.m_persistent = false;
+                }
+
                 if (hasCustomScale)
                 {
                     nview.m_syncInitialScale = true;
@@ -629,6 +1224,11 @@ namespace ValheimTTT.Arena
                 ZDO zdo = nview.GetZDO();
                 if (zdo != null)
                 {
+                    if (nonPersistent)
+                    {
+                        zdo.Persistent = false;
+                    }
+
                     if (hasCustomScale)
                     {
                         zdo.Set(ZDOVars.s_scaleHash, scale);
@@ -761,6 +1361,22 @@ namespace ValheimTTT.Arena
                 return ZNetScene.instance.GetPrefab("stone_floor");
             }
 
+            if (prefabName.Equals("wood_pole_log_4", StringComparison.OrdinalIgnoreCase))
+            {
+                return ZNetScene.instance.GetPrefab("wood_log_pole4")
+                    ?? ZNetScene.instance.GetPrefab("wood_pole2");
+            }
+
+            if (prefabName.Equals("blackmarble_2x2x2", StringComparison.OrdinalIgnoreCase))
+            {
+                return ZNetScene.instance.GetPrefab("stone_wall_4x2");
+            }
+
+            if (prefabName.Equals("stone_stair", StringComparison.OrdinalIgnoreCase))
+            {
+                return ZNetScene.instance.GetPrefab("wood_stair");
+            }
+
             return null!;
         }
 
@@ -789,6 +1405,7 @@ namespace ValheimTTT.Arena
 
         private void ClearExistingArenaPieces()
         {
+            RestoreSuppressedWorldVisuals();
             if (ZNet.instance == null || !ZNet.instance.IsServer() || ZDOMan.instance == null) return;
 
             var toRemove = new List<ZDO>();
@@ -816,7 +1433,9 @@ namespace ValheimTTT.Arena
 
                 zdo.SetOwner(sessionId);
 
-                if (ZNetScene.instance != null && ZNetScene.instance.m_instances.TryGetValue(zdo, out ZNetView view))
+                if (ZNetScene.instance != null &&
+                    ZNetScene.instance.m_instances != null &&
+                    ZNetScene.instance.m_instances.TryGetValue(zdo, out ZNetView view))
                 {
                     ZNetScene.instance.m_instances.Remove(zdo);
                     if (view != null)
@@ -885,6 +1504,11 @@ namespace ValheimTTT.Arena
                 return false;
             }
 
+            if (Instance.IsArenaLoaded && Instance.GetArenaCenter().y < SkyArenaMinY)
+            {
+                return false;
+            }
+
             if (Player.m_localPlayer != null && Player.m_localPlayer.transform.position.y >= SkyArenaMinY)
             {
                 return true;
@@ -892,6 +1516,37 @@ namespace ValheimTTT.Arena
 
             Camera mainCam = Utils.GetMainCamera();
             if (mainCam != null && mainCam.transform.position.y >= SkyArenaMinY)
+            {
+                return true;
+            }
+
+            return false;
+        }
+
+        internal static bool IsViewerInActiveArena()
+        {
+            if ((ZNet.instance != null && ZNet.instance.IsDedicated()) || GUIManager.IsHeadless())
+            {
+                return false;
+            }
+
+            if (IsViewerInSkyArena())
+            {
+                return true;
+            }
+
+            if (!Instance.IsArenaLoaded)
+            {
+                return false;
+            }
+
+            if (Player.m_localPlayer != null && Instance.IsInsideActiveArenaBounds(Player.m_localPlayer.transform.position))
+            {
+                return true;
+            }
+
+            Camera mainCam = Utils.GetMainCamera();
+            if (mainCam != null && Instance.IsInsideActiveArenaBounds(mainCam.transform.position))
             {
                 return true;
             }
@@ -961,7 +1616,15 @@ namespace ValheimTTT.Arena
         private static bool WearNTear_Damage_Prefix(WearNTear __instance)
         {
             if (!TttSessionGate.IsActiveOrHeadlessTest) return true;
-            return !IsArenaPiece(__instance);
+            if (IsArenaPiece(__instance)) return false;
+            if (TttSessionGate.IsActiveSession &&
+                __instance != null &&
+                Instance.IsArenaLoaded &&
+                Instance.IsInsideActiveArenaBounds(__instance.transform.position))
+            {
+                return false;
+            }
+            return true;
         }
 
         [HarmonyPatch(typeof(WearNTear), nameof(WearNTear.ApplyDamage), typeof(float), typeof(HitData))]
@@ -970,7 +1633,11 @@ namespace ValheimTTT.Arena
         {
             if (!TttSessionGate.IsActiveOrHeadlessTest) return true;
 
-            if (IsArenaPiece(__instance))
+            if (IsArenaPiece(__instance) ||
+                (TttSessionGate.IsActiveSession &&
+                 __instance != null &&
+                 Instance.IsArenaLoaded &&
+                 Instance.IsInsideActiveArenaBounds(__instance.transform.position)))
             {
                 __result = false;
                 return false;
@@ -1043,6 +1710,10 @@ namespace ValheimTTT.Arena
             }
 
             bool inSky = IsViewerInSkyArena();
+            bool inActiveArena = inSky || IsViewerInActiveArena();
+
+            Instance.SweepInteriorFoliageIfDue();
+
             if (inSky)
             {
                 if (!_forcedClearSkyEnv || !string.Equals(__instance.m_forceEnv, "Clear", StringComparison.Ordinal))
@@ -1051,7 +1722,15 @@ namespace ValheimTTT.Arena
                     __instance.ForceInstantEnvironmentSwitch();
                     _forcedClearSkyEnv = true;
                 }
+            }
+            else if (_forcedClearSkyEnv)
+            {
+                __instance.SetForceEnvironment(string.Empty);
+                _forcedClearSkyEnv = false;
+            }
 
+            if (inActiveArena)
+            {
                 bool niflheimMistActive =
                     (_clientRoundPhase == RoundPhase.Prep || _clientRoundPhase == RoundPhase.Active) &&
                     (_clientActiveMutators & RoundMutator.NiflheimDenseMist) != 0;
@@ -1072,12 +1751,6 @@ namespace ValheimTTT.Arena
             }
             else
             {
-                if (_forcedClearSkyEnv)
-                {
-                    __instance.SetForceEnvironment(string.Empty);
-                    _forcedClearSkyEnv = false;
-                }
-
                 RestoreNiflheimFogIfNeeded();
             }
         }
@@ -1100,7 +1773,7 @@ namespace ValheimTTT.Arena
         {
             if (!TttSessionGate.IsActiveOrHeadlessTest) return;
 
-            if (IsViewerInSkyArena())
+            if (IsViewerInActiveArena())
             {
                 __result = false;
             }
@@ -1112,7 +1785,7 @@ namespace ValheimTTT.Arena
         {
             if (!TttSessionGate.IsActiveOrHeadlessTest) return;
 
-            if (IsViewerInSkyArena())
+            if (IsViewerInActiveArena())
             {
                 __result = false;
             }
@@ -1124,7 +1797,7 @@ namespace ValheimTTT.Arena
         {
             if (!TttSessionGate.IsActiveOrHeadlessTest) return;
 
-            if (IsViewerInSkyArena())
+            if (IsViewerInActiveArena())
             {
                 __result = false;
             }

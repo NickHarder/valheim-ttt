@@ -95,6 +95,13 @@ namespace ValheimTTT.UI
             (RoundMutator.DraugrValkyriePact, "DraugrValkyriePact", "Valkyrie Pact", "★ Valkyrie Pact")
         };
 
+        private static readonly (string Mode, string Label, string ActiveLabel)[] PlacementModeOptions =
+        {
+            (TttGroundedSiteLocator.PlacementModeGrounded, "Grounded", "★ Grounded"),
+            (TttGroundedSiteLocator.PlacementModeOpenWorld, "OpenWorld", "★ OpenWorld"),
+            (TttGroundedSiteLocator.PlacementModeSkyPlatform, "SkyPlatform", "★ SkyPlatform")
+        };
+
         private static readonly Dictionary<string, string> BuiltInArenaDisplayNames =
             new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase)
             {
@@ -105,7 +112,11 @@ namespace ValheimTTT.UI
                 ["AshlandsCitadel"] = "Ashlands Citadel",
                 ["MistlandsSanctum"] = "Mistlands Sanctum",
                 ["DeepNorthBastion"] = "Deep North Bastion",
-                ["SunkenCatacombs"] = "Sunken Catacombs"
+                ["SunkenCatacombs"] = "Sunken Catacombs",
+                ["OpenWorldHere"] = "Open World (Here)",
+                ["OpenWorldRealVillage"] = "Real Valheim Village",
+                ["OpenWorldMeadowsVillage"] = "Open World: Meadows Village",
+                ["OpenWorldForestOutpost"] = "Open World: Forest Outpost"
             };
 
         private static readonly RoleCardInfo[] RoleGuideCards =
@@ -234,6 +245,7 @@ namespace ValheimTTT.UI
 
         private static string _cachedArenaKey = string.Empty;
         private static string _cachedArenaHeader = string.Empty;
+        private static string _lastRequestedPlacementMode = string.Empty;
 
         private static int _cachedEclipseDur = -1;
         private static int _cachedEclipseCd = -1;
@@ -399,6 +411,7 @@ namespace ValheimTTT.UI
             _cachedMode = (TttGameMode)255;
             _cachedMutator = (RoundMutator)ushort.MaxValue;
             _cachedArenaKey = string.Empty;
+            _lastRequestedPlacementMode = string.Empty;
             _cachedEclipseDur = -1;
             _cachedEclipseCd = -1;
             _cachedBotCount = -1;
@@ -1316,7 +1329,7 @@ namespace ValheimTTT.UI
             GUILayout.EndVertical();
             GUILayout.Space(6f);
 
-            // 6. Sky Arena (Dynamic Blueprint Discovery)
+            // 6. Grounded Citadel & Open-World Town (Dynamic Blueprint & World Village Discovery)
             if (_cachedArenas.Count == 0)
             {
                 RefreshArenaList();
@@ -1328,7 +1341,7 @@ namespace ValheimTTT.UI
             {
                 _cachedArenaKey = activeArena;
                 _cachedArenaHeader =
-                    $"6. Sky Arena   <color=#4CC3FF>(Active: {TttTextSanitizer.SanitizeRichText(activeArena, 32)})</color>";
+                    $"6. Grounded Citadel & Open-World Town   <color=#4CC3FF>(Active: {TttTextSanitizer.SanitizeRichText(activeArena, 32)})</color>";
             }
 
             GUILayout.BeginHorizontal();
@@ -1338,6 +1351,53 @@ namespace ValheimTTT.UI
             if (GUILayout.Button("Refresh Arenas", _buttonStyle, GUILayout.Width(124f), GUILayout.Height(24f)))
             {
                 RefreshArenaList();
+            }
+            GUILayout.EndHorizontal();
+
+            // 1-Click Open-World Quick Actions
+            GUILayout.Space(4f);
+            GUILayout.BeginHorizontal();
+            bool isHereActive = string.Equals(activeArena, TttGroundedSiteLocator.OpenWorldHere, StringComparison.OrdinalIgnoreCase);
+            if (GUILayout.Button(
+                    isHereActive ? "★ Play Right Here (Open World)" : "Play Right Here (Open World)",
+                    isHereActive ? _activeButtonStyle : _enableButtonStyle,
+                    GUILayout.Height(30f)))
+            {
+                RunChatCommand("/ttt here");
+            }
+
+            bool isRealVillageActive = string.Equals(activeArena, TttGroundedSiteLocator.OpenWorldRealVillage, StringComparison.OrdinalIgnoreCase);
+            if (GUILayout.Button(
+                    isRealVillageActive ? "★ Real Valheim Village" : "Real Valheim Village",
+                    isRealVillageActive ? _activeButtonStyle : _buttonStyle,
+                    GUILayout.Height(30f)))
+            {
+                RunChatCommand($"/ttt map {TttGroundedSiteLocator.OpenWorldRealVillage}");
+            }
+            GUILayout.EndHorizontal();
+
+            // 1-Click Arena Placement Mode Bar: Placement: Grounded | OpenWorld | SkyPlatform
+            GUILayout.Space(4f);
+            string activePlacement = !IsRemoteClientConnected()
+                ? TttGroundedSiteLocator.NormalizePlacementMode(TttConfig.Instance?.ArenaPlacementMode.Value)
+                : (!string.IsNullOrEmpty(_lastRequestedPlacementMode)
+                    ? _lastRequestedPlacementMode
+                    : TttGroundedSiteLocator.NormalizePlacementMode(TttConfig.Instance?.ArenaPlacementMode.Value));
+
+            GUILayout.BeginHorizontal();
+            GUILayout.Label("Placement:", _smallStyle, GUILayout.Width(76f), GUILayout.Height(26f));
+            for (int i = 0; i < PlacementModeOptions.Length; i++)
+            {
+                var pm = PlacementModeOptions[i];
+                bool isCurrentMode = string.Equals(activePlacement, pm.Mode, StringComparison.OrdinalIgnoreCase);
+                if (GUILayout.Button(
+                        isCurrentMode ? pm.ActiveLabel : pm.Label,
+                        isCurrentMode ? _activeButtonStyle : _buttonStyle,
+                        GUILayout.Height(26f)))
+                {
+                    _lastRequestedPlacementMode = pm.Mode;
+                    RunChatCommand($"/ttt config set ArenaPlacementMode {pm.Mode}");
+                }
             }
             GUILayout.EndHorizontal();
 

@@ -98,7 +98,15 @@ namespace ValheimTTT.Voice
             _outputSampleRate = rate > 0 ? rate : TttConstants.VoiceSampleRate;
             AudioSettings.OnAudioConfigurationChanged += OnAudioConfigChanged;
 
-            _codec = new OpusCodecWrapper();
+            try
+            {
+                _codec = new OpusCodecWrapper();
+            }
+            catch (Exception ex)
+            {
+                _codec = null;
+                Jotunn.Logger.LogWarning($"[ValheimTTT] Voice speaker proxy codec init failed ({ex.Message}); playback disabled.");
+            }
             _audioSource = GetComponent<AudioSource>();
             if (_audioSource == null)
             {
@@ -146,7 +154,7 @@ namespace ValheimTTT.Voice
 
         public void PushOpusFrame(uint sequence, byte[] opusBytes, int length, bool isSpatial3D, Vector3 worldPos)
         {
-            if (_codec == null || opusBytes == null || length <= 0)
+            if (_codec == null || !_codec.IsAvailable || opusBytes == null || length <= 0)
             {
                 return;
             }

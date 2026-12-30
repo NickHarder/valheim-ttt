@@ -101,6 +101,97 @@
 
   <Import Project="Sdk.targets" Sdk="Microsoft.NET.Sdk" />
 
+  <!-- Redirect Concentus PCL facade references (System.Runtime.Extensions, System.Collections, etc.) to mscorlib 4.0.0.0 so Valheim 1.0 Unity 6 Mono never throws FileNotFoundException at runtime. -->
+  <UsingTask
+    TaskName="RetargetPclFacadesToMscorlib"
+    TaskFactory="RoslynCodeTaskFactory"
+    AssemblyFile="$(MSBuildToolsPath)\Microsoft.Build.Tasks.Core.dll">
+    <ParameterGroup>
+      <AssemblyPath ParameterType="System.String" Required="true" />
+      <CecilAssemblyPath ParameterType="System.String" Required="true" />
+    </ParameterGroup>
+    <Task>
+      <Code Type="Fragment" Language="cs">
+        <![CDATA[
+        var cecilAsm = System.Reflection.Assembly.LoadFrom(CecilAssemblyPath);
+        var asmDefType = cecilAsm.GetType("Mono.Cecil.AssemblyDefinition");
+        var readerParamsType = cecilAsm.GetType("Mono.Cecil.ReaderParameters");
+        var readerParams = System.Activator.CreateInstance(readerParamsType);
+        readerParamsType.GetProperty("ReadWrite").SetValue(readerParams, true);
+        readerParamsType.GetProperty("InMemory").SetValue(readerParams, true);
+
+        var readMethod = asmDefType.GetMethod("ReadAssembly", new[] { typeof(string), readerParamsType });
+        using (var asmDef = (System.IDisposable)readMethod.Invoke(null, new object[] { AssemblyPath, readerParams }))
+        {
+            var mainModule = asmDefType.GetProperty("MainModule").GetValue(asmDef);
+            var modType = mainModule.GetType();
+            var asmRefs = (System.Collections.IList)modType.GetProperty("AssemblyReferences").GetValue(mainModule);
+
+            object mscorlibRef = null;
+            var facadeNames = new System.Collections.Generic.HashSet<string>(System.StringComparer.OrdinalIgnoreCase)
+            {
+                "System.Runtime",
+                "System.Runtime.Extensions",
+                "System.Resources.ResourceManager",
+                "System.Collections",
+                "System.Diagnostics.Debug",
+                "System.Threading",
+                "System.Globalization",
+                "System.IO"
+            };
+
+            foreach (var r in asmRefs)
+            {
+                string name = (string)r.GetType().GetProperty("Name").GetValue(r);
+                if (string.Equals(name, "mscorlib", System.StringComparison.OrdinalIgnoreCase))
+                {
+                    mscorlibRef = r;
+                    break;
+                }
+            }
+
+            if (mscorlibRef != null)
+            {
+                var getTypeRefs = modType.GetMethod("GetTypeReferences");
+                var typeRefs = (System.Collections.IEnumerable)getTypeRefs.Invoke(mainModule, null);
+                int redirected = 0;
+                foreach (var tr in typeRefs)
+                {
+                    var scopeProp = tr.GetType().GetProperty("Scope");
+                    var scope = scopeProp.GetValue(tr);
+                    if (scope != null)
+                    {
+                        var nameProp = scope.GetType().GetProperty("Name");
+                        string scopeName = nameProp != null ? (string)nameProp.GetValue(scope) : null;
+                        if (!string.IsNullOrEmpty(scopeName) && facadeNames.Contains(scopeName))
+                        {
+                            scopeProp.SetValue(tr, mscorlibRef);
+                            redirected++;
+                        }
+                    }
+                }
+
+                for (int i = asmRefs.Count - 1; i >= 0; i--)
+                {
+                    var r = asmRefs[i];
+                    string name = (string)r.GetType().GetProperty("Name").GetValue(r);
+                    if (facadeNames.Contains(name))
+                    {
+                        asmRefs.RemoveAt(i);
+                    }
+                }
+
+                var writeMethod = asmDefType.GetMethod("Write", new[] { typeof(string) });
+                writeMethod.Invoke(asmDef, new object[] { AssemblyPath });
+                Log.LogMessage(Microsoft.Build.Framework.MessageImportance.High,
+                    "Retargeted " + redirected + " PCL facade TypeReference(s) in " + System.IO.Path.GetFileName(AssemblyPath) + " -> mscorlib 4.0.0.0.");
+            }
+        }
+        ]]>
+      </Code>
+    </Task>
+  </UsingTask>
+
   <!-- Override ILRepack.Lib.MSBuild.Task's default ILRepack target so ONLY ValheimTTT.dll + Concentus.dll are merged -->
   <Target Name="ILRepack" AfterTargets="Build" Condition="Exists('$(OutputPath)Concentus.dll')">
     <ItemGroup>
@@ -118,5 +209,8 @@
       TargetKind="Dll"
       OutputFile="$(OutputPath)$(AssemblyName).dll"
       DebugInfo="true" />
+    <RetargetPclFacadesToMscorlib
+      AssemblyPath="$(OutputPath)$(AssemblyName).dll"
+      CecilAssemblyPath="$(NuGetPackageRoot)ilrepack.lib.msbuild.task/2.0.34.2/build/ILRepack.Lib.MSBuild.Task.dll" />
   </Target>
 </Project>

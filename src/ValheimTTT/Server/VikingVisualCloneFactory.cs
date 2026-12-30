@@ -195,6 +195,8 @@ namespace ValheimTTT.Server
         private static readonly List<Component> Stage4Physics = new List<Component>(32);
 
         private static GameObject? _stagingHolder;
+        private static GameObject? _dummyNetViewHolder;
+        private static ZNetView? _dummyZeroZdoNetView;
 
         /// <summary>
         /// Creates a zero-ZDO skinned Valheim 1.0 Viking visual clone for a TTT bot.
@@ -253,89 +255,106 @@ namespace ValheimTTT.Server
                 return null;
             }
 
-            bool isRealPlayerMesh = string.Equals(basePrefabName, "Player", StringComparison.Ordinal);
-            clone.name = isDraugrThrall
-                ? $"TTT_VikingVisual_Draugr_{botSteamId:X}"
-                : $"TTT_VikingVisual_{botSteamId:X}";
-
-            StripCloneInDependencyOrder(clone);
-
-            string resolvedRightWeapon = ResolveVisualWeaponPrefab(rightWeaponPrefab);
-            VisEquipment? visEq = clone.GetComponent<VisEquipment>() ?? clone.GetComponentInChildren<VisEquipment>(true);
-            if (visEq != null)
+            try
             {
-                visEq.m_nview = null;
-                visEq.m_isPlayer = isRealPlayerMesh;
+                bool isRealPlayerMesh = string.Equals(basePrefabName, "Player", StringComparison.Ordinal);
+                clone.name = isDraugrThrall
+                    ? $"TTT_VikingVisual_Draugr_{botSteamId:X}"
+                    : $"TTT_VikingVisual_{botSteamId:X}";
 
-                if (isRealPlayerMesh)
-                {
-                    ApplyDeterministicBotOutfit(visEq, botSteamId, resolvedRightWeapon, isDraugrThrall);
-                }
-                else
-                {
-                    visEq.SetRightItem(HashOrZero(resolvedRightWeapon), 1);
-                }
-            }
+                StripCloneInDependencyOrder(clone);
+                Character.s_characters?.RemoveAll(c => c == null);
 
-            Animator[] allAnimators = clone.GetComponentsInChildren<Animator>(true);
-            Animator? animator = null;
-            for (int i = 0; i < allAnimators.Length; i++)
-            {
-                Animator? a = allAnimators[i];
-                if (a == null)
+                string resolvedRightWeapon = ResolveVisualWeaponPrefab(rightWeaponPrefab);
+                VisEquipment? visEq = clone.GetComponent<VisEquipment>() ?? clone.GetComponentInChildren<VisEquipment>(true);
+                if (visEq != null)
                 {
-                    continue;
+                    ZNetView? dummy = EnsureDummyZeroZdoNetView();
+                    visEq.m_nViewOverride = dummy;
+                    visEq.m_nview = dummy;
+                    visEq.m_isPlayer = isRealPlayerMesh;
+
+                    if (isRealPlayerMesh)
+                    {
+                        ApplyDeterministicBotOutfit(visEq, botSteamId, resolvedRightWeapon, isDraugrThrall);
+                    }
+                    else
+                    {
+                        visEq.SetRightItem(HashOrZero(resolvedRightWeapon), 1);
+                    }
                 }
 
-                // CRITICAL: CharacterAnimEvent was stripped, so fireEvents MUST be false to prevent
-                // AnimationEvent 'OnFootStep' / 'Hit' log spam every stride.
-                a.fireEvents = false;
-                a.applyRootMotion = false;
-                a.cullingMode = AnimatorCullingMode.CullUpdateTransforms;
-                if (animator == null)
+                Animator[] allAnimators = clone.GetComponentsInChildren<Animator>(true);
+                Animator? animator = null;
+                for (int i = 0; i < allAnimators.Length; i++)
                 {
-                    animator = a;
+                    Animator? a = allAnimators[i];
+                    if (a == null)
+                    {
+                        continue;
+                    }
+
+                    // CRITICAL: CharacterAnimEvent was stripped, so fireEvents MUST be false to prevent
+                    // AnimationEvent 'OnFootStep' / 'Hit' log spam every stride.
+                    a.fireEvents = false;
+                    a.applyRootMotion = false;
+                    a.cullingMode = AnimatorCullingMode.CullUpdateTransforms;
+                    if (animator == null)
+                    {
+                        animator = a;
+                    }
                 }
+
+                clone.transform.SetParent(null, false);
+                clone.SetActive(true);
+
+                if (visEq != null)
+                {
+                    visEq.UpdateVisuals();
+                }
+
+                if (parent != null)
+                {
+                    clone.transform.SetParent(parent, false);
+                    clone.transform.localPosition = Vector3.zero;
+                    clone.transform.localRotation = Quaternion.identity;
+                    clone.transform.localScale = Vector3.one;
+                }
+
+                Transform? headBone = ResolveHeadBone(clone, animator);
+                int initialStance = ResolveWeaponStance(resolvedRightWeapon);
+
+                var visual = new ClonedVikingVisual
+                {
+                    Root = clone,
+                    Animator = animator,
+                    VisEquipment = visEq,
+                    HeadBone = headBone,
+                    IsRealPlayerMesh = isRealPlayerMesh,
+                    CurrentRightWeapon = resolvedRightWeapon,
+                    CurrentWeaponStance = initialStance,
+                    CurrentStateF = initialStance
+                };
+
+                if (animator != null)
+                {
+                    HashSet<int> validParams = EnsureAnimatorParams(visual);
+                    ApplyWeaponStanceImmediate(visual, validParams);
+                }
+
+                return visual;
             }
-
-            clone.transform.SetParent(null, false);
-            clone.SetActive(true);
-
-            if (visEq != null)
+            catch (Exception ex)
             {
-                visEq.UpdateVisuals();
+                Debug.LogWarning($"[ValheimTTT] VikingVisualCloneFactory.CreateBotVisual failed for bot {botSteamId:X}; falling back to procedural avatar: {ex.Message}");
+                if (clone != null)
+                {
+                    UnityEngine.Object.Destroy(clone);
+                }
+
+                Character.s_characters?.RemoveAll(c => c == null);
+                return null;
             }
-
-            if (parent != null)
-            {
-                clone.transform.SetParent(parent, false);
-                clone.transform.localPosition = Vector3.zero;
-                clone.transform.localRotation = Quaternion.identity;
-                clone.transform.localScale = Vector3.one;
-            }
-
-            Transform? headBone = ResolveHeadBone(clone, animator);
-            int initialStance = ResolveWeaponStance(resolvedRightWeapon);
-
-            var visual = new ClonedVikingVisual
-            {
-                Root = clone,
-                Animator = animator,
-                VisEquipment = visEq,
-                HeadBone = headBone,
-                IsRealPlayerMesh = isRealPlayerMesh,
-                CurrentRightWeapon = resolvedRightWeapon,
-                CurrentWeaponStance = initialStance,
-                CurrentStateF = initialStance
-            };
-
-            if (animator != null)
-            {
-                HashSet<int> validParams = EnsureAnimatorParams(visual);
-                ApplyWeaponStanceImmediate(visual, validParams);
-            }
-
-            return visual;
         }
 
         /// <summary>
@@ -404,7 +423,9 @@ namespace ValheimTTT.Server
             visual.CurrentRightWeapon = resolved;
             visual.CurrentWeaponStance = ResolveWeaponStance(resolved);
             visual.CurrentStateF = visual.CurrentWeaponStance;
-            visual.VisEquipment.m_nview = null;
+            ZNetView? dummy = EnsureDummyZeroZdoNetView();
+            visual.VisEquipment.m_nViewOverride = dummy;
+            visual.VisEquipment.m_nview = dummy;
             visual.VisEquipment.SetRightItem(HashOrZero(resolved), 1);
             visual.VisEquipment.UpdateVisuals();
 
@@ -649,7 +670,9 @@ namespace ValheimTTT.Server
                 ? new Vector3(0.32f, 0.56f, 0.34f)
                 : new Vector3(0.92f, 0.78f, 0.68f);
 
-            visEq.m_nview = null;
+            ZNetView? dummy = EnsureDummyZeroZdoNetView();
+            visEq.m_nViewOverride = dummy;
+            visEq.m_nview = dummy;
             visEq.m_isPlayer = true;
             visEq.SetModel(0);
             visEq.SetSkinColor(skinColor);
@@ -770,6 +793,8 @@ namespace ValheimTTT.Server
                              comp is ZSyncAnimation ||
                              comp is ImpactEffect ||
                              comp is Floating ||
+                             comp is EffectArea ||
+                             comp is RandomMaterialValues ||
                              comp is ZSFX ||
                              comp is AudioSource)
                     {
@@ -954,6 +979,34 @@ namespace ValheimTTT.Server
             }
 
             return _stagingHolder;
+        }
+
+        private static ZNetView? EnsureDummyZeroZdoNetView()
+        {
+            if (_dummyNetViewHolder == null)
+            {
+                _dummyNetViewHolder = new GameObject("TTT_ZeroZdoNetViewHolder");
+                _dummyNetViewHolder.SetActive(false);
+                _dummyNetViewHolder.hideFlags = HideFlags.HideAndDontSave;
+                UnityEngine.Object.DontDestroyOnLoad(_dummyNetViewHolder);
+                _dummyZeroZdoNetView = null;
+            }
+
+            if (_dummyZeroZdoNetView == null)
+            {
+                bool prevForceDisable = ZNetView.m_forceDisableInit;
+                ZNetView.m_forceDisableInit = true;
+                try
+                {
+                    _dummyZeroZdoNetView = _dummyNetViewHolder.GetComponent<ZNetView>() ?? _dummyNetViewHolder.AddComponent<ZNetView>();
+                }
+                finally
+                {
+                    ZNetView.m_forceDisableInit = prevForceDisable;
+                }
+            }
+
+            return _dummyZeroZdoNetView;
         }
     }
 }
