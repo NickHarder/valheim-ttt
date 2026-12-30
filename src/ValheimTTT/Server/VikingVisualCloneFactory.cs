@@ -280,7 +280,8 @@ namespace ValheimTTT.Server
                     }
                     else
                     {
-                        visEq.SetRightItem(HashOrZero(resolvedRightWeapon), 1);
+                        string safeDraugrRight = ResolveSafeVisItemName(resolvedRightWeapon, "MaceIron");
+                        visEq.SetRightItem(HashOrZero(safeDraugrRight), 1);
                     }
                 }
 
@@ -420,13 +421,14 @@ namespace ValheimTTT.Server
                 return;
             }
 
-            visual.CurrentRightWeapon = resolved;
-            visual.CurrentWeaponStance = ResolveWeaponStance(resolved);
+            string safeRight = ResolveSafeVisItemName(resolved);
+            visual.CurrentRightWeapon = safeRight;
+            visual.CurrentWeaponStance = ResolveWeaponStance(safeRight);
             visual.CurrentStateF = visual.CurrentWeaponStance;
             ZNetView? dummy = EnsureDummyZeroZdoNetView();
             visual.VisEquipment.m_nViewOverride = dummy;
             visual.VisEquipment.m_nview = dummy;
-            visual.VisEquipment.SetRightItem(HashOrZero(resolved), 1);
+            visual.VisEquipment.SetRightItem(HashOrZero(safeRight), 1);
             visual.VisEquipment.UpdateVisuals();
 
             if (visual.Animator != null && visual.Animator.isActiveAndEnabled)
@@ -653,6 +655,72 @@ namespace ValheimTTT.Server
             return comboHash;
         }
 
+        /// <summary>
+        /// Validates that a <see cref="VisEquipment"/> item prefab exists in <see cref="ObjectDB.instance"/>
+        /// before hashing/attaching it, preventing Valheim 1.0 <c>"Missing attach item"</c> log spam on
+        /// TTT bot avatars. Falls back to <paramref name="fallbackItemName"/> when valid in
+        /// <see cref="ObjectDB"/>, or <see cref="string.Empty"/> otherwise.
+        /// </summary>
+        public static string ResolveSafeVisItemName(string? itemName, string fallbackItemName = "")
+        {
+            ObjectDB? odb = ObjectDB.instance;
+            if (odb == null)
+            {
+                return string.Empty;
+            }
+
+            if (!string.IsNullOrWhiteSpace(itemName))
+            {
+                string candidate = itemName!.Trim();
+                if (odb.GetItemPrefab(candidate) != null)
+                {
+                    return candidate;
+                }
+            }
+
+            if (!string.IsNullOrWhiteSpace(fallbackItemName))
+            {
+                string fallback = fallbackItemName!.Trim();
+                if (odb.GetItemPrefab(fallback) != null)
+                {
+                    return fallback;
+                }
+            }
+
+            return string.Empty;
+        }
+
+        internal static string ResolveSafeVisItemNameCore(
+            string? itemName,
+            string? fallbackItemName,
+            Func<string, bool>? itemExistsInObjectDb)
+        {
+            if (itemExistsInObjectDb == null)
+            {
+                return string.Empty;
+            }
+
+            if (!string.IsNullOrWhiteSpace(itemName))
+            {
+                string candidate = itemName!.Trim();
+                if (itemExistsInObjectDb(candidate))
+                {
+                    return candidate;
+                }
+            }
+
+            if (!string.IsNullOrWhiteSpace(fallbackItemName))
+            {
+                string fallback = fallbackItemName!.Trim();
+                if (itemExistsInObjectDb(fallback))
+                {
+                    return fallback;
+                }
+            }
+
+            return string.Empty;
+        }
+
         private static void ApplyDeterministicBotOutfit(
             VisEquipment visEq,
             ulong botSteamId,
@@ -660,11 +728,15 @@ namespace ValheimTTT.Server
             bool isDraugrThrall)
         {
             uint h = unchecked((uint)(botSteamId ^ (botSteamId >> 32)));
-            string chest = BotChestPrefabs[(int)(h % (uint)BotChestPrefabs.Length)];
-            string legs = BotLegPrefabs[(int)((h >> 3) % (uint)BotLegPrefabs.Length)];
-            string helmet = BotHelmetPrefabs[(int)((h >> 6) % (uint)BotHelmetPrefabs.Length)];
-            string beard = BotBeardPrefabs[(int)((h >> 9) % (uint)BotBeardPrefabs.Length)];
-            string hair = BotHairPrefabs[(int)((h >> 12) % (uint)BotHairPrefabs.Length)];
+            string chest = ResolveSafeVisItemName(BotChestPrefabs[(int)(h % (uint)BotChestPrefabs.Length)], "ArmorLeatherChest");
+            string legs = ResolveSafeVisItemName(BotLegPrefabs[(int)((h >> 3) % (uint)BotLegPrefabs.Length)], "ArmorLeatherLegs");
+            string helmet = ResolveSafeVisItemName(BotHelmetPrefabs[(int)((h >> 6) % (uint)BotHelmetPrefabs.Length)], "HelmetLeather");
+            string shoulder = ResolveSafeVisItemName(string.Empty);
+            string beard = ResolveSafeVisItemName(BotBeardPrefabs[(int)((h >> 9) % (uint)BotBeardPrefabs.Length)], "Beard1");
+            string hair = ResolveSafeVisItemName(BotHairPrefabs[(int)((h >> 12) % (uint)BotHairPrefabs.Length)], "Hair1");
+            string safeRight = ResolveSafeVisItemName(rightWeaponPrefab, "MaceIron");
+            string safeLeft = ResolveSafeVisItemName(string.Empty);
+            string safeUtility = ResolveSafeVisItemName(string.Empty);
             Vector3 hairColor = BotHairColors[(int)((h >> 15) % (uint)BotHairColors.Length)];
             Vector3 skinColor = isDraugrThrall
                 ? new Vector3(0.32f, 0.56f, 0.34f)
@@ -680,11 +752,12 @@ namespace ValheimTTT.Server
             visEq.SetChestItem(HashOrZero(chest));
             visEq.SetLegItem(HashOrZero(legs));
             visEq.SetHelmetItem(HashOrZero(helmet));
-            visEq.SetShoulderItem(0, 0, 1);
+            visEq.SetShoulderItem(HashOrZero(shoulder), 0, 1);
             visEq.SetBeardItem(HashOrZero(beard));
             visEq.SetHairItem(HashOrZero(hair));
-            visEq.SetRightItem(HashOrZero(rightWeaponPrefab), 1);
-            visEq.SetLeftItem(0, 0, 1);
+            visEq.SetRightItem(HashOrZero(safeRight), 1);
+            visEq.SetLeftItem(HashOrZero(safeLeft), 0, 1);
+            visEq.SetUtilityItem(HashOrZero(safeUtility));
         }
 
         private static string ResolveVisualWeaponPrefab(string? weaponPrefab)
@@ -695,9 +768,15 @@ namespace ValheimTTT.Server
             }
 
             string candidate = weaponPrefab!.Trim();
-            if (ObjectDB.instance != null && ObjectDB.instance.GetItemPrefab(candidate) != null)
+            string fallback = SelectVanillaWeaponFallback(candidate);
+            return ResolveSafeVisItemName(candidate, fallback);
+        }
+
+        internal static string SelectVanillaWeaponFallback(string candidate)
+        {
+            if (string.IsNullOrWhiteSpace(candidate))
             {
-                return candidate;
+                return string.Empty;
             }
 
             if (candidate.IndexOf("Bow", StringComparison.OrdinalIgnoreCase) >= 0)

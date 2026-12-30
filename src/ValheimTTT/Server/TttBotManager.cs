@@ -297,6 +297,311 @@ namespace ValheimTTT.Server
     }
 
     /// <summary>
+    /// Pure-C# Bot AI 3.0 navigation math for grounded and real-village open-world Valheim 1.0 venues:
+    /// dual-layer structure/terrain vertical snapping, 3-ray whisker obstacle avoidance, stuck-unwedge
+    /// rotation, and shallow/deep water recovery back toward dry arena center.
+    /// Zero Unity runtime dependencies so every helper is directly testable under net8.0 xUnit.
+    /// </summary>
+    public static class TttGroundedBotNavMath
+    {
+        public const float MaxStepUpMeters = 1.4f;
+        public const float CeilingRejectHeightMeters = 1.8f;
+        public const float DefaultVerticalSnapRate = 12.0f;
+
+        public const float WhiskerForwardRangeMeters = 1.5f;
+        public const float WhiskerSideRangeMeters = 1.5f;
+        public const float WhiskerSideAngleDegrees = 35.0f;
+
+        public const float StuckWindowSeconds = 1.1f;
+        public const float StuckMinDisplacementMeters = 0.35f;
+        public const float UnwedgeMinAngleDegrees = 80.0f;
+        public const float UnwedgeMaxAngleDegrees = 115.0f;
+        public const float UnwedgeHoldSeconds = 1.0f;
+
+        public const float WaterEntryThresholdY = 29.8f;
+        public const float SwimSurfaceClampY = 29.6f;
+
+        public static (float DirX, float DirZ) RotateHorizontalDirection(float dirX, float dirZ, float angleDegrees)
+        {
+            if (float.IsNaN(dirX) || float.IsInfinity(dirX) ||
+                float.IsNaN(dirZ) || float.IsInfinity(dirZ))
+            {
+                dirX = 0f;
+                dirZ = 1f;
+            }
+
+            float lenSq = dirX * dirX + dirZ * dirZ;
+            if (lenSq < 1e-8f)
+            {
+                dirX = 0f;
+                dirZ = 1f;
+            }
+            else
+            {
+                float invLen = 1f / (float)Math.Sqrt(lenSq);
+                dirX *= invLen;
+                dirZ *= invLen;
+            }
+
+            if (float.IsNaN(angleDegrees) || float.IsInfinity(angleDegrees) || Math.Abs(angleDegrees) < 1e-5f)
+            {
+                return (dirX, dirZ);
+            }
+
+            double rad = angleDegrees * (Math.PI / 180.0);
+            float cos = (float)Math.Cos(rad);
+            float sin = (float)Math.Sin(rad);
+
+            // Unity Y-up left-handed yaw rotation: +angle turns right (clockwise from above).
+            float rx = dirX * cos + dirZ * sin;
+            float rz = dirZ * cos - dirX * sin;
+            float rLenSq = rx * rx + rz * rz;
+            if (rLenSq < 1e-8f)
+            {
+                return (dirX, dirZ);
+            }
+
+            float rInv = 1f / (float)Math.Sqrt(rLenSq);
+            return (rx * rInv, rz * rInv);
+        }
+
+        /// <summary>
+        /// Dual-layer vertical ground and stair snapping combining downward solid structure
+        /// <c>Piece</c> raycast + <c>ZoneSystem.GetGroundHeight</c>.
+        /// Accepts step-ups up to <paramref name="maxStepUpMeters"/> (1.4m for village porch steps and
+        /// stairs), rejects overhead ceilings above <paramref name="ceilingRejectHeightMeters"/> (1.8m),
+        /// and applies smooth exponential vertical interpolation.
+        /// </summary>
+        public static float ComputeSmoothedVerticalSnap(
+            float currentY,
+            bool hasSolidStructureHit,
+            float solidStructureY,
+            bool hasTerrainGroundHeight,
+            float terrainGroundY,
+            float dt,
+            float maxStepUpMeters = MaxStepUpMeters,
+            float ceilingRejectHeightMeters = CeilingRejectHeightMeters,
+            float smoothRate = DefaultVerticalSnapRate)
+        {
+            bool validCurrent = !float.IsNaN(currentY) && !float.IsInfinity(currentY);
+            bool validTerrain = hasTerrainGroundHeight && !float.IsNaN(terrainGroundY) && !float.IsInfinity(terrainGroundY);
+            bool validStructRaw = hasSolidStructureHit && !float.IsNaN(solidStructureY) && !float.IsInfinity(solidStructureY);
+
+            if (!validCurrent)
+            {
+                if (validStructRaw) return solidStructureY;
+                if (validTerrain) return terrainGroundY;
+                return 0f;
+            }
+
+            float safeMaxStep = (float.IsNaN(maxStepUpMeters) || float.IsInfinity(maxStepUpMeters) || maxStepUpMeters < 0f)
+                ? MaxStepUpMeters
+                : maxStepUpMeters;
+            float safeCeilingReject = (float.IsNaN(ceilingRejectHeightMeters) || float.IsInfinity(ceilingRejectHeightMeters) || ceilingRejectHeightMeters < 0f)
+                ? CeilingRejectHeightMeters
+                : ceilingRejectHeightMeters;
+            float effectiveStepLimit = Math.Min(safeMaxStep, safeCeilingReject);
+
+            bool validStructure = validStructRaw &&
+                                  solidStructureY <= currentY + safeCeilingReject &&
+                                  solidStructureY <= currentY + effectiveStepLimit;
+
+            float targetY = currentY;
+            bool hasTarget = false;
+
+            if (validStructure && validTerrain)
+            {
+                // Avoid pulling a bot in an underground cellar/crypt upward to high surface terrain above ceiling height.
+                if (terrainGroundY > currentY + safeCeilingReject)
+                {
+                    targetY = solidStructureY;
+                }
+                else if (terrainGroundY > currentY + effectiveStepLimit)
+                {
+                    targetY = solidStructureY;
+                }
+                else
+                {
+                    targetY = Math.Max(solidStructureY, terrainGroundY);
+                }
+
+                hasTarget = true;
+            }
+            else if (validStructure)
+            {
+                targetY = solidStructureY;
+                hasTarget = true;
+            }
+            else if (validTerrain)
+            {
+                targetY = terrainGroundY > currentY + effectiveStepLimit
+                    ? currentY + effectiveStepLimit
+                    : terrainGroundY;
+                hasTarget = true;
+            }
+
+            if (!hasTarget)
+            {
+                return currentY;
+            }
+
+            if (float.IsNaN(dt) || float.IsInfinity(dt) || dt <= 0f ||
+                float.IsNaN(smoothRate) || float.IsInfinity(smoothRate) || smoothRate <= 0f)
+            {
+                return currentY;
+            }
+
+            float clampedDt = Math.Min(dt, 1.0f);
+            float alpha = 1.0f - (float)Math.Exp(-smoothRate * clampedDt);
+            return currentY + (targetY - currentY) * alpha;
+        }
+
+        /// <summary>
+        /// 3-ray horizontal whisker obstacle avoidance evaluating forward (1.5m) and ±35° whisker hits.
+        /// Steers toward the open whisker, threads narrow doorways when only side whiskers graze, and
+        /// executes a clean escape turn when boxed in on all three rays.
+        /// </summary>
+        public static (float DirX, float DirZ, bool AvoidedObstacle) ComputeWhiskerSteerDirection(
+            float desiredDirX,
+            float desiredDirZ,
+            bool centerBlocked,
+            float centerHitDistance,
+            bool leftBlocked,
+            float leftHitDistance,
+            bool rightBlocked,
+            float rightHitDistance,
+            int turnBiasSign = 1)
+        {
+            (float fx, float fz) = RotateHorizontalDirection(desiredDirX, desiredDirZ, 0f);
+            int bias = turnBiasSign >= 0 ? 1 : -1;
+
+            if (!centerBlocked)
+            {
+                if (leftBlocked && !rightBlocked)
+                {
+                    (float rx, float rz) = RotateHorizontalDirection(fx, fz, 20f);
+                    return (rx, rz, true);
+                }
+
+                if (rightBlocked && !leftBlocked)
+                {
+                    (float lx, float lz) = RotateHorizontalDirection(fx, fz, -20f);
+                    return (lx, lz, true);
+                }
+
+                // Either completely clear or narrow doorway/corridor with open center ray.
+                return (fx, fz, false);
+            }
+
+            // Center ray is blocked within 1.5m: steer toward open whisker or escape cleanly if boxed in.
+            if (!leftBlocked && rightBlocked)
+            {
+                (float lx, float lz) = RotateHorizontalDirection(fx, fz, -45f);
+                return (lx, lz, true);
+            }
+
+            if (leftBlocked && !rightBlocked)
+            {
+                (float rx, float rz) = RotateHorizontalDirection(fx, fz, 45f);
+                return (rx, rz, true);
+            }
+
+            if (!leftBlocked && !rightBlocked)
+            {
+                float openSteer = bias * 45f;
+                (float sx, float sz) = RotateHorizontalDirection(fx, fz, openSteer);
+                return (sx, sz, true);
+            }
+
+            // All 3 rays blocked (boxed in): turn away sharply toward whichever side has more clearance.
+            float safeLeftDist = (float.IsNaN(leftHitDistance) || float.IsInfinity(leftHitDistance)) ? 0f : leftHitDistance;
+            float safeRightDist = (float.IsNaN(rightHitDistance) || float.IsInfinity(rightHitDistance)) ? 0f : rightHitDistance;
+            float escapeSign;
+            if (safeLeftDist > safeRightDist + 0.10f)
+            {
+                escapeSign = -1f;
+            }
+            else if (safeRightDist > safeLeftDist + 0.10f)
+            {
+                escapeSign = 1f;
+            }
+            else
+            {
+                escapeSign = bias;
+            }
+
+            _ = centerHitDistance;
+            (float ex, float ez) = RotateHorizontalDirection(fx, fz, escapeSign * 110f);
+            return (ex, ez, true);
+        }
+
+        /// <summary>
+        /// Stuck-unwedge rotation: when horizontal displacement over 1.1s is &lt; 0.35m while attempting
+        /// to walk, deterministically rotates 80°–115° around village walls, fences, and trees.
+        /// </summary>
+        public static (float DirX, float DirZ, float TurnAngleDegrees, bool TriggeredUnwedge) ComputeUnwedgeHeading(
+            float currentDirX,
+            float currentDirZ,
+            float horizontalDisplacementMeters,
+            float elapsedWindowSeconds,
+            bool isAttemptingWalk,
+            int attemptCount,
+            int botIndex = 0)
+        {
+            (float fx, float fz) = RotateHorizontalDirection(currentDirX, currentDirZ, 0f);
+
+            if (!isAttemptingWalk ||
+                float.IsNaN(elapsedWindowSeconds) || float.IsInfinity(elapsedWindowSeconds) ||
+                float.IsNaN(horizontalDisplacementMeters) || float.IsInfinity(horizontalDisplacementMeters) ||
+                elapsedWindowSeconds < StuckWindowSeconds ||
+                horizontalDisplacementMeters >= StuckMinDisplacementMeters)
+            {
+                return (fx, fz, 0f, false);
+            }
+
+            int safeAttempts = Math.Max(0, attemptCount);
+            int safeBotIdx = Math.Abs(botIndex);
+            int bucket = Math.Abs(safeAttempts * 7 + safeBotIdx * 3) % 8;
+            float magnitude = UnwedgeMinAngleDegrees +
+                              (bucket / 7.0f) * (UnwedgeMaxAngleDegrees - UnwedgeMinAngleDegrees);
+            float sign = (((safeAttempts + safeBotIdx) & 1) == 0) ? 1f : -1f;
+            float signedAngle = sign * magnitude;
+
+            (float nx, float nz) = RotateHorizontalDirection(fx, fz, signedAngle);
+            return (nx, nz, signedAngle, true);
+        }
+
+        /// <summary>
+        /// Grounded / real-village water recovery (explicitly disabled on SkyPlatform and DrakkarSkyFleet):
+        /// when a bot steps into shallow or deep water (Y &lt; 29.8m), clamps Y to the 29.6m swim surface
+        /// and steers horizontally back uphill toward the dry arena center.
+        /// </summary>
+        public static (bool IsInWater, float ClampedY, float SteerDirX, float SteerDirZ) ComputeWaterRecoverySteer(
+            float posX,
+            float posY,
+            float posZ,
+            float dryCenterX,
+            float dryCenterZ,
+            bool isGroundedVenue,
+            bool isOceanFjordArena,
+            float waterThresholdY = WaterEntryThresholdY,
+            float swimSurfaceY = SwimSurfaceClampY)
+        {
+            if (!isGroundedVenue || isOceanFjordArena ||
+                float.IsNaN(posY) || float.IsInfinity(posY) ||
+                posY >= waterThresholdY)
+            {
+                return (false, posY, 0f, 0f);
+            }
+
+            float dx = dryCenterX - posX;
+            float dz = dryCenterZ - posZ;
+            (float steerX, float steerZ) = RotateHorizontalDirection(dx, dz, 0f);
+            return (true, swimSurfaceY, steerX, steerZ);
+        }
+    }
+
+    /// <summary>
     /// Server-authoritative bot spawner and waypoint runner for solo/dev testing via /ttt_bots.
     /// Creates synthetic PlayerSessionState entries (IsBot = true) in RoundStateMachine and, when running
     /// inside Unity/Valheim, spawns physical Viking stand-in avatars (TttBotAvatar) that patrol arena
@@ -426,6 +731,14 @@ namespace ValheimTTT.Server
             public float EmoteUntilTime;
             public float NextAmbientEmoteTime;
             public float LastCorpseCowerTime;
+            public float StuckSampleAnchorX;
+            public float StuckSampleAnchorZ;
+            public float StuckSampleElapsed;
+            public bool HasStuckSampleAnchor;
+            public int UnwedgeAttemptCount;
+            public float UnwedgeHoldRemaining;
+            public float UnwedgeDirX;
+            public float UnwedgeDirZ;
         }
 
         public static TttBotManager Instance { get; } = new TttBotManager();
@@ -554,6 +867,7 @@ namespace ValheimTTT.Server
                 };
 
                 AssignNextTarget(agent, fsm, waypoints);
+                ResetGroundedNavState(agent);
 
                 _bots[steamId] = agent;
                 _botOrder.Add(steamId);
@@ -619,6 +933,7 @@ namespace ValheimTTT.Server
                 IsDraugrThrall = true
             };
 
+            ResetGroundedNavState(agent);
             _bots[steamId] = agent;
             _botOrder.Add(steamId);
             PlayerSessionState session = fsm.RegisterBotSession(steamId, peerId, name, x, y, z);
@@ -742,6 +1057,7 @@ namespace ValheimTTT.Server
             agent.PosZ = z;
             agent.WaitTimer = 0.5f;
             agent.PathQueue.Clear();
+            ResetGroundedNavState(agent);
 
             RoundStateMachine fsm = RoundStateMachine.Instance;
             if (RoundStateMachine.IsValheimAssemblyAvailable() && CanSpawnUnityAvatarsSafe())
@@ -803,6 +1119,7 @@ namespace ValheimTTT.Server
                 agent.EmoteUntilTime = 0f;
                 agent.NextAmbientEmoteTime = 0f;
                 agent.LastCorpseCowerTime = -10f;
+                ResetGroundedNavState(agent);
                 AssignNextTarget(agent, fsm, waypoints);
 
                 if (fsm.TryGetSession(sid, out PlayerSessionState session))
@@ -1588,6 +1905,8 @@ namespace ValheimTTT.Server
             float effectiveVisionRange = GetEffectiveVisionRange(fsm);
             bool cinderStormActive = isActivePhase && fsm.ActiveCinderStormRemainingSeconds > 0f;
             bool eclipseActive = isActivePhase && fsm.ActiveEclipseRemainingSeconds > 0f;
+            bool isGroundedVenue = IsGroundedNavigationVenue(fsm);
+            bool isOceanFjord = TttGroundedSiteLocator.IsOceanFjordArena(fsm.Settings.ActiveArenaName);
             IReadOnlyList<(float x, float y, float z)>? murderShards =
                 (isActivePhase && fsm.ActiveGameMode == TttGameMode.Murder)
                     ? MurderShardPositionsProvider?.Invoke()
@@ -1689,6 +2008,7 @@ namespace ValheimTTT.Server
                     agent.VerticalVelocity = 0f;
                     agent.IsFalling = false;
                     agent.PathQueue.Clear();
+                    ResetGroundedNavState(agent);
                 }
 
                 // Live floor support & open-trapdoor gravity check in Unity scenes.
@@ -1801,9 +2121,25 @@ namespace ValheimTTT.Server
                                 float moveDist = Math.Min(step, horizDist - Math.Min(1.2f, desiredStandOff));
                                 if (moveDist > 0f)
                                 {
-                                    agent.PosX += nx * moveDist;
-                                    agent.PosZ += nz * moveDist;
-                                    agent.PosY += dy * Math.Min(1f, moveDist / Math.Max(0.01f, horizDist));
+                                    if (isGroundedVenue)
+                                    {
+                                        AdvanceGroundedBotMovement(
+                                            agent,
+                                            fsm,
+                                            nx,
+                                            nz,
+                                            moveDist,
+                                            dy * Math.Min(1f, moveDist / Math.Max(0.01f, horizDist)),
+                                            clampedDt,
+                                            canSyncUnity,
+                                            isOceanFjord);
+                                    }
+                                    else
+                                    {
+                                        agent.PosX += nx * moveDist;
+                                        agent.PosZ += nz * moveDist;
+                                        agent.PosY += dy * Math.Min(1f, moveDist / Math.Max(0.01f, horizDist));
+                                    }
                                 }
                             }
                             else if (hasRangedWeapon && horizDist > CombatRangedMinDistanceMeters)
@@ -1811,8 +2147,24 @@ namespace ValheimTTT.Server
                                 // Lateral combat strafe while holding ranged engagement distance.
                                 float strafeSign = ((agent.Index + (int)now) % 2 == 0) ? 1f : -1f;
                                 float strafeStep = step * 0.45f * strafeSign;
-                                agent.PosX += -nz * strafeStep;
-                                agent.PosZ += nx * strafeStep;
+                                if (isGroundedVenue)
+                                {
+                                    AdvanceGroundedBotMovement(
+                                        agent,
+                                        fsm,
+                                        -nz * strafeSign,
+                                        nx * strafeSign,
+                                        Math.Abs(strafeStep),
+                                        0f,
+                                        clampedDt,
+                                        canSyncUnity,
+                                        isOceanFjord);
+                                }
+                                else
+                                {
+                                    agent.PosX += -nz * strafeStep;
+                                    agent.PosZ += nx * strafeStep;
+                                }
                             }
                         }
 
@@ -1900,7 +2252,26 @@ namespace ValheimTTT.Server
                         redirectedByEnvironment = true;
                     }
 
-                    if (!redirectedByEnvironment && agent.WaitTimer > 0f)
+                    bool botInGroundedWater = isGroundedVenue &&
+                                              !isOceanFjord &&
+                                              agent.PosY < TttGroundedBotNavMath.WaterEntryThresholdY;
+                    if (botInGroundedWater)
+                    {
+                        agent.WaitTimer = 0f;
+                        agent.UnwedgeHoldRemaining = 0f;
+                        float waterStep = effectiveSpeed * clampedDt;
+                        AdvanceGroundedBotMovement(
+                            agent,
+                            fsm,
+                            0f,
+                            1f,
+                            waterStep,
+                            0f,
+                            clampedDt,
+                            canSyncUnity,
+                            isOceanFjord);
+                    }
+                    else if (!redirectedByEnvironment && agent.WaitTimer > 0f)
                     {
                         agent.WaitTimer = Math.Max(0f, agent.WaitTimer - clampedDt);
                         if (agent.WaitTimer <= 0f)
@@ -1921,6 +2292,11 @@ namespace ValheimTTT.Server
                             agent.PosX = agent.TargetX;
                             agent.PosY = agent.TargetY;
                             agent.PosZ = agent.TargetZ;
+                            if (isGroundedVenue)
+                            {
+                                ApplyGroundedVerticalAndWaterClamp(agent, fsm, clampedDt, canSyncUnity, isOceanFjord);
+                            }
+
                             if (agent.PathQueue.Count > 0 && _waypointGraph.NodeCount > 0)
                             {
                                 int nextNode = agent.PathQueue[0];
@@ -1947,10 +2323,26 @@ namespace ValheimTTT.Server
                             float dist = (float)Math.Sqrt(distSq);
                             float nx = dx / dist;
                             float nz = dz / dist;
-                            agent.PosX += nx * step;
-                            agent.PosZ += nz * step;
-                            agent.PosY += dy * Math.Min(1f, step / Math.Max(0.01f, dist));
-                            agent.Yaw = (float)(Math.Atan2(nx, nz) * (180.0 / Math.PI));
+                            if (isGroundedVenue)
+                            {
+                                AdvanceGroundedBotMovement(
+                                    agent,
+                                    fsm,
+                                    nx,
+                                    nz,
+                                    step,
+                                    dy * Math.Min(1f, step / Math.Max(0.01f, dist)),
+                                    clampedDt,
+                                    canSyncUnity,
+                                    isOceanFjord);
+                            }
+                            else
+                            {
+                                agent.PosX += nx * step;
+                                agent.PosZ += nz * step;
+                                agent.PosY += dy * Math.Min(1f, step / Math.Max(0.01f, dist));
+                                agent.Yaw = (float)(Math.Atan2(nx, nz) * (180.0 / Math.PI));
+                            }
                         }
                     }
                 }
@@ -2963,9 +3355,405 @@ namespace ValheimTTT.Server
             return GetValheimWorldTimeSafe();
         }
 
+        internal static bool IsGroundedNavigationVenue(RoundStateMachine? fsm)
+        {
+            if (fsm == null)
+            {
+                return false;
+            }
+
+            if (fsm.Settings.ArenaElevationY >= 5000f ||
+                string.Equals(fsm.Settings.ArenaPlacementMode, TttGroundedSiteLocator.PlacementModeSkyPlatform, StringComparison.OrdinalIgnoreCase))
+            {
+                return false;
+            }
+
+            if (TttGroundedSiteLocator.IsOceanFjordArena(fsm.Settings.ActiveArenaName))
+            {
+                return false;
+            }
+
+            return true;
+        }
+
+        private static void ResetGroundedNavState(BotAgentState agent)
+        {
+            agent.StuckSampleAnchorX = agent.PosX;
+            agent.StuckSampleAnchorZ = agent.PosZ;
+            agent.StuckSampleElapsed = 0f;
+            agent.HasStuckSampleAnchor = true;
+            agent.UnwedgeAttemptCount = 0;
+            agent.UnwedgeHoldRemaining = 0f;
+            agent.UnwedgeDirX = 0f;
+            agent.UnwedgeDirZ = 0f;
+        }
+
+        private static void AdvanceGroundedBotMovement(
+            BotAgentState agent,
+            RoundStateMachine fsm,
+            float desiredDirX,
+            float desiredDirZ,
+            float moveDist,
+            float fallbackDeltaY,
+            float dt,
+            bool canSyncUnity,
+            bool isOceanFjord)
+        {
+            float dirX = desiredDirX;
+            float dirZ = desiredDirZ;
+
+            // 1. Water recovery takes priority on grounded / real-village venues (never on Drakkar ocean).
+            (bool inWater, float clampedWaterY, float waterSteerX, float waterSteerZ) =
+                TttGroundedBotNavMath.ComputeWaterRecoverySteer(
+                    agent.PosX,
+                    agent.PosY,
+                    agent.PosZ,
+                    fsm.Settings.ArenaCenterX,
+                    fsm.Settings.ArenaCenterZ,
+                    isGroundedVenue: true,
+                    isOceanFjordArena: isOceanFjord);
+            if (inWater)
+            {
+                dirX = waterSteerX;
+                dirZ = waterSteerZ;
+                agent.PosY = clampedWaterY;
+                agent.VerticalVelocity = 0f;
+                agent.IsFalling = false;
+                agent.UnwedgeHoldRemaining = 0f;
+            }
+            else if (agent.UnwedgeHoldRemaining > 0f)
+            {
+                // 2. Follow active stuck-unwedge rotation around village walls/fences/trees.
+                agent.UnwedgeHoldRemaining = Math.Max(0f, agent.UnwedgeHoldRemaining - dt);
+                dirX = agent.UnwedgeDirX;
+                dirZ = agent.UnwedgeDirZ;
+            }
+
+            // 3. 3-Ray whisker obstacle avoidance (forward 1.5m + ±35° horizontal whiskers).
+            int turnBias = (agent.Index & 1) == 0 ? 1 : -1;
+            if (canSyncUnity)
+            {
+                EvaluateGroundedWhiskersSafe(
+                    agent.PosX,
+                    agent.PosY,
+                    agent.PosZ,
+                    dirX,
+                    dirZ,
+                    turnBias,
+                    out dirX,
+                    out dirZ);
+            }
+            else
+            {
+                (dirX, dirZ) = TttGroundedBotNavMath.RotateHorizontalDirection(dirX, dirZ, 0f);
+            }
+
+            agent.PosX += dirX * moveDist;
+            agent.PosZ += dirZ * moveDist;
+            agent.Yaw = (float)(Math.Atan2(dirX, dirZ) * (180.0 / Math.PI));
+
+            if (!canSyncUnity && !inWater)
+            {
+                agent.PosY += fallbackDeltaY;
+            }
+
+            // 4. Dual-layer solid structure Piece + ZoneSystem.GetGroundHeight snap & swim-surface clamp.
+            ApplyGroundedVerticalAndWaterClamp(agent, fsm, dt, canSyncUnity, isOceanFjord);
+
+            // 5. Stuck-unwedge tracker: if moved < 0.35m over 1.1s while trying to walk, rotate 80°-115°.
+            if (!agent.HasStuckSampleAnchor)
+            {
+                agent.StuckSampleAnchorX = agent.PosX;
+                agent.StuckSampleAnchorZ = agent.PosZ;
+                agent.StuckSampleElapsed = 0f;
+                agent.HasStuckSampleAnchor = true;
+            }
+            else
+            {
+                agent.StuckSampleElapsed += dt;
+                if (agent.StuckSampleElapsed >= TttGroundedBotNavMath.StuckWindowSeconds)
+                {
+                    float dispX = agent.PosX - agent.StuckSampleAnchorX;
+                    float dispZ = agent.PosZ - agent.StuckSampleAnchorZ;
+                    float horizDisp = (float)Math.Sqrt(dispX * dispX + dispZ * dispZ);
+                    (float unwedgeX, float unwedgeZ, _, bool triggered) = TttGroundedBotNavMath.ComputeUnwedgeHeading(
+                        dirX,
+                        dirZ,
+                        horizDisp,
+                        agent.StuckSampleElapsed,
+                        isAttemptingWalk: moveDist > 0.001f,
+                        agent.UnwedgeAttemptCount,
+                        agent.Index);
+
+                    agent.StuckSampleAnchorX = agent.PosX;
+                    agent.StuckSampleAnchorZ = agent.PosZ;
+                    agent.StuckSampleElapsed = 0f;
+
+                    if (triggered)
+                    {
+                        agent.UnwedgeAttemptCount++;
+                        agent.UnwedgeDirX = unwedgeX;
+                        agent.UnwedgeDirZ = unwedgeZ;
+                        agent.UnwedgeHoldRemaining = TttGroundedBotNavMath.UnwedgeHoldSeconds;
+                        agent.Yaw = (float)(Math.Atan2(unwedgeX, unwedgeZ) * (180.0 / Math.PI));
+                    }
+                    else
+                    {
+                        agent.UnwedgeAttemptCount = 0;
+                    }
+                }
+            }
+        }
+
+        private static void ApplyGroundedVerticalAndWaterClamp(
+            BotAgentState agent,
+            RoundStateMachine fsm,
+            float dt,
+            bool canSyncUnity,
+            bool isOceanFjord)
+        {
+            if (canSyncUnity)
+            {
+                SampleGroundedVerticalSupportSafe(
+                    agent.PosX,
+                    agent.PosY,
+                    agent.PosZ,
+                    out bool hasStructHit,
+                    out float structY,
+                    out bool hasTerrainHeight,
+                    out float terrainY);
+
+                float snappedY = TttGroundedBotNavMath.ComputeSmoothedVerticalSnap(
+                    agent.PosY,
+                    hasStructHit,
+                    structY,
+                    hasTerrainHeight,
+                    terrainY,
+                    dt);
+
+                // Determine whether the destination surface itself is dry land (>= 29.8m) so bots
+                // climbing out of water at high frame rates smoothly rise above 29.8m without stalling.
+                float rawDrySurfaceY = float.NegativeInfinity;
+                if (hasStructHit && structY <= agent.PosY + TttGroundedBotNavMath.MaxStepUpMeters)
+                {
+                    rawDrySurfaceY = Math.Max(rawDrySurfaceY, structY);
+                }
+                if (hasTerrainHeight)
+                {
+                    rawDrySurfaceY = Math.Max(rawDrySurfaceY, terrainY);
+                }
+
+                (bool postInWater, float swimY, _, _) = TttGroundedBotNavMath.ComputeWaterRecoverySteer(
+                    agent.PosX,
+                    snappedY,
+                    agent.PosZ,
+                    fsm.Settings.ArenaCenterX,
+                    fsm.Settings.ArenaCenterZ,
+                    isGroundedVenue: true,
+                    isOceanFjordArena: isOceanFjord);
+
+                if (postInWater)
+                {
+                    agent.PosY = rawDrySurfaceY >= TttGroundedBotNavMath.WaterEntryThresholdY
+                        ? Math.Max(snappedY, swimY)
+                        : swimY;
+                    agent.VerticalVelocity = 0f;
+                    agent.IsFalling = false;
+                }
+                else
+                {
+                    agent.PosY = snappedY;
+                }
+            }
+            else
+            {
+                (bool postInWater, float swimY, _, _) = TttGroundedBotNavMath.ComputeWaterRecoverySteer(
+                    agent.PosX,
+                    agent.PosY,
+                    agent.PosZ,
+                    fsm.Settings.ArenaCenterX,
+                    fsm.Settings.ArenaCenterZ,
+                    isGroundedVenue: true,
+                    isOceanFjordArena: isOceanFjord);
+                if (postInWater)
+                {
+                    agent.PosY = swimY;
+                    agent.VerticalVelocity = 0f;
+                    agent.IsFalling = false;
+                }
+            }
+        }
+
         // ------------------------------------------------------------------
         // Isolated Unity / Valheim Runtime Helpers (NoInlining for net8.0 tests)
         // ------------------------------------------------------------------
+
+        [MethodImpl(MethodImplOptions.NoInlining)]
+        private static void EvaluateGroundedWhiskersSafe(
+            float posX,
+            float posY,
+            float posZ,
+            float desiredDirX,
+            float desiredDirZ,
+            int turnBiasSign,
+            out float steerX,
+            out float steerZ)
+        {
+            (float fx, float fz) = TttGroundedBotNavMath.RotateHorizontalDirection(desiredDirX, desiredDirZ, 0f);
+            (float lx, float lz) = TttGroundedBotNavMath.RotateHorizontalDirection(fx, fz, -TttGroundedBotNavMath.WhiskerSideAngleDegrees);
+            (float rx, float rz) = TttGroundedBotNavMath.RotateHorizontalDirection(fx, fz, TttGroundedBotNavMath.WhiskerSideAngleDegrees);
+
+            Vector3 origin = new Vector3(posX, posY + 0.9f, posZ);
+            bool centerBlocked = CastHorizontalWhiskerSafe(origin, new Vector3(fx, 0f, fz), TttGroundedBotNavMath.WhiskerForwardRangeMeters, out float centerDist);
+            bool leftBlocked = CastHorizontalWhiskerSafe(origin, new Vector3(lx, 0f, lz), TttGroundedBotNavMath.WhiskerSideRangeMeters, out float leftDist);
+            bool rightBlocked = CastHorizontalWhiskerSafe(origin, new Vector3(rx, 0f, rz), TttGroundedBotNavMath.WhiskerSideRangeMeters, out float rightDist);
+
+            (steerX, steerZ, _) = TttGroundedBotNavMath.ComputeWhiskerSteerDirection(
+                fx,
+                fz,
+                centerBlocked,
+                centerDist,
+                leftBlocked,
+                leftDist,
+                rightBlocked,
+                rightDist,
+                turnBiasSign);
+        }
+
+        [MethodImpl(MethodImplOptions.NoInlining)]
+        private static bool CastHorizontalWhiskerSafe(Vector3 origin, Vector3 direction, float maxDistance, out float hitDistance)
+        {
+            hitDistance = maxDistance;
+            RaycastHit[] hits = Physics.RaycastAll(
+                origin,
+                direction,
+                maxDistance,
+                Physics.DefaultRaycastLayers,
+                QueryTriggerInteraction.Ignore);
+            if (hits == null || hits.Length == 0)
+            {
+                return false;
+            }
+
+            bool blocked = false;
+            float closest = maxDistance;
+            for (int i = 0; i < hits.Length; i++)
+            {
+                Collider? col = hits[i].collider;
+                if (col == null || col.isTrigger)
+                {
+                    continue;
+                }
+
+                if (col.GetComponentInParent<Character>() != null ||
+                    col.GetComponentInParent<TttBotAvatar>() != null)
+                {
+                    continue;
+                }
+
+                // Ignore flat ground slopes below steepness threshold so walkable terrain hills aren't treated as walls.
+                if (hits[i].normal.y >= 0.65f)
+                {
+                    continue;
+                }
+
+                if (hits[i].distance < closest)
+                {
+                    closest = hits[i].distance;
+                    blocked = true;
+                }
+            }
+
+            hitDistance = closest;
+            return blocked;
+        }
+
+        [MethodImpl(MethodImplOptions.NoInlining)]
+        private static void SampleGroundedVerticalSupportSafe(
+            float posX,
+            float currentY,
+            float posZ,
+            out bool hasSolidStructureHit,
+            out float solidStructureY,
+            out bool hasTerrainGroundHeight,
+            out float terrainGroundY)
+        {
+            hasSolidStructureHit = false;
+            solidStructureY = currentY;
+            hasTerrainGroundHeight = false;
+            terrainGroundY = currentY;
+
+            // Downward solid-structure Piece raycast capped at CeilingRejectHeightMeters (+1.8m) so ceilings are ignored.
+            Vector3 origin = new Vector3(posX, currentY + TttGroundedBotNavMath.CeilingRejectHeightMeters, posZ);
+            RaycastHit[] hits = Physics.RaycastAll(
+                origin,
+                Vector3.down,
+                TttGroundedBotNavMath.CeilingRejectHeightMeters + 2.4f,
+                Physics.DefaultRaycastLayers,
+                QueryTriggerInteraction.Ignore);
+
+            if (hits != null && hits.Length > 0)
+            {
+                float bestY = float.NegativeInfinity;
+                float stepCeiling = currentY + TttGroundedBotNavMath.MaxStepUpMeters;
+                for (int i = 0; i < hits.Length; i++)
+                {
+                    Collider? col = hits[i].collider;
+                    if (col == null || col.isTrigger)
+                    {
+                        continue;
+                    }
+
+                    if (col.GetComponentInParent<Character>() != null ||
+                        col.GetComponentInParent<TttBotAvatar>() != null)
+                    {
+                        continue;
+                    }
+
+                    if (col.GetComponentInParent<Piece>() == null)
+                    {
+                        continue;
+                    }
+
+                    float hy = hits[i].point.y;
+                    if (hy <= stepCeiling && hy > bestY)
+                    {
+                        bestY = hy;
+                        hasSolidStructureHit = true;
+                    }
+                }
+
+                if (hasSolidStructureHit)
+                {
+                    solidStructureY = bestY;
+                }
+            }
+
+            if (ZoneSystem.instance != null &&
+                ZoneSystem.instance.GetGroundHeight(new Vector3(posX, 0f, posZ), out float gh) &&
+                !float.IsNaN(gh) &&
+                !float.IsInfinity(gh))
+            {
+                hasTerrainGroundHeight = true;
+                terrainGroundY = gh;
+            }
+        }
+
+        [MethodImpl(MethodImplOptions.NoInlining)]
+        private static bool TrySampleZoneGroundHeightSafe(float posX, float posZ, out float groundY)
+        {
+            if (ZoneSystem.instance != null &&
+                ZoneSystem.instance.GetGroundHeight(new Vector3(posX, 0f, posZ), out float gh) &&
+                !float.IsNaN(gh) &&
+                !float.IsInfinity(gh))
+            {
+                groundY = gh;
+                return true;
+            }
+
+            groundY = 0f;
+            return false;
+        }
 
         [MethodImpl(MethodImplOptions.NoInlining)]
         private static float GetValheimWorldTimeSafe()
@@ -3063,6 +3851,19 @@ namespace ValheimTTT.Server
             if (foundFloor)
             {
                 agent.PosY = bestFloorY;
+                agent.VerticalVelocity = 0f;
+                agent.IsFalling = false;
+                return false;
+            }
+
+            // On grounded / real-village venues (never SkyPlatform or DrakkarSkyFleet), if the bot is
+            // over water rather than an open elevated trapdoor, float on the 29.6m swim surface instead of falling.
+            if (IsGroundedNavigationVenue(fsm) &&
+                agent.PosY <= TttGroundedBotNavMath.WaterEntryThresholdY &&
+                TrySampleZoneGroundHeightSafe(agent.PosX, agent.PosZ, out float underwaterTerrainY) &&
+                underwaterTerrainY < TttGroundedBotNavMath.WaterEntryThresholdY)
+            {
+                agent.PosY = TttGroundedBotNavMath.SwimSurfaceClampY;
                 agent.VerticalVelocity = 0f;
                 agent.IsFalling = false;
                 return false;
@@ -3602,15 +4403,20 @@ namespace ValheimTTT.Server
             Vector3 raw = new Vector3(x, y, z);
             if (!_hasGroundedSample || (raw - _lastRawSyncPos).sqrMagnitude >= 0.0001f)
             {
-                if (Physics.Raycast(raw + Vector3.up * 1.4f, Vector3.down, out RaycastHit hit, 3.0f, Physics.DefaultRaycastLayers, QueryTriggerInteraction.Ignore))
+                float resolvedY = y;
+                if (Physics.Raycast(raw + Vector3.up * 1.4f, Vector3.down, out RaycastHit hit, 3.0f, Physics.DefaultRaycastLayers, QueryTriggerInteraction.Ignore) &&
+                    hit.collider != null &&
+                    hit.collider.GetComponentInParent<Character>() == null &&
+                    hit.collider.GetComponentInParent<TttBotAvatar>() == null)
                 {
-                    _lastGroundedY = hit.point.y;
-                }
-                else
-                {
-                    _lastGroundedY = y;
+                    // Preserve authoritative swim surface height so visuals never sink underwater.
+                    if (y > TttGroundedBotNavMath.WaterEntryThresholdY || hit.point.y >= TttGroundedBotNavMath.SwimSurfaceClampY)
+                    {
+                        resolvedY = hit.point.y;
+                    }
                 }
 
+                _lastGroundedY = resolvedY;
                 _lastRawSyncPos = raw;
                 _hasGroundedSample = true;
             }
