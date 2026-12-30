@@ -37,9 +37,12 @@ namespace ValheimTTT.Arena
         private float _nextFoliageSweepTime;
         private GameObject? _wardRingObject;
         private LineRenderer? _wardRingRenderer;
+        private GameObject? _wardTorchStagingHolder;
+        private readonly List<GameObject> _wardTorchObjects = new List<GameObject>(12);
         private float _wardRingCenterX;
         private float _wardRingCenterZ;
         private float _wardRingRadius;
+        private const int BoundaryWardTorchCount = 12;
         private static readonly Dictionary<GameObject, (bool hasSmoke, bool hasFireplace)> _prefabLightCache = new Dictionary<GameObject, (bool hasSmoke, bool hasFireplace)>();
         private bool _taggedIndexHydrated;
         private static bool _forcedClearSkyEnv;
@@ -220,9 +223,19 @@ namespace ValheimTTT.Arena
             _clientActiveMode = pkt.ActiveMode;
             _clientActiveMutators = pkt.ActiveMutators;
 
+            if (pkt.Phase != RoundPhase.Active)
+            {
+                TttValheimTwistsRuntime.RestoreClientRavenFogIfNeeded();
+            }
+
             if (pkt.Phase != RoundPhase.Prep && pkt.Phase != RoundPhase.Active)
             {
                 RestoreNiflheimFogIfNeeded();
+                Instance.DestroyRunicWardPerimeterRing();
+            }
+            else if (Instance._isOpenWorldActive)
+            {
+                Instance.RefreshRunicWardPerimeterRing();
             }
         }
 
@@ -253,6 +266,7 @@ namespace ValheimTTT.Arena
         {
             RestoreSuppressedWorldVisuals();
             DestroyRunicWardPerimeterRing();
+            TttValheimTwistsRuntime.RestoreClientRavenFogIfNeeded();
             TttGroundedSiteLocator.ClearCache();
             _activeArena = null;
             _loadedArenaKey = string.Empty;
@@ -350,7 +364,8 @@ namespace ValheimTTT.Arena
                     boundaryRadius,
                     (wx, wz) => TttGroundedSiteLocator.SampleLiveGroundHeight(wx, wz, resolvedY),
                     RaycastOpenWorldSurfaceY,
-                    waterLevel);
+                    waterLevel,
+                    HasOverheadPieceOrRoofCollider);
 
                 ApplyLoadedArenaDefinition(definition, resolvedX, resolvedY, resolvedZ, isOpenWorld: true, boundaryRadius: boundaryRadius);
             }
@@ -613,6 +628,87 @@ namespace ValheimTTT.Arena
             return null;
         }
 
+        private static bool HasOverheadPieceOrRoofCollider(float worldX, float groundY, float worldZ)
+        {
+            // Check upward sky clearance across center + 4 shrine footprint corners so the portable
+            // Runic Traitor Tester Shrine never clips beneath a vanilla WoodVillage1 cabin roof.
+            Vector3[] probeOrigins =
+            {
+                new Vector3(worldX, groundY + 0.65f, worldZ),
+                new Vector3(worldX + 1.6f, groundY + 0.65f, worldZ),
+                new Vector3(worldX - 1.6f, groundY + 0.65f, worldZ),
+                new Vector3(worldX, groundY + 0.65f, worldZ + 1.6f),
+                new Vector3(worldX, groundY + 0.65f, worldZ - 1.6f)
+            };
+
+            for (int p = 0; p < probeOrigins.Length; p++)
+            {
+                RaycastHit[] hits = Physics.RaycastAll(
+                    probeOrigins[p],
+                    Vector3.up,
+                    18f,
+                    Physics.DefaultRaycastLayers,
+                    QueryTriggerInteraction.Ignore);
+
+                if (hits == null)
+                {
+                    continue;
+                }
+
+                for (int h = 0; h < hits.Length; h++)
+                {
+                    Collider? col = hits[h].collider;
+                    if (col == null)
+                    {
+                        continue;
+                    }
+
+                    if (col.GetComponentInParent<Player>() != null)
+                    {
+                        continue;
+                    }
+
+                    if (col.GetComponentInParent<Piece>() != null ||
+                        col.GetComponentInParent<WearNTear>() != null ||
+                        col.GetComponentInParent<StaticPhysics>() != null)
+                    {
+                        return true;
+                    }
+                }
+            }
+
+            // Also reject spots where the 4m x 3m shrine volume overlaps an existing building wall/tree/rock.
+            Collider[] overlaps = Physics.OverlapBox(
+                new Vector3(worldX + 1.0f, groundY + 1.55f, worldZ),
+                new Vector3(2.2f, 1.35f, 2.0f),
+                Quaternion.identity,
+                Physics.DefaultRaycastLayers,
+                QueryTriggerInteraction.Ignore);
+
+            if (overlaps != null)
+            {
+                for (int i = 0; i < overlaps.Length; i++)
+                {
+                    Collider? col = overlaps[i];
+                    if (col == null || col.GetComponentInParent<Player>() != null)
+                    {
+                        continue;
+                    }
+
+                    if (col.GetComponentInParent<Piece>() != null ||
+                        col.GetComponentInParent<WearNTear>() != null ||
+                        col.GetComponentInParent<TreeBase>() != null ||
+                        col.GetComponentInParent<MineRock>() != null ||
+                        col.GetComponentInParent<MineRock5>() != null)
+                    {
+                        return true;
+                    }
+                }
+            }
+
+            return false;
+        }
+
         private void SuppressOverlappingWorldVisuals(ArenaDefinition arena, float originX, float originZ)
         {
             RestoreSuppressedWorldVisuals();
@@ -774,10 +870,142 @@ namespace ValheimTTT.Arena
             _wardRingCenterX = _centerX;
             _wardRingCenterZ = _centerZ;
             _wardRingRadius = _activeBoundaryRadius;
+
+            SpawnZeroZdoBoundaryWardTorches();
+        }
+
+        private void SpawnZeroZdoBoundaryWardTorches()
+        {
+            if (GUIManager.IsHeadless() || (ZNet.instance != null && ZNet.instance.IsDedicated()))
+            {
+                return;
+            }
+
+            if (_wardRingObject == null || !_isOpenWorldActive || _activeBoundaryRadius < 10f)
+            {
+                return;
+            }
+
+            if (_wardTorchStagingHolder == null)
+            {
+                _wardTorchStagingHolder = new GameObject("ValheimTTT_BoundaryWardTorchStaging");
+                _wardTorchStagingHolder.SetActive(false);
+                _wardTorchStagingHolder.hideFlags = HideFlags.HideAndDontSave;
+                UnityEngine.Object.DontDestroyOnLoad(_wardTorchStagingHolder);
+            }
+
+            GameObject? torchPrefab = null;
+            if (ZNetScene.instance != null)
+            {
+                torchPrefab = ZNetScene.instance.GetPrefab("piece_groundtorch_blue")
+                    ?? ZNetScene.instance.GetPrefab("piece_dvergr_pole")
+                    ?? ZNetScene.instance.GetPrefab("piece_groundtorch");
+            }
+
+            float torchStep = Mathf.PI * 2f / BoundaryWardTorchCount;
+            for (int i = 0; i < BoundaryWardTorchCount; i++)
+            {
+                float ang = i * torchStep;
+                float wx = _centerX + Mathf.Cos(ang) * _activeBoundaryRadius;
+                float wz = _centerZ + Mathf.Sin(ang) * _activeBoundaryRadius;
+                float wy = TttGroundedSiteLocator.SampleLiveGroundHeight(wx, wz, _elevationY);
+                Vector3 pos = new Vector3(wx, wy, wz);
+                Quaternion rot = Quaternion.LookRotation(new Vector3(_centerX - wx, 0f, _centerZ - wz).normalized, Vector3.up);
+
+                GameObject? torchGo = null;
+                if (torchPrefab != null)
+                {
+                    bool prevDisable = ZNetView.m_forceDisableInit;
+                    ZNetView.m_forceDisableInit = true;
+                    try
+                    {
+                        torchGo = UnityEngine.Object.Instantiate(torchPrefab, pos, rot, _wardTorchStagingHolder.transform);
+                    }
+                    finally
+                    {
+                        ZNetView.m_forceDisableInit = prevDisable;
+                    }
+
+                    if (torchGo != null)
+                    {
+                        torchGo.name = $"ValheimTTT_BoundaryWardTorch_{i}";
+                        torchGo.hideFlags = HideFlags.HideAndDontSave;
+
+                        // Strip all network, physics, wear, smoke, fireplace, and material-variation scripts BEFORE activating.
+                        StripTorchComponentsImmediate<RandomMaterialValues>(torchGo);
+                        StripTorchComponentsImmediate<MaterialVariation>(torchGo);
+                        StripTorchComponentsImmediate<StaticPhysics>(torchGo);
+                        StripTorchComponentsImmediate<EffectArea>(torchGo);
+                        StripTorchComponentsImmediate<Fireplace>(torchGo);
+                        StripTorchComponentsImmediate<SmokeSpawner>(torchGo);
+                        StripTorchComponentsImmediate<Piece>(torchGo);
+                        StripTorchComponentsImmediate<WearNTear>(torchGo);
+                        StripTorchComponentsImmediate<ZSyncTransform>(torchGo);
+                        StripTorchComponentsImmediate<ZSyncAnimation>(torchGo);
+                        StripTorchComponentsImmediate<ZNetView>(torchGo);
+                        StripTorchComponentsImmediate<Collider>(torchGo);
+                        StripTorchComponentsImmediate<Rigidbody>(torchGo);
+
+                        torchGo.transform.SetParent(_wardRingObject.transform, worldPositionStays: true);
+                        torchGo.SetActive(true);
+                    }
+                }
+
+                if (torchGo == null)
+                {
+                    torchGo = GameObject.CreatePrimitive(PrimitiveType.Cylinder);
+                    torchGo.name = $"ValheimTTT_BoundaryWardTorchFallback_{i}";
+                    torchGo.hideFlags = HideFlags.HideAndDontSave;
+                    torchGo.transform.SetParent(_wardRingObject.transform, worldPositionStays: false);
+                    torchGo.transform.position = pos + new Vector3(0f, 1.1f, 0f);
+                    torchGo.transform.localScale = new Vector3(0.22f, 1.1f, 0.22f);
+
+                    Collider? fallbackCol = torchGo.GetComponent<Collider>();
+                    if (fallbackCol != null)
+                    {
+                        UnityEngine.Object.DestroyImmediate(fallbackCol);
+                    }
+                }
+
+                Light wardLight = torchGo.AddComponent<Light>();
+                wardLight.type = LightType.Point;
+                wardLight.color = new Color(0.28f, 0.85f, 1.0f);
+                wardLight.range = 7.5f;
+                wardLight.intensity = 1.6f;
+
+                _wardTorchObjects.Add(torchGo);
+            }
+        }
+
+        private static void StripTorchComponentsImmediate<T>(GameObject root) where T : Component
+        {
+            T[] comps = root.GetComponentsInChildren<T>(true);
+            for (int i = 0; i < comps.Length; i++)
+            {
+                if (comps[i] != null)
+                {
+                    UnityEngine.Object.DestroyImmediate(comps[i]);
+                }
+            }
         }
 
         private void DestroyRunicWardPerimeterRing()
         {
+            for (int i = 0; i < _wardTorchObjects.Count; i++)
+            {
+                if (_wardTorchObjects[i] != null)
+                {
+                    UnityEngine.Object.Destroy(_wardTorchObjects[i]);
+                }
+            }
+            _wardTorchObjects.Clear();
+
+            if (_wardTorchStagingHolder != null)
+            {
+                UnityEngine.Object.Destroy(_wardTorchStagingHolder);
+                _wardTorchStagingHolder = null;
+            }
+
             if (_wardRingRenderer != null && _wardRingRenderer.material != null)
             {
                 UnityEngine.Object.Destroy(_wardRingRenderer.material);
@@ -1699,6 +1927,9 @@ namespace ValheimTTT.Arena
 
             if (!TttSessionGate.IsActiveOrHeadlessTest)
             {
+                TttValheimTwistsRuntime.RestoreClientRavenFogIfNeeded(__instance);
+                Instance.DestroyRunicWardPerimeterRing();
+
                 if (_forcedClearSkyEnv)
                 {
                     __instance.SetForceEnvironment(string.Empty);
@@ -1714,19 +1945,35 @@ namespace ValheimTTT.Arena
 
             Instance.SweepInteriorFoliageIfDue();
 
-            if (inSky)
+            if (inActiveArena && TttValheimTwistsRuntime.IsLocalRavenFogActive)
             {
-                if (!_forcedClearSkyEnv || !string.Equals(__instance.m_forceEnv, "Clear", StringComparison.Ordinal))
-                {
-                    __instance.SetForceEnvironment("Clear");
-                    __instance.ForceInstantEnvironmentSwitch();
-                    _forcedClearSkyEnv = true;
-                }
+                TttValheimTwistsRuntime.TickClientRavenFog(__instance, Time.unscaledDeltaTime);
             }
-            else if (_forcedClearSkyEnv)
+            else
             {
-                __instance.SetForceEnvironment(string.Empty);
-                _forcedClearSkyEnv = false;
+                if (inActiveArena)
+                {
+                    TttValheimTwistsRuntime.TickClientRavenFog(__instance, Time.unscaledDeltaTime);
+                }
+                else
+                {
+                    TttValheimTwistsRuntime.RestoreClientRavenFogIfNeeded(__instance);
+                }
+
+                if (inSky)
+                {
+                    if (!_forcedClearSkyEnv || !string.Equals(__instance.m_forceEnv, "Clear", StringComparison.Ordinal))
+                    {
+                        __instance.SetForceEnvironment("Clear");
+                        __instance.ForceInstantEnvironmentSwitch();
+                        _forcedClearSkyEnv = true;
+                    }
+                }
+                else if (_forcedClearSkyEnv)
+                {
+                    __instance.SetForceEnvironment(string.Empty);
+                    _forcedClearSkyEnv = false;
+                }
             }
 
             if (inActiveArena)

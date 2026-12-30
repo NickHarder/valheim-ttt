@@ -905,6 +905,89 @@ namespace ValheimTTT.Combat
     }
 
     /// <summary>
+    /// Pure-C# server-authoritative timer state machine for Traitor Odin's Raven Fog Bank sabotage.
+    /// Allows living Traitors during active rounds to unleash a 20-second fog bank over the arena
+    /// with a 60-second round-wide cooldown (zero Unity/Valheim runtime dependencies).
+    /// </summary>
+    public sealed class RavenFogSabotageEngine
+    {
+        public const float DefaultDurationSec = 20.0f;
+        public const float DefaultCooldownSec = 60.0f;
+
+        private bool _hasTriggered;
+        private float _activeUntilSec = -1f;
+        private float _nextAllowedAtSec;
+
+        public bool IsActiveAt(float nowSec) =>
+            _hasTriggered && !float.IsNaN(nowSec) && !float.IsInfinity(nowSec) && nowSec < _activeUntilSec;
+
+        public float GetRemainingDurationSeconds(float nowSec) =>
+            IsActiveAt(nowSec) ? Math.Max(0f, _activeUntilSec - nowSec) : 0f;
+
+        public float GetRemainingCooldownSeconds(float nowSec) =>
+            _hasTriggered && !float.IsNaN(nowSec) && !float.IsInfinity(nowSec) && nowSec < _nextAllowedAtSec
+                ? Math.Max(0f, _nextAllowedAtSec - nowSec)
+                : 0f;
+
+        public bool TryTriggerRavenFogCore(
+            RoundPhase phase,
+            TttRole role,
+            bool isAlive,
+            float nowSec,
+            out string feedback,
+            float durationSec = DefaultDurationSec,
+            float cooldownSec = DefaultCooldownSec)
+        {
+            if (phase != RoundPhase.Active)
+            {
+                feedback = "Odin's Raven Fog can only be unleashed during an active round.";
+                return false;
+            }
+
+            if (!isAlive || role != TttRole.Traitor)
+            {
+                feedback = "Only a living Traitor can unleash Odin's Raven Fog.";
+                return false;
+            }
+
+            if (float.IsNaN(nowSec) || float.IsInfinity(nowSec))
+            {
+                feedback = "Invalid round timer state.";
+                return false;
+            }
+
+            if (IsActiveAt(nowSec))
+            {
+                int remActive = (int)Math.Ceiling(_activeUntilSec - nowSec);
+                feedback = $"Odin's Raven Fog is already active ({remActive}s remaining).";
+                return false;
+            }
+
+            if (_hasTriggered && nowSec < _nextAllowedAtSec)
+            {
+                int remCd = (int)Math.Ceiling(_nextAllowedAtSec - nowSec);
+                feedback = $"Odin's Raven Fog on cooldown ({remCd}s remaining).";
+                return false;
+            }
+
+            float clampedDur = Math.Max(1.0f, durationSec);
+            float clampedCd = Math.Max(clampedDur, cooldownSec);
+            _hasTriggered = true;
+            _activeUntilSec = nowSec + clampedDur;
+            _nextAllowedAtSec = nowSec + clampedCd;
+            feedback = TttValheimTwistsRuntime.RavenFogAlertMessage;
+            return true;
+        }
+
+        public void Reset()
+        {
+            _hasTriggered = false;
+            _activeUntilSec = -1f;
+            _nextAllowedAtSec = 0f;
+        }
+    }
+
+    /// <summary>
     /// Valheim 1.0 3-method Hoverable + Interactable visual marker attached to client-side
     /// zero-ZDO Bifrost Pocket Portal rings, with animated vortex spin (110 deg/s), ±5% breathing
     /// pulse, light shimmer, transit shockwave pop (1.28x), and rapid warning flicker in the
@@ -1207,10 +1290,246 @@ namespace ValheimTTT.Combat
     /// </summary>
     public static class TttValheimTwistsRuntime
     {
+        public const string RavenFogAlertMessage = "ODIN'S RAVEN FOG DESCENDS! Visibility drops for 20s — watch your back!";
+        public const float RavenFogDurationSec = RavenFogSabotageEngine.DefaultDurationSec;
+        public const float RavenFogCooldownSec = RavenFogSabotageEngine.DefaultCooldownSec;
+
         public static PocketPortalPairEngine PocketPortals { get; } = new PocketPortalPairEngine();
         public static TarFlaskHazardEngine TarHazards { get; } = new TarFlaskHazardEngine();
         public static FramingVialEngine FramingVials { get; } = new FramingVialEngine();
         public static HearthSocialHubEngine HearthSocialHub { get; } = new HearthSocialHubEngine();
+        public static RavenFogSabotageEngine RavenFog { get; } = new RavenFogSabotageEngine();
+
+        public static bool IsLocalRavenFogActive { get; private set; }
+        public static float LocalRavenFogRemainingSeconds { get; private set; }
+
+        private static string _savedPreviousForceEnv = string.Empty;
+        private static bool _hasSavedPreviousForceEnv;
+        private static string _activeRavenFogEnvName = "Misty";
+        private static AudioSource? _ravenFogAudio2D;
+        private static AudioClip? _ravenFogAudioClip;
+
+        public static bool TryTriggerRavenFogCore(
+            RoundPhase phase,
+            TttRole role,
+            bool isAlive,
+            float nowSec,
+            out string feedback,
+            float durationSec = RavenFogDurationSec,
+            float cooldownSec = RavenFogCooldownSec)
+        {
+            return RavenFog.TryTriggerRavenFogCore(phase, role, isAlive, nowSec, out feedback, durationSec, cooldownSec);
+        }
+
+        public static string ResolveRavenFogEnvironmentName(string? arenaName)
+        {
+            if (!string.IsNullOrWhiteSpace(arenaName) &&
+                arenaName!.IndexOf("DeepNorth", StringComparison.OrdinalIgnoreCase) >= 0)
+            {
+                return "Twilight_Snow";
+            }
+
+            return "Misty";
+        }
+
+        public static void ApplyClientRavenFogSync(bool active, float remainingSeconds, string? arenaName = null)
+        {
+            if (active && remainingSeconds > 0.01f)
+            {
+                bool wasActive = IsLocalRavenFogActive;
+                IsLocalRavenFogActive = true;
+                LocalRavenFogRemainingSeconds = remainingSeconds;
+                _activeRavenFogEnvName = ResolveRavenFogEnvironmentName(arenaName);
+
+                if (!wasActive)
+                {
+                    TryStartClientRavenFogLiveSafe();
+                }
+
+                return;
+            }
+
+            RestoreClientRavenFogIfNeeded();
+        }
+
+        public static void TickClientRavenFog(EnvMan? envMan, float dt)
+        {
+            if (GUIManager.IsHeadless())
+            {
+                return;
+            }
+
+            if (!IsLocalRavenFogActive)
+            {
+                if (_hasSavedPreviousForceEnv)
+                {
+                    RestoreClientRavenFogIfNeeded(envMan);
+                }
+
+                return;
+            }
+
+            if (!float.IsNaN(dt) && !float.IsInfinity(dt) && dt > 0f)
+            {
+                LocalRavenFogRemainingSeconds = Math.Max(0f, LocalRavenFogRemainingSeconds - dt);
+            }
+
+            if (LocalRavenFogRemainingSeconds <= 0f)
+            {
+                RestoreClientRavenFogIfNeeded(envMan);
+                return;
+            }
+
+            if (envMan != null && !string.Equals(envMan.m_forceEnv, _activeRavenFogEnvName, StringComparison.Ordinal))
+            {
+                if (!_hasSavedPreviousForceEnv)
+                {
+                    _savedPreviousForceEnv = envMan.m_forceEnv ?? string.Empty;
+                    _hasSavedPreviousForceEnv = true;
+                }
+
+                envMan.SetForceEnvironment(_activeRavenFogEnvName);
+            }
+        }
+
+        public static void RestoreClientRavenFogIfNeeded(EnvMan? envMan = null)
+        {
+            IsLocalRavenFogActive = false;
+            LocalRavenFogRemainingSeconds = 0f;
+
+            if (!_hasSavedPreviousForceEnv)
+            {
+                return;
+            }
+
+            string prevEnv = _savedPreviousForceEnv;
+            _savedPreviousForceEnv = string.Empty;
+            _hasSavedPreviousForceEnv = false;
+
+            TryRestoreClientRavenFogEnvSafe(envMan, prevEnv);
+        }
+
+        [MethodImpl(MethodImplOptions.NoInlining)]
+        private static void TryStartClientRavenFogLiveSafe()
+        {
+            try
+            {
+                if (GUIManager.IsHeadless())
+                {
+                    return;
+                }
+
+                EnvMan? envMan = EnvMan.instance;
+                if (envMan != null)
+                {
+                    if (!_hasSavedPreviousForceEnv)
+                    {
+                        _savedPreviousForceEnv = envMan.m_forceEnv ?? string.Empty;
+                        _hasSavedPreviousForceEnv = true;
+                    }
+
+                    envMan.SetForceEnvironment(_activeRavenFogEnvName);
+                    envMan.ForceInstantEnvironmentSwitch();
+                }
+
+                PlayRavenFogAudioSafe();
+
+                Player? localPlayer = Player.m_localPlayer;
+                if (localPlayer != null)
+                {
+                    SpawnClientSwoopingHuginVisual(localPlayer.transform.position);
+                }
+
+                TttHudOverlay.NotifyToast(RavenFogAlertMessage, 6.0f);
+            }
+            catch
+            {
+                // Ignore in net8.0 unit test host or headless environments.
+            }
+        }
+
+        [MethodImpl(MethodImplOptions.NoInlining)]
+        private static void TryRestoreClientRavenFogEnvSafe(EnvMan? envMan, string previousEnv)
+        {
+            try
+            {
+                if (GUIManager.IsHeadless())
+                {
+                    return;
+                }
+
+                EnvMan? em = envMan ?? EnvMan.instance;
+                if (em != null)
+                {
+                    em.SetForceEnvironment(previousEnv ?? string.Empty);
+                }
+            }
+            catch
+            {
+                // Ignore in net8.0 unit test host or headless environments.
+            }
+        }
+
+        [MethodImpl(MethodImplOptions.NoInlining)]
+        private static void PlayRavenFogAudioSafe()
+        {
+            try
+            {
+                if (GUIManager.IsHeadless())
+                {
+                    return;
+                }
+
+                Player? local = Player.m_localPlayer;
+                if (local != null)
+                {
+                    SpawnClientTransientVfx(local.transform.position, "sfx_raven_flyaway", "sfx_thunder", 3.0f);
+                }
+
+                if (_ravenFogAudioClip == null)
+                {
+                    const int sampleRate = 22050;
+                    const int len = 33075; // ~1.5s eerie raven wingbeat/caw + low thunder mist swell
+                    float[] samples = new float[len];
+                    uint seed = 0x0D14F061u;
+                    for (int i = 0; i < len; i++)
+                    {
+                        float t = i / (float)sampleRate;
+                        seed = seed * 1664525u + 1013904223u;
+                        float noise = ((seed >> 8) / 16777215f) * 2f - 1f;
+                        float cawEnv = t < 0.48f ? Mathf.Sin(Mathf.PI * (t / 0.48f)) : 0f;
+                        float cawFreq = 420f - 140f * t + 38f * Mathf.Sin(2f * Mathf.PI * 26f * t);
+                        float caw = (Mathf.Sin(2f * Mathf.PI * cawFreq * t) + 0.45f * Mathf.Sin(4f * Mathf.PI * cawFreq * t)) * cawEnv * 0.34f;
+                        float thunder = (noise * 0.32f + Mathf.Sin(2f * Mathf.PI * (58f - 14f * t) * t) * 0.45f) * Mathf.Exp(-t * 1.6f);
+                        samples[i] = Mathf.Clamp(caw + thunder, -1f, 1f);
+                    }
+
+                    _ravenFogAudioClip = AudioClip.Create("TTT_OdinRavenFog", len, 1, sampleRate, stream: false);
+                    _ravenFogAudioClip.SetData(samples, 0);
+                }
+
+                if (_ravenFogAudio2D == null)
+                {
+                    var go = new GameObject("ValheimTTT_RavenFogAudio2D");
+                    go.hideFlags = HideFlags.HideAndDontSave;
+                    UnityEngine.Object.DontDestroyOnLoad(go);
+                    AudioSource src = go.AddComponent<AudioSource>();
+                    src.spatialBlend = 0f;
+                    src.playOnAwake = false;
+                    src.loop = false;
+                    src.bypassEffects = true;
+                    src.bypassListenerEffects = true;
+                    src.bypassReverbZones = true;
+                    _ravenFogAudio2D = src;
+                }
+
+                _ravenFogAudio2D.PlayOneShot(_ravenFogAudioClip, 0.85f);
+            }
+            catch
+            {
+                // Ignore audio errors in headless environments.
+            }
+        }
 
         private sealed class ClientTarPuddleRecord
         {
@@ -1370,6 +1689,7 @@ namespace ValheimTTT.Combat
             TarHazards.Reset();
             FramingVials.Reset();
             HearthSocialHub.Reset();
+            RavenFog.Reset();
             ClientSyncedTarPuddles.Clear();
             _nextLocalHearthPollTime = 0f;
             _lastLocalHearthPollTime = 0f;
@@ -1895,11 +2215,28 @@ namespace ValheimTTT.Combat
 
         public static void ClearClientVisuals()
         {
+            RestoreClientRavenFogIfNeeded();
             ClientSyncedTarPuddles.Clear();
             _nextLocalHearthPollTime = 0f;
             _lastLocalHearthPollTime = 0f;
             _localHearthSteamId = 0UL;
             HearthSocialHub.Reset();
+
+            if (_ravenFogAudio2D != null)
+            {
+                if (_ravenFogAudio2D.gameObject != null)
+                {
+                    UnityEngine.Object.Destroy(_ravenFogAudio2D.gameObject);
+                }
+
+                _ravenFogAudio2D = null;
+            }
+
+            if (_ravenFogAudioClip != null)
+            {
+                UnityEngine.Object.Destroy(_ravenFogAudioClip);
+                _ravenFogAudioClip = null;
+            }
 
             if (ClientPortalVisuals.Count > 0)
             {

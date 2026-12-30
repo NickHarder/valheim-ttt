@@ -326,6 +326,8 @@ namespace ValheimTTT.Core
         public string TriggeredByLabel { get; set; } = string.Empty;
         public bool CinderStormActive { get; set; }
         public float CinderStormRemainingSeconds { get; set; }
+        public bool RavenFogActive { get; set; }
+        public float RavenFogRemainingSeconds { get; set; }
     }
 
     public sealed class WardPingPacket

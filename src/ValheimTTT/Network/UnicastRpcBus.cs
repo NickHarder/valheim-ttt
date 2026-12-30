@@ -1069,6 +1069,8 @@ namespace ValheimTTT.Network
             pkg.Write(pkt.TriggeredByLabel ?? string.Empty);
             pkg.Write(pkt.CinderStormActive);
             pkg.Write(pkt.CinderStormRemainingSeconds);
+            pkg.Write(pkt.RavenFogActive);
+            pkg.Write(pkt.RavenFogRemainingSeconds);
             SendToPeer(peerId, TttRpcNames.SabotageSync, pkg);
         }
 
@@ -2243,7 +2245,11 @@ namespace ValheimTTT.Network
                 string triggeredByLabel = ClampString(pkg.ReadString());
                 bool cinderStormActive = pkg.GetPos() < pkg.Size() && pkg.ReadBool();
                 float cinderStormRemainingSeconds = pkg.GetPos() < pkg.Size() ? pkg.ReadSingle() : 0f;
-                if (!IsValidCoordinate(remainingSeconds) || !IsValidCoordinate(cinderStormRemainingSeconds))
+                bool ravenFogActive = pkg.GetPos() < pkg.Size() && pkg.ReadBool();
+                float ravenFogRemainingSeconds = pkg.GetPos() < pkg.Size() ? pkg.ReadSingle() : 0f;
+                if (!IsValidCoordinate(remainingSeconds) ||
+                    !IsValidCoordinate(cinderStormRemainingSeconds) ||
+                    !IsValidCoordinate(ravenFogRemainingSeconds))
                 {
                     return;
                 }
@@ -2254,7 +2260,9 @@ namespace ValheimTTT.Network
                     RemainingSeconds = remainingSeconds,
                     TriggeredByLabel = triggeredByLabel,
                     CinderStormActive = cinderStormActive,
-                    CinderStormRemainingSeconds = cinderStormRemainingSeconds
+                    CinderStormRemainingSeconds = cinderStormRemainingSeconds,
+                    RavenFogActive = ravenFogActive,
+                    RavenFogRemainingSeconds = ravenFogRemainingSeconds
                 });
             }
             catch (Exception)

@@ -5,6 +5,7 @@ using System.Linq;
 using BepInEx.Configuration;
 using ValheimTTT.Arena;
 using ValheimTTT.Audio;
+using ValheimTTT.Combat;
 using ValheimTTT.Config;
 using ValheimTTT.Core;
 using ValheimTTT.Server;
@@ -562,6 +563,184 @@ namespace ValheimTTT.Tests
             Assert.NotEmpty(stairs);
             Assert.All(stairs, s => Assert.Equal("stone_stair", s.Prefab));
             Assert.Contains(stairs, s => (43.2f + s.PosY) <= 37.5f);
+        }
+
+        [Fact]
+        public void SelectBestOutdoorShrineOffset_PrefersOpenSkyFlatDrySquareOverRoofedSteepAndWater()
+        {
+            // Verify 8 candidate offsets: 0m center + 7 ring offsets at 8m–14m
+            Assert.Equal(8, TttGroundedSiteLocator.OutdoorShrineCandidateOffsets.Length);
+            Assert.Equal((0.0f, 0.0f), TttGroundedSiteLocator.OutdoorShrineCandidateOffsets[0]);
+            for (int i = 1; i < TttGroundedSiteLocator.OutdoorShrineCandidateOffsets.Length; i++)
+            {
+                var (rx, rz) = TttGroundedSiteLocator.OutdoorShrineCandidateOffsets[i];
+                float dist = (float)Math.Sqrt(rx * rx + rz * rz);
+                Assert.InRange(dist, 8.0f, 14.0f);
+            }
+
+            // Center (0,0) is beneath a vanilla WoodVillage1 cabin roof; candidate #6 (-2.23, -9.75) is flat dry open sky;
+            // candidates #1..#5 & #7 are either underwater (<30.8m), roofed, or steeply sloped.
+            var target = TttGroundedSiteLocator.OutdoorShrineCandidateOffsets[6];
+            float originX = -2400f;
+            float originZ = -2600f;
+
+            float SampleHeight(float wx, float wz)
+            {
+                float rx = wx - originX;
+                float rz = wz - originZ;
+
+                // Candidate #1 is underwater
+                var c1 = TttGroundedSiteLocator.OutdoorShrineCandidateOffsets[1];
+                if (Math.Abs(rx - c1.RelX) < 3.5f && Math.Abs(rz - c1.RelZ) < 3.5f)
+                {
+                    return 28.5f;
+                }
+
+                // Candidate #6 is perfectly flat dry village square at 35.0m
+                if (Math.Abs(rx - target.RelX) < 3.5f && Math.Abs(rz - target.RelZ) < 3.5f)
+                {
+                    return 35.0f;
+                }
+
+                // Other spots have a steep cliff slope (4m vertical swing across ±2.5m probes)
+                return 36.0f + (rx - (float)Math.Floor(rx / 5.0f) * 5.0f) * 1.8f;
+            }
+
+            bool HasOverheadRoof(float wx, float gy, float wz)
+            {
+                float rx = wx - originX;
+                float rz = wz - originZ;
+                // Center cabin + candidate #2 + candidate #3 are roofed
+                var c2 = TttGroundedSiteLocator.OutdoorShrineCandidateOffsets[2];
+                var c3 = TttGroundedSiteLocator.OutdoorShrineCandidateOffsets[3];
+                return (Math.Abs(rx) < 3.0f && Math.Abs(rz) < 3.0f) ||
+                       (Math.Abs(rx - c2.RelX) < 2.0f && Math.Abs(rz - c2.RelZ) < 2.0f) ||
+                       (Math.Abs(rx - c3.RelX) < 2.0f && Math.Abs(rz - c3.RelZ) < 2.0f);
+            }
+
+            var chosen = TttGroundedSiteLocator.SelectBestOutdoorShrineOffset(
+                originX,
+                originZ,
+                SampleHeight,
+                HasOverheadRoof);
+
+            Assert.Equal(target.RelX, chosen.RelX, precision: 2);
+            Assert.Equal(target.RelZ, chosen.RelZ, precision: 2);
+            Assert.True(chosen.GroundY >= TttGroundedSiteLocator.MinOutdoorShrineDryGroundY);
+
+            // End-to-end OpenWorldRealVillage build places the Tester Shrine at the selected outdoor square
+            ArenaDefinition village = TttGroundedSiteLocator.BuildProceduralOpenWorldArena(
+                TttGroundedSiteLocator.OpenWorldRealVillage,
+                originX,
+                originY: 35.0f,
+                originZ,
+                boundaryRadius: 65f,
+                sampleGroundHeight: SampleHeight,
+                raycastSurfaceY: null,
+                waterLevel: 30f,
+                hasOverheadObstruction: HasOverheadRoof);
+
+            TesterEntityDef tester = Assert.Single(village.Testers);
+            Assert.Equal(target.RelX + 1.0f, tester.X, precision: 2);
+            Assert.Equal(target.RelZ, tester.Z, precision: 2);
+        }
+
+        [Fact]
+        public void TryTriggerRavenFogCore_EnforcesLivingTraitorRole_60sCooldown_And20sDurationExpiry()
+        {
+            var engine = new RavenFogSabotageEngine();
+
+            // Non-active phase rejected
+            Assert.False(engine.TryTriggerRavenFogCore(RoundPhase.Prep, TttRole.Traitor, isAlive: true, nowSec: 5f, out _));
+            Assert.False(engine.TryTriggerRavenFogCore(RoundPhase.Wait, TttRole.Traitor, isAlive: true, nowSec: 5f, out _));
+            Assert.False(engine.TryTriggerRavenFogCore(RoundPhase.Post, TttRole.Traitor, isAlive: true, nowSec: 5f, out _));
+
+            // Innocent, Detective, and dead Traitor rejected
+            Assert.False(engine.TryTriggerRavenFogCore(RoundPhase.Active, TttRole.Innocent, isAlive: true, nowSec: 10f, out _));
+            Assert.False(engine.TryTriggerRavenFogCore(RoundPhase.Active, TttRole.Detective, isAlive: true, nowSec: 10f, out _));
+            Assert.False(engine.TryTriggerRavenFogCore(RoundPhase.Active, TttRole.Traitor, isAlive: false, nowSec: 10f, out _));
+
+            // Living Traitor during active round succeeds
+            Assert.True(engine.TryTriggerRavenFogCore(RoundPhase.Active, TttRole.Traitor, isAlive: true, nowSec: 10f, out string alert));
+            Assert.Equal(TttValheimTwistsRuntime.RavenFogAlertMessage, alert);
+            Assert.True(engine.IsActiveAt(10f));
+            Assert.True(engine.IsActiveAt(29.5f));
+            Assert.Equal(20f, engine.GetRemainingDurationSeconds(10f), precision: 2);
+
+            // Re-trigger while active rejected
+            Assert.False(engine.TryTriggerRavenFogCore(RoundPhase.Active, TttRole.Traitor, isAlive: true, nowSec: 20f, out string activeErr));
+            Assert.Contains("active", activeErr, StringComparison.OrdinalIgnoreCase);
+
+            // After 20s duration expiry (t = 30s), fog is inactive, but 60s cooldown blocks re-trigger until t = 70s
+            Assert.False(engine.IsActiveAt(30f));
+            Assert.Equal(0f, engine.GetRemainingDurationSeconds(30f), precision: 3);
+            Assert.False(engine.TryTriggerRavenFogCore(RoundPhase.Active, TttRole.Traitor, isAlive: true, nowSec: 30f, out string cdErr));
+            Assert.Contains("cooldown", cdErr, StringComparison.OrdinalIgnoreCase);
+            Assert.False(engine.TryTriggerRavenFogCore(RoundPhase.Active, TttRole.Traitor, isAlive: true, nowSec: 69.5f, out _));
+
+            // After full 60s cooldown (t = 70s), living Traitor can trigger again
+            Assert.True(engine.TryTriggerRavenFogCore(RoundPhase.Active, TttRole.Traitor, isAlive: true, nowSec: 70f, out _));
+            Assert.True(engine.IsActiveAt(75f));
+            Assert.False(engine.IsActiveAt(90f));
+
+            // Environment selection: DeepNorth uses Twilight_Snow; village/citadel uses Misty
+            Assert.Equal("Twilight_Snow", TttValheimTwistsRuntime.ResolveRavenFogEnvironmentName("DeepNorthBastion"));
+            Assert.Equal("Misty", TttValheimTwistsRuntime.ResolveRavenFogEnvironmentName("OpenWorldRealVillage"));
+            Assert.Equal("Misty", TttValheimTwistsRuntime.ResolveRavenFogEnvironmentName("FjordKeep"));
+
+            // Chat command /ttt_fog & RoundStateMachine server wiring
+            Assert.True(TttAdminCommands.TryParseChatCommand(
+                "/ttt_fog",
+                out bool isMenu,
+                out bool isHelp,
+                out AdminCommandType cmd,
+                out string arg1,
+                out _));
+            Assert.False(isMenu);
+            Assert.False(isHelp);
+            Assert.Equal(AdminCommandType.ControlRound, cmd);
+            Assert.Equal("fog", arg1);
+
+            var fsm = new RoundStateMachine();
+            fsm.Settings.MinPlayers = 2;
+            fsm.Settings.PersistKarmaJson = false;
+            fsm.Settings.PrepSeconds = 1f;
+            fsm.Settings.RoundSeconds = 300f;
+            fsm.Initialize();
+
+            fsm.AddOrUpdateSessionForTest(4001UL, 1L, "LokiTraitor");
+            fsm.AddOrUpdateSessionForTest(4002UL, 2L, "GuardInnocent");
+            fsm.ForceStartPrepForTest();
+            fsm.ForceStartActiveForTest();
+            fsm.TryGetSession(4001UL, out PlayerSessionState traitor);
+            fsm.TryGetSession(4002UL, out PlayerSessionState innocent);
+            traitor.Role = TttRole.Traitor;
+            innocent.Role = TttRole.Innocent;
+
+            // Innocent rejected via command & SpecialGadget
+            var (innOk, _) = TttAdminCommands.ExecuteServerAdminCommandCore(fsm, innocent.SteamId, cmd, arg1, string.Empty);
+            Assert.False(innOk);
+            Assert.False(fsm.HandleSpecialGadget(innocent.SteamId, SpecialGadgetEvent.TriggerRavenFog, 0UL, 0f, 0f, 0f));
+
+            // Traitor triggers via SpecialGadget -> broadcasts SabotageSync with RavenFogActive for 20s
+            Assert.True(fsm.HandleSpecialGadget(traitor.SteamId, SpecialGadgetEvent.TriggerRavenFog, 0UL, 0f, 0f, 0f));
+            Assert.Equal(20f, fsm.ActiveRavenFogRemainingSeconds, precision: 2);
+            Assert.True(fsm.LastSabotageSyncForTest.RavenFogActive);
+            Assert.Equal(20f, fsm.LastSabotageSyncForTest.RavenFogRemainingSeconds, precision: 2);
+
+            // Tick 20.1s -> Raven Fog expires and clears automatically
+            fsm.TickForTest(20.1f);
+            Assert.Equal(0f, fsm.ActiveRavenFogRemainingSeconds, precision: 3);
+            Assert.False(fsm.LastSabotageSyncForTest.RavenFogActive);
+
+            // Still on 60s cooldown after 20.1s
+            Assert.False(fsm.TryTriggerRavenFog(traitor.SteamId, out _));
+
+            // Advance remaining 40s cooldown -> succeeds again via /ttt_fog command core
+            fsm.TickForTest(40.1f);
+            var (trOk, trMsg) = TttAdminCommands.ExecuteServerAdminCommandCore(fsm, traitor.SteamId, cmd, arg1, string.Empty);
+            Assert.True(trOk, trMsg);
+            Assert.True(fsm.LastSabotageSyncForTest.RavenFogActive);
         }
     }
 }

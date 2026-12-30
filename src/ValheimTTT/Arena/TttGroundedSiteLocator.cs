@@ -149,6 +149,24 @@ namespace ValheimTTT.Arena
         public const float DefaultOpenWorldBoundaryRadius = 65f;
         public const float MinOpenWorldBoundaryRadius = 35f;
         public const float MaxOpenWorldBoundaryRadius = 120f;
+        public const float MinOutdoorShrineDryGroundY = 30.8f;
+
+        /// <summary>
+        /// 8 deterministic outdoor shrine candidate offsets around the village center:
+        /// index 0 is 0m center, indices 1..7 form a 7-point ring at 8m–14m so the portable
+        /// Runic Traitor Tester Shrine avoids clipping inside vanilla WoodVillage1 cabins.
+        /// </summary>
+        public static readonly (float RelX, float RelZ)[] OutdoorShrineCandidateOffsets =
+        {
+            (0.0f, 0.0f),
+            (8.0f, 0.0f),
+            (6.86f, 8.60f),
+            (-3.00f, 13.50f),
+            (-8.56f, 4.12f),
+            (-11.26f, -5.42f),
+            (-2.23f, -9.75f),
+            (8.11f, -10.16f)
+        };
 
         private const float CoarseScanStepMeters = 160f;
         private const int MaxSkirtSegmentsPerColumn = 10;
@@ -1274,11 +1292,118 @@ namespace ValheimTTT.Arena
         }
 
         /// <summary>
+        /// Pure-C# outdoor village square selector for the portable Runic Traitor Tester Shrine.
+        /// Samples 8 candidate offsets around (originX, originZ) — 0m center + 7 ring offsets at 8m–14m —
+        /// and picks the flattest unobstructed open-sky dry spot (no overhead Piece/roof obstruction,
+        /// ground Y >= minDryGroundY [30.8m], minimal local slope).
+        /// </summary>
+        public static (float RelX, float RelZ, float GroundY) SelectBestOutdoorShrineOffset(
+            float originX,
+            float originZ,
+            Func<float, float, float> sampleGroundHeight,
+            Func<float, float, float, bool>? hasOverheadObstruction = null,
+            float minDryGroundY = MinOutdoorShrineDryGroundY)
+        {
+            if (sampleGroundHeight == null)
+            {
+                throw new ArgumentNullException(nameof(sampleGroundHeight));
+            }
+
+            const float slopeProbeRadius = 2.5f;
+            float bestScore = float.NegativeInfinity;
+            float bestRelX = 0f;
+            float bestRelZ = 0f;
+            float bestGroundY = minDryGroundY;
+            bool hasBest = false;
+
+            for (int i = 0; i < OutdoorShrineCandidateOffsets.Length; i++)
+            {
+                (float rx, float rz) = OutdoorShrineCandidateOffsets[i];
+                float wx = originX + rx;
+                float wz = originZ + rz;
+
+                float centerY = sampleGroundHeight(wx, wz);
+                if (float.IsNaN(centerY) || float.IsInfinity(centerY))
+                {
+                    continue;
+                }
+
+                float hEast = sampleGroundHeight(wx + slopeProbeRadius, wz);
+                float hWest = sampleGroundHeight(wx - slopeProbeRadius, wz);
+                float hNorth = sampleGroundHeight(wx, wz + slopeProbeRadius);
+                float hSouth = sampleGroundHeight(wx, wz - slopeProbeRadius);
+
+                float minH = centerY;
+                float maxH = centerY;
+                if (!float.IsNaN(hEast) && !float.IsInfinity(hEast))
+                {
+                    if (hEast < minH) minH = hEast;
+                    if (hEast > maxH) maxH = hEast;
+                }
+                if (!float.IsNaN(hWest) && !float.IsInfinity(hWest))
+                {
+                    if (hWest < minH) minH = hWest;
+                    if (hWest > maxH) maxH = hWest;
+                }
+                if (!float.IsNaN(hNorth) && !float.IsInfinity(hNorth))
+                {
+                    if (hNorth < minH) minH = hNorth;
+                    if (hNorth > maxH) maxH = hNorth;
+                }
+                if (!float.IsNaN(hSouth) && !float.IsInfinity(hSouth))
+                {
+                    if (hSouth < minH) minH = hSouth;
+                    if (hSouth > maxH) maxH = hSouth;
+                }
+
+                float slopeSpan = Math.Max(0f, maxH - minH);
+                bool isDry = centerY >= minDryGroundY && minH >= (minDryGroundY - 0.35f);
+                bool obstructed = hasOverheadObstruction != null && hasOverheadObstruction(wx, centerY, wz);
+                float dist = (float)Math.Sqrt(rx * rx + rz * rz);
+
+                float tierScore;
+                if (!obstructed && isDry)
+                {
+                    tierScore = 1000f;
+                }
+                else if (!obstructed)
+                {
+                    tierScore = 200f - Math.Max(0f, minDryGroundY - centerY) * 40f;
+                }
+                else if (isDry)
+                {
+                    tierScore = 0f;
+                }
+                else
+                {
+                    tierScore = -500f - Math.Max(0f, minDryGroundY - centerY) * 40f;
+                }
+
+                float score = tierScore - (slopeSpan * 25f) - (dist * 0.25f);
+                if (!hasBest || score > bestScore)
+                {
+                    hasBest = true;
+                    bestScore = score;
+                    bestRelX = rx;
+                    bestRelZ = rz;
+                    bestGroundY = centerY;
+                }
+            }
+
+            if (!hasBest)
+            {
+                return (0f, 0f, Math.Max(minDryGroundY, sampleGroundHeight(originX, originZ)));
+            }
+
+            return (bestRelX, bestRelZ, bestGroundY);
+        }
+
+        /// <summary>
         /// Pure-C# procedural Open-World arena builder for OpenWorldHere, OpenWorldRealVillage,
         /// OpenWorldMeadowsVillage, and OpenWorldForestOutpost:
         /// - Auto-seeds >= 20 grounded/indoor player spawns (>= 3m apart, >= waterLevel + 0.6f)
         /// - Auto-seeds >= 36 weapon + ammo loot markers on terrain + solid-floor raycasts
-        /// - Spawns a compact non-persistent Runic Traitor Tester Shrine near center (tester_gate, tester_lantern, SabotageTester)
+        /// - Spawns a compact non-persistent Runic Traitor Tester Shrine on the flattest open-sky outdoor square
         /// - Spawns lightweight terrain-snapped cover for OpenWorldMeadowsVillage and OpenWorldForestOutpost
         /// </summary>
         public static ArenaDefinition BuildProceduralOpenWorldArena(
@@ -1289,7 +1414,8 @@ namespace ValheimTTT.Arena
             float boundaryRadius,
             Func<float, float, float> sampleGroundHeight,
             Func<float, float, float, float?>? raycastSurfaceY = null,
-            float waterLevel = DefaultWaterLevelY)
+            float waterLevel = DefaultWaterLevelY,
+            Func<float, float, float, bool>? hasOverheadObstruction = null)
         {
             string resolvedName = string.IsNullOrWhiteSpace(arenaName) ? OpenWorldHere : arenaName.Trim();
             float radius = Math.Max(MinOpenWorldBoundaryRadius, Math.Min(MaxOpenWorldBoundaryRadius, boundaryRadius));
@@ -1312,14 +1438,15 @@ namespace ValheimTTT.Arena
                 return gh;
             }
 
-            // 1. Compact non-persistent Runic Traitor Tester Shrine near center (+5m X)
-            float shrineRelX = 5.0f;
-            float shrineRelZ = 0.0f;
-            float shrineRelY = sampleGroundHeight(originX + shrineRelX, originZ + shrineRelZ) - originY;
-            if (originY + shrineRelY < minSafeY)
-            {
-                shrineRelY = minSafeY - originY;
-            }
+            // 1. Compact non-persistent Runic Traitor Tester Shrine placed at the flattest unobstructed outdoor spot
+            float minDryShrineY = Math.Max(MinOutdoorShrineDryGroundY, minSafeY);
+            (float shrineRelX, float shrineRelZ, float shrineGroundY) = SelectBestOutdoorShrineOffset(
+                originX,
+                originZ,
+                sampleGroundHeight,
+                hasOverheadObstruction,
+                minDryShrineY);
+            float shrineRelY = Math.Max(minSafeY, shrineGroundY) - originY;
 
             def.Pieces.Add(CreateStaticPiece("stone_floor_2x2", shrineRelX, shrineRelY, shrineRelZ, 0f));
             def.Pieces.Add(CreateStaticPiece("stone_floor_2x2", shrineRelX + 2f, shrineRelY, shrineRelZ, 0f));

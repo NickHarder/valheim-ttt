@@ -278,6 +278,7 @@ namespace ValheimTTT.Server
         private readonly KarmaManager _karmaManager = new KarmaManager();
         private readonly ShadowHpAuditor _shadowHpAuditor = new ShadowHpAuditor();
         private readonly DnaTracker _dnaTracker = new DnaTracker();
+        private readonly RavenFogSabotageEngine _ravenFogEngine = new RavenFogSabotageEngine();
         private readonly TrapAndTesterController _trapController;
         private readonly RandomNumberGenerator _tokenRng = RandomNumberGenerator.Create();
         private readonly System.Random _arenaRng = new System.Random();
@@ -373,6 +374,7 @@ namespace ValheimTTT.Server
         public uint ConfigRevision { get; private set; }
         public float ActiveEclipseRemainingSeconds { get; private set; }
         public float ActiveCinderStormRemainingSeconds { get; private set; }
+        public float ActiveRavenFogRemainingSeconds { get; private set; }
         public float NextEclipseAllowedAt { get; private set; }
         public ValheimTTT.Arena.ArenaDefinition? ActiveArenaDefinition { get; set; }
         public bool IsKarmaActiveForCurrentRound =>
@@ -797,6 +799,16 @@ namespace ValheimTTT.Server
                             if (ActiveEclipseRemainingSeconds <= 0f)
                             {
                                 ActiveEclipseRemainingSeconds = 0f;
+                                BroadcastSabotageSyncInternal(BuildCurrentSabotageSyncPacket());
+                            }
+                        }
+
+                        if (ActiveRavenFogRemainingSeconds > 0f)
+                        {
+                            ActiveRavenFogRemainingSeconds = Math.Max(0f, ActiveRavenFogRemainingSeconds - clampedDt);
+                            if (ActiveRavenFogRemainingSeconds <= 0f)
+                            {
+                                ActiveRavenFogRemainingSeconds = 0f;
                                 BroadcastSabotageSyncInternal(BuildCurrentSabotageSyncPacket());
                             }
                         }
@@ -1644,6 +1656,17 @@ namespace ValheimTTT.Server
                     }
 
                     return true;
+                }
+
+                case SpecialGadgetEvent.TriggerRavenFog:
+                {
+                    bool triggered = TryTriggerRavenFog(senderSteamId, out string fogFeedback);
+                    if (!triggered && CanSendNetwork && sender.PeerId != 0L && !string.IsNullOrEmpty(fogFeedback))
+                    {
+                        SendReceiveChatSafe(sender.PeerId, ChatChannel.System, "Sabotage", 0, fogFeedback);
+                    }
+
+                    return triggered;
                 }
 
                 default:
@@ -7907,19 +7930,68 @@ namespace ValheimTTT.Server
             return true;
         }
 
+        public bool TryTriggerRavenFog(ulong activatorSteamId, out string feedback)
+        {
+            if (!Settings.EnableSabotageEvents)
+            {
+                feedback = "Sabotage events are disabled on this server.";
+                return false;
+            }
+
+            bool hasSession = _sessions.TryGetValue(activatorSteamId, out PlayerSessionState? activator);
+            TttRole role = hasSession && activator != null ? activator.Role : TttRole.None;
+            bool isAlive = hasSession && activator != null && activator.IsAlive;
+            float now = GetWorldTime();
+
+            if (!_ravenFogEngine.TryTriggerRavenFogCore(
+                    CurrentPhase,
+                    role,
+                    isAlive,
+                    now,
+                    out feedback))
+            {
+                return false;
+            }
+
+            ActiveRavenFogRemainingSeconds = _ravenFogEngine.GetRemainingDurationSeconds(now);
+            BroadcastSabotageSyncInternal(BuildCurrentSabotageSyncPacket("Odin's Raven Fog"));
+
+            if (CanSendNetwork)
+            {
+                foreach (PlayerSessionState s in _sessions.Values)
+                {
+                    if (!s.IsBot && s.PeerId != 0L)
+                    {
+                        SendReceiveChatSafe(s.PeerId, ChatChannel.System, "Sabotage", 0, TttValheimTwistsRuntime.RavenFogAlertMessage);
+                    }
+                }
+            }
+
+            string ts = FormatRoundElapsedTimestamp(now);
+            _killTimeline.Add($"{ts} {TttValheimTwistsRuntime.RavenFogAlertMessage}");
+            return true;
+        }
+
         private SabotageSyncPacket BuildCurrentSabotageSyncPacket(string? triggeredByLabel = null)
         {
             bool eclipseActive = ActiveEclipseRemainingSeconds > 0f;
             bool cinderActive = ActiveCinderStormRemainingSeconds > 0f;
+            bool ravenFogActive = ActiveRavenFogRemainingSeconds > 0f;
             string label = triggeredByLabel ??
-                (eclipseActive ? "Fenrir Eclipse" : (cinderActive ? "Ashlands Cinder Storm" : string.Empty));
+                (eclipseActive
+                    ? "Fenrir Eclipse"
+                    : (ravenFogActive
+                        ? "Odin's Raven Fog"
+                        : (cinderActive ? "Ashlands Cinder Storm" : string.Empty)));
             return new SabotageSyncPacket
             {
                 EclipseActive = eclipseActive,
                 RemainingSeconds = eclipseActive ? ActiveEclipseRemainingSeconds : 0f,
                 TriggeredByLabel = label,
                 CinderStormActive = cinderActive,
-                CinderStormRemainingSeconds = cinderActive ? ActiveCinderStormRemainingSeconds : 0f
+                CinderStormRemainingSeconds = cinderActive ? ActiveCinderStormRemainingSeconds : 0f,
+                RavenFogActive = ravenFogActive,
+                RavenFogRemainingSeconds = ravenFogActive ? ActiveRavenFogRemainingSeconds : 0f
             };
         }
 
@@ -7948,10 +8020,14 @@ namespace ValheimTTT.Server
 
         private void ClearSabotageStates(bool broadcastIfActive)
         {
-            bool wasActive = ActiveEclipseRemainingSeconds > 0f || ActiveCinderStormRemainingSeconds > 0f;
+            bool wasActive = ActiveEclipseRemainingSeconds > 0f ||
+                             ActiveCinderStormRemainingSeconds > 0f ||
+                             ActiveRavenFogRemainingSeconds > 0f;
             ActiveEclipseRemainingSeconds = 0f;
             NextEclipseAllowedAt = 0f;
             ActiveCinderStormRemainingSeconds = 0f;
+            ActiveRavenFogRemainingSeconds = 0f;
+            _ravenFogEngine.Reset();
             _nextCinderStormWorldTime = 0f;
             _nextCinderStormTickWorldTime = 0f;
             if (broadcastIfActive && wasActive)

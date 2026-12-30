@@ -496,6 +496,13 @@ namespace ValheimTTT.Combat
 
         public static void ApplyClientSabotageSync(SabotageSyncPacket? pkt)
         {
+            bool ravenFogActive = pkt != null && pkt.RavenFogActive && pkt.RavenFogRemainingSeconds > 0f;
+            string? activeArenaName = SkyArenaManager.Instance.ActiveArena?.Name;
+            TttValheimTwistsRuntime.ApplyClientRavenFogSync(
+                ravenFogActive,
+                pkt?.RavenFogRemainingSeconds ?? 0f,
+                activeArenaName);
+
             bool active = pkt != null && pkt.EclipseActive && pkt.RemainingSeconds > 0f;
             bool wasActive = IsLocalEclipseActive;
 
@@ -2972,6 +2979,7 @@ namespace ValheimTTT.Combat
                 case SpecialGadgetEvent.TransitPocketPortal:
                 case SpecialGadgetEvent.ThrowTarFlask:
                 case SpecialGadgetEvent.ApplyFramingVial:
+                case SpecialGadgetEvent.TriggerRavenFog:
                 {
                     RoundStateMachine.Instance.HandleSpecialGadget(senderSteamId, evt, targetSteamId, x, y, z);
                     break;

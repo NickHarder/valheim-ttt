@@ -293,6 +293,17 @@ namespace ValheimTTT.Server
                 onlyServer: false);
 
             _ = new Terminal.ConsoleCommand(
+                "ttt_fog",
+                "Unleash a 20s Odin's Raven Fog Bank over the arena (living Traitors, 60s cooldown).",
+                args =>
+                {
+                    DispatchCommandFromConsole(args.Context, AdminCommandType.ControlRound, "fog", string.Empty);
+                },
+                isCheat: false,
+                isNetwork: false,
+                onlyServer: false);
+
+            _ = new Terminal.ConsoleCommand(
                 "ttt_mutator",
                 "Set round mutator for next/active round (ttt_mutator <None|GoldenCrossbowsOnly|LowGravityValkyrieLeap|NiflheimDenseMist|DoubleTraitorsParanoia|SpeedHaste|AshlandsCinderStorm|ForsakenEikthyrRush|DraugrValkyriePact>). Admin only.",
                 args =>
@@ -383,7 +394,7 @@ namespace ValheimTTT.Server
             if (isHelpCommand)
             {
                 reply?.Invoke(
-                    "TTT commands: /ttt menu | enable | disable | stop | start | here [radius] | bots <n> | preset <p> | mode <m> | mutator <m> | map <name> | forcerole <role> [player] | eclipse | round <restart|end|pause|resume> | config <list|get|set|reload|reset> | profile <save|load|list|reset> [name]");
+                    "TTT commands: /ttt menu | enable | disable | stop | start | here [radius] | bots <n> | preset <p> | mode <m> | mutator <m> | map <name> | forcerole <role> [player] | fog | eclipse | round <restart|end|pause|resume> | config <list|get|set|reload|reset> | profile <save|load|list|reset> [name]");
                 return true;
             }
 
@@ -579,6 +590,13 @@ namespace ValheimTTT.Server
                     arg2 = string.Empty;
                     return true;
 
+                case "fog":
+                case "ravenfog":
+                    cmd = AdminCommandType.ControlRound;
+                    arg1 = "fog";
+                    arg2 = string.Empty;
+                    return true;
+
                 case "profile":
                     cmd = AdminCommandType.ManageProfile;
                     arg1 = string.IsNullOrEmpty(firstArg) ? "list" : firstArg;
@@ -609,6 +627,15 @@ namespace ValheimTTT.Server
 
             Vector3 pos = Player.m_localPlayer != null ? Player.m_localPlayer.transform.position : Vector3.zero;
             float yaw = Player.m_localPlayer != null ? Player.m_localPlayer.transform.eulerAngles.y : 0f;
+
+            if (cmd == AdminCommandType.ControlRound &&
+                string.Equals(arg1, "fog", StringComparison.OrdinalIgnoreCase) &&
+                !znet.IsServer())
+            {
+                // Route through TTT_SpecialGadget so any living non-admin Traitor can trigger /ttt_fog.
+                UnicastRpcBus.SendSpecialGadget(SpecialGadgetEvent.TriggerRavenFog, 0UL, pos.x, pos.y, pos.z);
+                return;
+            }
 
             if (znet.IsServer())
             {
@@ -657,6 +684,14 @@ namespace ValheimTTT.Server
 
             Vector3 pos = Player.m_localPlayer != null ? Player.m_localPlayer.transform.position : Vector3.zero;
             float yaw = Player.m_localPlayer != null ? Player.m_localPlayer.transform.eulerAngles.y : 0f;
+
+            if (cmd == AdminCommandType.ControlRound &&
+                string.Equals(arg1, "fog", StringComparison.OrdinalIgnoreCase) &&
+                !znet.IsServer())
+            {
+                UnicastRpcBus.SendSpecialGadget(SpecialGadgetEvent.TriggerRavenFog, 0UL, pos.x, pos.y, pos.z);
+                return;
+            }
 
             if (znet.IsServer())
             {
@@ -975,6 +1010,12 @@ namespace ValheimTTT.Server
                         }
 
                         return (false, !string.IsNullOrEmpty(adminErr) ? adminErr : eclipseErr);
+                    }
+
+                    if (string.Equals(safeArg1, "fog", StringComparison.OrdinalIgnoreCase))
+                    {
+                        bool fogOk = fsm.TryTriggerRavenFog(senderSteamId, out string fogFeedback);
+                        return (fogOk, fogFeedback);
                     }
 
                     if (string.Equals(safeArg1, "end", StringComparison.OrdinalIgnoreCase))

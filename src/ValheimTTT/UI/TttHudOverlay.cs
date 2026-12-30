@@ -126,6 +126,10 @@ namespace ValheimTTT.UI
         private static string _eclipseTriggeredBy = string.Empty;
         private static bool _cinderStormActive;
         private static float _cinderStormEndUnscaledTime;
+        private static bool _ravenFogActive;
+        private static float _ravenFogEndUnscaledTime;
+        private static int _lastRavenFogBannerSec = -1;
+        private static string _cachedRavenFogBannerText = string.Empty;
         private static readonly List<SpiritEchoEntry> SpiritEchoes = new List<SpiritEchoEntry>(16);
         private static float _spiritEchoReceivedTime = -1000f;
         private static readonly List<GameObject> SpiritWispPool = new List<GameObject>(16);
@@ -519,6 +523,8 @@ namespace ValheimTTT.UI
                 _eclipseTriggeredBy = string.Empty;
                 _cinderStormActive = false;
                 _cinderStormEndUnscaledTime = 0f;
+                _ravenFogActive = false;
+                _ravenFogEndUnscaledTime = 0f;
                 return;
             }
 
@@ -546,6 +552,17 @@ namespace ValheimTTT.UI
             {
                 _cinderStormActive = true;
                 _cinderStormEndUnscaledTime = now + pkt.CinderStormRemainingSeconds;
+            }
+
+            if (!pkt.RavenFogActive || pkt.RavenFogRemainingSeconds <= 0.01f)
+            {
+                _ravenFogActive = false;
+                _ravenFogEndUnscaledTime = 0f;
+            }
+            else
+            {
+                _ravenFogActive = true;
+                _ravenFogEndUnscaledTime = now + pkt.RavenFogRemainingSeconds;
             }
         }
 
@@ -725,6 +742,8 @@ namespace ValheimTTT.UI
             _eclipseTriggeredBy = string.Empty;
             _cinderStormActive = false;
             _cinderStormEndUnscaledTime = 0f;
+            _ravenFogActive = false;
+            _ravenFogEndUnscaledTime = 0f;
             SpiritEchoes.Clear();
             _spiritEchoReceivedTime = -1000f;
             ActiveWardPings.Clear();
@@ -1628,6 +1647,7 @@ namespace ValheimTTT.UI
                 {
                     DrawEclipseBlackoutOverlay(virtualWidth, virtualHeight);
                     DrawCinderStormOverlay(virtualWidth);
+                    DrawRavenFogOverlay(virtualWidth);
                     DrawRavenScoutBanner(virtualWidth);
                     DrawMurderBlindOverlay(virtualWidth, virtualHeight);
                     DrawWorldMarkers(virtualWidth, virtualHeight, scale);
@@ -1865,6 +1885,58 @@ namespace ValheimTTT.UI
             GUI.color = prev;
         }
 
+        private void DrawRavenFogOverlay(float virtualWidth)
+        {
+            if (!_ravenFogActive)
+            {
+                return;
+            }
+
+            float remaining = _ravenFogEndUnscaledTime - Time.unscaledTime;
+            if (remaining <= 0f)
+            {
+                _ravenFogActive = false;
+                _ravenFogEndUnscaledTime = 0f;
+                return;
+            }
+
+            float fade = remaining < 0.75f ? Mathf.Clamp01(remaining / 0.75f) : 1f;
+            float pulse = 0.86f + 0.14f * Mathf.Sin(Time.unscaledTime * 4.5f);
+            int secCeil = Mathf.Max(1, Mathf.CeilToInt(remaining));
+            if (_lastRavenFogBannerSec != secCeil || string.IsNullOrEmpty(_cachedRavenFogBannerText))
+            {
+                _lastRavenFogBannerSec = secCeil;
+                _cachedRavenFogBannerText =
+                    $"<color=#B6D8FF><b>[ODIN'S RAVEN FOG — {secCeil}s | VISIBILITY DROPS — WATCH YOUR BACK!]</b></color>";
+            }
+
+            float w = Mathf.Min(640f, virtualWidth - 40f);
+            const float h = 36f;
+            float y = SilentDeathPatches.IsLocalPlayerSpectating ? 54f : 18f;
+            if (_eclipseActive)
+            {
+                y += 44f;
+            }
+            if (_cinderStormActive)
+            {
+                y += 42f;
+            }
+
+            Rect rect = new Rect((virtualWidth - w) * 0.5f, y, w, h);
+            Color prev = GUI.color;
+            GUI.color = new Color(1f, 1f, 1f, fade * pulse);
+            GUI.Box(rect, _cachedRavenFogBannerText, _eclipseBannerStyle ?? _contextBarStyle);
+
+            if (_whiteTex != null)
+            {
+                GUI.color = new Color(0.62f, 0.76f, 0.96f, 0.88f * fade * pulse);
+                GUI.DrawTexture(new Rect(rect.x, rect.y, rect.width, 2f), _whiteTex);
+                GUI.DrawTexture(new Rect(rect.x, rect.yMax - 2f, rect.width, 2f), _whiteTex);
+            }
+
+            GUI.color = prev;
+        }
+
         private void DrawRavenScoutBanner(float virtualWidth)
         {
             if (!SpectatorDronePatches.IsRavenScouting)
@@ -1888,6 +1960,10 @@ namespace ValheimTTT.UI
                 y += 44f;
             }
             if (_cinderStormActive)
+            {
+                y += 42f;
+            }
+            if (_ravenFogActive)
             {
                 y += 42f;
             }

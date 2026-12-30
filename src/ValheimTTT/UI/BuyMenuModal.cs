@@ -405,6 +405,11 @@ namespace ValheimTTT.UI
             bool sabotageEventsEnabled = TttEffectiveConfig.Current.EnableSabotageEvents;
             bool meadHallFeastEnabled = TttEffectiveConfig.Current.EnableMeadHallFeast;
 
+            if (_role == TttRole.Traitor && sabotageEventsEnabled)
+            {
+                AddRavenFogSabotageRow();
+            }
+
             for (int i = 0; i < catalog.Count; i++)
             {
                 ShopItemDef item = catalog[i];
@@ -765,6 +770,80 @@ namespace ValheimTTT.UI
             });
 
             _itemRows.Add(row);
+        }
+
+        private static void AddRavenFogSabotageRow()
+        {
+            if (_listContainer == null)
+            {
+                return;
+            }
+
+            bool fogActive = TttValheimTwistsRuntime.IsLocalRavenFogActive;
+            int remSec = Mathf.Max(1, Mathf.CeilToInt(TttValheimTwistsRuntime.LocalRavenFogRemainingSeconds));
+
+            var row = new GameObject("ShopRow_OdinRavenFogSabotage", typeof(RectTransform), typeof(Image), typeof(Button), typeof(LayoutElement));
+            row.transform.SetParent(_listContainer, false);
+
+            var le = row.GetComponent<LayoutElement>();
+            le.preferredHeight = 52f;
+
+            var bg = row.GetComponent<Image>();
+            bg.color = fogActive
+                ? new Color(0.14f, 0.16f, 0.22f, 0.78f)
+                : new Color(0.24f, 0.13f, 0.20f, 0.94f);
+
+            var btn = row.GetComponent<Button>();
+            btn.interactable = !fogActive;
+            btn.onClick.AddListener(OnTriggerRavenFogClicked);
+
+            var accentGo = new GameObject("RoleAccentBar", typeof(RectTransform), typeof(Image));
+            accentGo.transform.SetParent(row.transform, false);
+            var accentRt = accentGo.GetComponent<RectTransform>();
+            accentRt.anchorMin = new Vector2(0f, 0f);
+            accentRt.anchorMax = new Vector2(0f, 1f);
+            accentRt.pivot = new Vector2(0f, 0.5f);
+            accentRt.anchoredPosition = Vector2.zero;
+            accentRt.sizeDelta = new Vector2(5f, 0f);
+            var accentImg = accentGo.GetComponent<Image>();
+            accentImg.color = new Color(0.68f, 0.52f, 1.0f, 1f);
+            accentImg.raycastTarget = false;
+
+            var labelGo = new GameObject("Label", typeof(RectTransform));
+            labelGo.transform.SetParent(row.transform, false);
+            var labelRt = labelGo.GetComponent<RectTransform>();
+            labelRt.anchorMin = Vector2.zero;
+            labelRt.anchorMax = Vector2.one;
+            labelRt.offsetMin = new Vector2(14f, 4f);
+            labelRt.offsetMax = new Vector2(-12f, -4f);
+
+            var tmp = labelGo.AddComponent<TextMeshProUGUI>();
+            tmp.fontSize = 14f;
+            tmp.richText = true;
+            tmp.alignment = TextAlignmentOptions.MidlineLeft;
+            string statusPill = fogActive
+                ? $"<color=#99B8FF>[ACTIVE {remSec}s]</color>"
+                : "<color=#B68CFF>[SABOTAGE — FREE]</color>";
+            tmp.text = $"{statusPill} <color=#FFFFFF><b>Odin's Raven Fog Bank</b></color> <color=#AAAAAA>(or /ttt_fog)</color>\n<size=12><color=#CCCCCC>Unleash a 20s mist bank across the arena (60s round cooldown).</color></size>";
+
+            _itemRows.Add(row);
+        }
+
+        private static void OnTriggerRavenFogClicked()
+        {
+            if (!CanUseShop() || _role != TttRole.Traitor)
+            {
+                Close();
+                return;
+            }
+
+            if (ZNet.instance != null && ZRoutedRpc.instance != null)
+            {
+                Vector3 pos = Player.m_localPlayer != null ? Player.m_localPlayer.transform.position : Vector3.zero;
+                UnicastRpcBus.SendSpecialGadget(SpecialGadgetEvent.TriggerRavenFog, 0UL, pos.x, pos.y, pos.z);
+            }
+
+            Close();
         }
 
         private static void OnPurchaseClicked(string itemId)

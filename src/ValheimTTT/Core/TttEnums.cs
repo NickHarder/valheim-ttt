@@ -195,7 +195,8 @@ namespace ValheimTTT.Core
         PlacePocketPortalAnchor = 8,
         TransitPocketPortal = 9,
         ThrowTarFlask = 10,
-        ApplyFramingVial = 11
+        ApplyFramingVial = 11,
+        TriggerRavenFog = 12
     }
 
     public enum AdminCommandType : byte
