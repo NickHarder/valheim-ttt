@@ -9,6 +9,7 @@ using Xunit;
 
 namespace ValheimTTT.Tests
 {
+    [Collection("SessionGateShared")]
     public sealed class DeploymentAndSessionGateTests
     {
         [Theory]

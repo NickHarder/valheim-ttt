@@ -17,6 +17,10 @@ using Xunit;
 
 namespace ValheimTTT.Tests
 {
+    [CollectionDefinition("SessionGateShared", DisableParallelization = true)]
+    public sealed class SessionGateSharedCollection { }
+
+    [Collection("SessionGateShared")]
     public sealed class ExpansionsV35Tests
     {
         // ------------------------------------------------------------------
@@ -622,9 +626,9 @@ namespace ValheimTTT.Tests
         }
 
         [Fact]
-        public void PartyHubMutatorParser_SupportsAliasesAndCompoundSeparators_AndVersionIs351()
+        public void PartyHubMutatorParser_SupportsAliasesAndCompoundSeparators_AndVersionIs352()
         {
-            Assert.Equal("3.5.1", TttConstants.PluginVersion);
+            Assert.Equal("3.5.2", TttConstants.PluginVersion);
 
             Assert.True(RoundStateMachine.TryParsePartyHubMutator("ChaosMode", out RoundMutator chaos));
             Assert.Equal(RoundMutator.LowGravityValkyrieLeap | RoundMutator.SpeedHaste, chaos);
@@ -670,6 +674,262 @@ namespace ValheimTTT.Tests
 
             Assert.False(RoundStateMachine.TryParsePartyHubMutator("ChaosMode|NotARealMutator", out RoundMutator invalid));
             Assert.Equal(RoundMutator.None, invalid);
+        }
+
+        // ------------------------------------------------------------------
+        // 5b. v3.5.2 PartyHub Lifecycle & Twist SpecialGadget Regression Tests
+        // ------------------------------------------------------------------
+
+        [Fact]
+        public void StartLegFromPartyHub_WithMinPlayers4And3Participants_TransitionsPrepToActiveWithoutDeadlock()
+        {
+            TttSessionGate.ResetOnShutdownComplete();
+            var fsm = new RoundStateMachine();
+            fsm.Settings.MinPlayers = 4;
+            fsm.Settings.PrepSeconds = 5f;
+            fsm.Settings.RoundSeconds = 120f;
+            fsm.Settings.PostSeconds = 5f;
+            fsm.Settings.PersistKarmaJson = false;
+            fsm.Settings.EnableWaitWarmupDuels = false;
+            fsm.RoleRngOverrideForTest = () => 0.1;
+
+            try
+            {
+                // Pre-register 1 human participant; request 2 bots => 3 total (< Settings.MinPlayers == 4).
+                fsm.AddOrUpdateSessionForTest(76561198095200001UL, 901L, "PartyHost", karma: 1000);
+
+                bool started = fsm.StartLegFromPartyHub(new Dictionary<string, object>
+                {
+                    ["SubMode"] = "ClassicTtt",
+                    ["Arena"] = "FjordKeep",
+                    ["Rounds"] = 2,
+                    ["Bots"] = 2
+                });
+
+                Assert.True(started);
+                Assert.True(fsm.IsPartyHubLegActive);
+                Assert.Equal(3, fsm.Sessions.Count);
+                Assert.Equal(RoundPhase.Prep, fsm.CurrentPhase);
+
+                // Tick past PrepSeconds -> MUST transition cleanly to Active (no Wait deadlock!).
+                fsm.TickForTest(5.5f);
+                Assert.Equal(RoundPhase.Active, fsm.CurrentPhase);
+                Assert.Equal(1, fsm.CurrentRoundId);
+                Assert.Equal(TttGameMode.ClassicTtt, fsm.ActiveGameMode);
+            }
+            finally
+            {
+                fsm.StopLegFromPartyHub("TestCleanup");
+                TttSessionGate.ResetOnShutdownComplete();
+            }
+        }
+
+        [Fact]
+        public void StartLegFromPartyHub_MultiRoundLeg_PreservesSubModeAndTwistPresetOnRound2()
+        {
+            TttSessionGate.ResetOnShutdownComplete();
+            var fsm = new RoundStateMachine();
+            fsm.Settings.MinPlayers = 4;
+            fsm.Settings.PrepSeconds = 3f;
+            fsm.Settings.RoundSeconds = 60f;
+            fsm.Settings.HasteEnabled = false;
+            fsm.Settings.PostSeconds = 3f;
+            fsm.Settings.PersistKarmaJson = false;
+            fsm.Settings.DefaultGameMode = TttGameMode.ClassicTtt;
+            fsm.Settings.ActiveArenaName = "FjordKeep";
+            fsm.RoleRngOverrideForTest = () => 0.1;
+
+            try
+            {
+                // 3 participants (1H + 2B) in a 2-round JackalHunt + LowGravityValkyrieLeap PartyHub leg.
+                fsm.AddOrUpdateSessionForTest(76561198095210001UL, 911L, "HostViking", karma: 1000);
+
+                bool started = fsm.StartLegFromPartyHub(new Dictionary<string, object>
+                {
+                    ["SubMode"] = "JackalHunt",
+                    ["Arena"] = "AshlandsCitadel",
+                    ["Rounds"] = 2,
+                    ["Bots"] = 2,
+                    ["TwistPreset"] = "LowGravityValkyrieLeap"
+                });
+
+                Assert.True(started);
+                Assert.Equal(RoundPhase.Prep, fsm.CurrentPhase);
+                Assert.Equal(TttGameMode.JackalHunt, fsm.ActiveGameMode);
+                Assert.Equal(RoundMutator.LowGravityValkyrieLeap, fsm.ActiveMutators);
+                Assert.Equal("AshlandsCitadel", fsm.Settings.ActiveArenaName);
+
+                // Round 1: Prep -> Active -> end Round 1 via timeout -> Post
+                fsm.TickForTest(3.5f);
+                Assert.Equal(RoundPhase.Active, fsm.CurrentPhase);
+                Assert.Equal(1, fsm.CurrentRoundId);
+                Assert.Equal(TttGameMode.JackalHunt, fsm.ActiveGameMode);
+                Assert.Equal(RoundMutator.LowGravityValkyrieLeap, fsm.ActiveMutators);
+
+                fsm.TickForTest(61f);
+                Assert.Equal(RoundPhase.Post, fsm.CurrentPhase);
+
+                // Post -> Round 2 Prep -> Round 2 Active MUST preserve BOTH JackalHunt and LowGravityValkyrieLeap!
+                fsm.TickForTest(3.5f);
+                Assert.Equal(RoundPhase.Prep, fsm.CurrentPhase);
+                Assert.Equal(2, fsm.CurrentRoundId);
+                Assert.Equal(TttGameMode.JackalHunt, fsm.ActiveGameMode);
+                Assert.Equal(RoundMutator.LowGravityValkyrieLeap, fsm.ActiveMutators);
+
+                fsm.TickForTest(3.5f);
+                Assert.Equal(RoundPhase.Active, fsm.CurrentPhase);
+                Assert.Equal(TttGameMode.JackalHunt, fsm.ActiveGameMode);
+                Assert.Equal(RoundMutator.LowGravityValkyrieLeap, fsm.ActiveMutators);
+            }
+            finally
+            {
+                fsm.StopLegFromPartyHub("TestCleanup");
+                TttSessionGate.ResetOnShutdownComplete();
+            }
+        }
+
+        [Fact]
+        public void StopLegFromPartyHub_DoesNotFireOnWaitResetRequested_AndClearsPartyHubStateAndRestoresSettings()
+        {
+            TttSessionGate.ResetOnShutdownComplete();
+            var fsm = new RoundStateMachine();
+            fsm.Settings.MinPlayers = 4;
+            fsm.Settings.PrepSeconds = 5f;
+            fsm.Settings.PersistKarmaJson = false;
+            fsm.Settings.DefaultGameMode = TttGameMode.ClassicTtt;
+            fsm.Settings.ActiveArenaName = "FjordKeep";
+
+            bool waitResetFired = false;
+            fsm.OnWaitResetRequested += () => waitResetFired = true;
+
+            try
+            {
+                fsm.AddOrUpdateSessionForTest(76561198095220001UL, 921L, "HostViking", karma: 1000);
+                Assert.True(fsm.StartLegFromPartyHub(new Dictionary<string, object>
+                {
+                    ["SubMode"] = "Murder",
+                    ["Arena"] = "MistlandsSanctum",
+                    ["Rounds"] = 2,
+                    ["Bots"] = 2,
+                    ["TwistPreset"] = "SpeedHaste"
+                }));
+
+                Assert.True(fsm.IsPartyHubLegActive);
+                Assert.True(TttSessionGate.IsActiveSession);
+                Assert.Equal(TttGameMode.Murder, fsm.Settings.DefaultGameMode);
+                Assert.Equal("MistlandsSanctum", fsm.Settings.ActiveArenaName);
+
+                waitResetFired = false;
+                fsm.StopLegFromPartyHub("PlaylistStop");
+
+                Assert.False(waitResetFired, "StopLegFromPartyHub MUST NOT fire OnWaitResetRequested (prevents sky-spawn snapback).");
+                Assert.False(fsm.IsPartyHubLegActive);
+                Assert.False(fsm.Settings.Enabled);
+                Assert.False(TttSessionGate.IsActiveSession);
+                Assert.Null(fsm.ForcedNextGameMode);
+                Assert.Null(fsm.ForcedNextMutators);
+                Assert.Equal(TttGameMode.ClassicTtt, fsm.Settings.DefaultGameMode);
+                Assert.Equal("FjordKeep", fsm.Settings.ActiveArenaName);
+                Assert.Equal(RoundPhase.Wait, fsm.CurrentPhase);
+            }
+            finally
+            {
+                TttSessionGate.ResetOnShutdownComplete();
+            }
+        }
+
+        [Fact]
+        public void HandleSpecialGadget_PocketPortalTarFlaskAndFramingVial_ServerFlowWorksEndToEnd()
+        {
+            TttValheimTwistsRuntime.PocketPortals.Reset();
+            TttValheimTwistsRuntime.TarHazards.Reset();
+            TttValheimTwistsRuntime.FramingVials.Reset();
+            TttValheimTwistsRuntime.HearthSocialHub.Reset();
+
+            var fsm = new RoundStateMachine();
+            fsm.Settings.MinPlayers = 4;
+            fsm.Settings.PrepSeconds = 5f;
+            fsm.Settings.RoundSeconds = 300f;
+            fsm.Settings.PersistKarmaJson = false;
+            fsm.Settings.EnableExtraRoles = false;
+            fsm.ForcedNextGameMode = TttGameMode.ClassicTtt;
+            fsm.RoleRngOverrideForTest = () => 0.1;
+            fsm.Initialize();
+
+            try
+            {
+                for (int i = 0; i < 6; i++)
+                {
+                    fsm.AddOrUpdateSessionForTest(76561198095230001UL + (ulong)i, 930L + i, $"TwistViking{i}", karma: 1000);
+                }
+
+                fsm.SimulatedWorldTime = 100f;
+                fsm.ForceStartPrepForTest();
+                fsm.ForceStartActiveForTest();
+
+                PlayerSessionState traitor = fsm.Sessions.Values.First(s => s.Role == TttRole.Traitor);
+                List<PlayerSessionState> innocents = fsm.Sessions.Values.Where(s => s.Role == TttRole.Innocent).ToList();
+                Assert.True(innocents.Count >= 2);
+                PlayerSessionState innocentA = innocents[0];
+                PlayerSessionState innocentB = innocents[1];
+
+                // 1. PlacePocketPortalAnchor (Anchor A + Anchor B) & TransitPocketPortal
+                traitor.HasPocketPortal = true;
+                fsm.SetPlayerPositionForTest(traitor.SteamId, 10f, 5600f, 10f);
+                Assert.True(fsm.HandleSpecialGadget(traitor.SteamId, SpecialGadgetEvent.PlacePocketPortalAnchor, 0UL, 10f, 5600f, 10f));
+                Assert.True(traitor.HasPocketPortal);
+                Assert.Equal(1, traitor.PocketPortalAnchorsPlaced);
+                Assert.Equal(0, TttValheimTwistsRuntime.PocketPortals.ActivePairCount);
+
+                fsm.SetPlayerPositionForTest(traitor.SteamId, 30f, 5600f, 10f);
+                Assert.True(fsm.HandleSpecialGadget(traitor.SteamId, SpecialGadgetEvent.PlacePocketPortalAnchor, 0UL, 30f, 5600f, 10f));
+                Assert.False(traitor.HasPocketPortal);
+                Assert.Equal(1, TttValheimTwistsRuntime.PocketPortals.ActivePairCount);
+
+                int pairId = TttValheimTwistsRuntime.PocketPortals.ActivePairs[0].PairId;
+                fsm.SetPlayerPositionForTest(innocentA.SteamId, 10f, 5600f, 10f);
+                Assert.True(fsm.HandleSpecialGadget(innocentA.SteamId, SpecialGadgetEvent.TransitPocketPortal, (ulong)pairId, 10f, 5600f, 10f));
+                Assert.Equal(30f, innocentA.LastX, 2);
+                Assert.Equal(10f, innocentA.LastZ, 2);
+
+                // 2. ThrowTarFlask + fire ignition combo
+                traitor.HasTarFlask = true;
+                fsm.SetPlayerPositionForTest(traitor.SteamId, 20f, 5600f, 20f);
+                Assert.True(fsm.HandleSpecialGadget(traitor.SteamId, SpecialGadgetEvent.ThrowTarFlask, 0UL, 24f, 5600f, 20f));
+                Assert.False(traitor.HasTarFlask);
+                Assert.Equal(1, TttValheimTwistsRuntime.TarHazards.ActivePuddleCount);
+                Assert.True(TttValheimTwistsRuntime.TarHazards.IsPlayerTarred(new Vector3(24f, 5600f, 20f), fsm.SimulatedWorldTime));
+
+                // 3. ApplyFramingVial: sample living innocentA, then plant framed DNA on innocentB's unconfirmed corpse
+                traitor.HasFramingVial = true;
+                fsm.SetPlayerPositionForTest(traitor.SteamId, 50f, 5600f, 50f);
+                fsm.SetPlayerPositionForTest(innocentA.SteamId, 52f, 5600f, 50f);
+                fsm.SetPlayerPositionForTest(innocentB.SteamId, 90f, 5600f, 90f);
+
+                Assert.True(fsm.HandleSpecialGadget(traitor.SteamId, SpecialGadgetEvent.ApplyFramingVial, innocentA.SteamId, 50f, 5600f, 50f));
+                Assert.True(traitor.HasFramingVial);
+                Assert.True(TttValheimTwistsRuntime.FramingVials.TryGetRecordedSample(traitor.SteamId, out ulong sampledId));
+                Assert.Equal(innocentA.SteamId, sampledId);
+
+                // Kill innocentB via environment (so killerSteamId == 0 and no automatic kill consumption), then plant framed DNA on corpse
+                fsm.HandlePlayerDeath(innocentB.SteamId, 0UL, "Environment", 0f, 60f, 5600f, 60f);
+                CorpseMetadata corpseB = fsm.Corpses.Values.Single(c => c.VictimSteamId == innocentB.SteamId);
+                Assert.False(corpseB.IsPubliclyConfirmed);
+
+                fsm.SetPlayerPositionForTest(traitor.SteamId, 61f, 5600f, 60f);
+                Assert.True(fsm.HandleSpecialGadget(traitor.SteamId, SpecialGadgetEvent.ApplyFramingVial, 0UL, 61f, 5600f, 60f));
+                Assert.False(traitor.HasFramingVial);
+
+                ulong resolvedDna = fsm.ResolveEffectiveCorpseDnaForBot(corpseB.CorpseUid, fsm.SimulatedWorldTime + 5f);
+                Assert.Equal(innocentA.SteamId, resolvedDna);
+            }
+            finally
+            {
+                TttValheimTwistsRuntime.PocketPortals.Reset();
+                TttValheimTwistsRuntime.TarHazards.Reset();
+                TttValheimTwistsRuntime.FramingVials.Reset();
+                TttValheimTwistsRuntime.HearthSocialHub.Reset();
+            }
         }
 
         // ------------------------------------------------------------------

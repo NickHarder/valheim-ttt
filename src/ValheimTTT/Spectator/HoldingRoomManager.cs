@@ -148,6 +148,8 @@ namespace ValheimTTT.Spectator
 
             try
             {
+                _driver?.ClearPendingAndFloorWait();
+
                 byte[] data = _savedCharacterSnapshot.GetArray();
                 if (data == null || data.Length == 0)
                 {
@@ -158,28 +160,33 @@ namespace ValheimTTT.Spectator
                 local.UnequipAllItems();
                 local.Load(restorePkg);
 
+                Vector3 restoredPos = _hasSavedPreTttPose ? _savedPreTttPosition : local.transform.position;
+                Quaternion restoredRot = _hasSavedPreTttPose ? _savedPreTttRotation : local.transform.rotation;
+
+                local.transform.position = restoredPos;
+                local.transform.rotation = restoredRot;
+                local.m_teleporting = false;
+                local.m_maxAirAltitude = restoredPos.y;
+
+                if (local.m_body != null)
+                {
+                    local.m_body.isKinematic = false;
+                    local.m_body.useGravity = true;
+                    local.m_body.position = restoredPos;
+                    local.m_body.rotation = restoredRot;
+                    local.m_body.linearVelocity = Vector3.zero;
+                    local.m_body.angularVelocity = Vector3.zero;
+                }
+
+                if (local.m_nview != null && local.m_nview.IsValid())
+                {
+                    local.m_nview.GetZDO()?.SetPosition(restoredPos);
+                }
+
+                ZNet.instance?.SetReferencePosition(restoredPos);
+
                 if (_hasSavedPreTttPose)
                 {
-                    local.transform.position = _savedPreTttPosition;
-                    local.transform.rotation = _savedPreTttRotation;
-                    local.m_teleporting = false;
-                    local.m_maxAirAltitude = _savedPreTttPosition.y;
-
-                    if (local.m_body != null)
-                    {
-                        local.m_body.isKinematic = false;
-                        local.m_body.useGravity = true;
-                        local.m_body.position = _savedPreTttPosition;
-                        local.m_body.rotation = _savedPreTttRotation;
-                        local.m_body.linearVelocity = Vector3.zero;
-                        local.m_body.angularVelocity = Vector3.zero;
-                    }
-
-                    if (local.m_nview != null && local.m_nview.IsValid())
-                    {
-                        local.m_nview.GetZDO()?.SetPosition(_savedPreTttPosition);
-                    }
-
                     if (_savedPreTttHealth > 0f)
                     {
                         local.SetHealth(_savedPreTttHealth);
@@ -206,6 +213,8 @@ namespace ValheimTTT.Spectator
         /// </summary>
         public static void RestoreAndSaveLocalPlayer(Player? player)
         {
+            _driver?.ClearPendingAndFloorWait();
+
             if (player == null)
             {
                 return;
@@ -229,6 +238,10 @@ namespace ValheimTTT.Spectator
             {
                 TttSessionGate.AllowProfileSaveDuringCleanup = false;
             }
+
+            // Clear snapshot after a successful restore so a subsequent TTT leg in the same world
+            // captures a fresh survival snapshot.
+            ClearCharacterSnapshot();
         }
 
         public static void ClearCharacterSnapshot()

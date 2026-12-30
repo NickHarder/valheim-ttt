@@ -358,7 +358,7 @@ namespace ValheimTTT.Tests
         public void OdinRavenHorn_ShopAvailabilityAllowsDetectiveAndEightItemJackalShop_DeniesTraitorAndInnocent()
         {
             IReadOnlyList<ShopItemDef> catalog = VikingArsenalFactory.GetShopCatalog();
-            Assert.Equal(22, catalog.Count);
+            Assert.Equal(25, catalog.Count);
 
             ShopItemDef ravenHorn = catalog.Single(i => i.ItemId == TttShopItemIds.OdinRavenHorn);
             Assert.Equal(ShopRoleRestriction.DetectiveOnly, ravenHorn.Restriction);

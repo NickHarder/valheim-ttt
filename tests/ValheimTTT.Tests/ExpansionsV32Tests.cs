@@ -568,7 +568,7 @@ namespace ValheimTTT.Tests
         public void ShopTransactionService_IsItemAvailableForRole_EnforcesJackalCuratedSevenItemsAndTraitorEclipseBlackout()
         {
             IReadOnlyList<ShopItemDef> catalog = VikingArsenalFactory.GetShopCatalog();
-            Assert.Equal(22, catalog.Count);
+            Assert.Equal(25, catalog.Count);
 
             var expectedJackalItems = new HashSet<string>(StringComparer.Ordinal)
             {

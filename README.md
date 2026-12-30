@@ -1,4 +1,4 @@
-# ValheimTTT (`v3.5.1`) — Trouble in Terrorist Town for Valheim 1.0
+# ValheimTTT (`v3.5.2`) — Trouble in Terrorist Town for Valheim 1.0
 
 Native **Trouble in Terrorist Town (TTT)** total-conversion multiplayer mod for **Valheim 1.0** featuring **zero-console `[F6]` host setup & `[Z]` social-deduction quick-callouts**, zero-leak two-plane networking, silent deaths with persistent inspectable corpses, in-hand Odin's Rune DNA scanning, zero-blackout 6-DOF spectator drones, embedded 3D spatialized `Concentus` Opus proximity/radio voice chat (`2458/UDP`), normalized first-person Viking combat, **6 built-in `Y = 5600m` sky arenas** with a **`Wait` warmup lobby** and in-game Arena Builder, **6 playable game modes**, **8 Chaos round mutators**, **4 turnkey server presets** with live hot-reload & config sync, **12 total roles** (all individually toggleable), a **25-item equipment shop** with authentic Valheim 1.0 signature twists & environmental Traitor sabotage, **AI 2.0 `VisEquipment` zero-RDM bots with `Y = 5600m` Sky NavMesh**, a **zero-leak `128×128` Tactical Minimap Radar**, and **`ValheimPartyHub` `[F2]` playlist integration**.
 
@@ -10,7 +10,12 @@ Native **Trouble in Terrorist Town (TTT)** total-conversion multiplayer mod for 
 
 ---
 
-## What's New in `v3.5.1` — PartyHub Mutator Polish & Solo Playlist Auto-Bot Fill
+## What's New in `v3.5.2` — Tactical Radar Material/UV Lock & 1440p/4K/Steam Deck UI Scaling
+
+- **P0 Tactical Minimap Radar `_FogTex` Material & `uvRect` Lock**: `TttTacticalRadar` now clears Valheim's fog-of-war minimap shader material (`material = null`) and locks `m_mapImageSmall.uvRect` to `(0, 0, 1, 1)` on swap, per-frame updates, and a `Minimap.CenterMap` postfix, cleanly restoring the original texture, material, and `uvRect` on exit.
+- **1440p / 4K / Steam Deck Resolution-Aware UI Scaling (`TttUiScale`)**: Added `[UI] UiScale` (`0.75–2.0`, default `1.0`) and `GUI.matrix` scaling across HUD, Host Setup Wizard, Scoreboard, Quick-Callout Wheel, FGD entity overlays, and Arena Editor gizmos with aligned world-to-screen projections.
+
+### Highlights From `v3.5.1` — PartyHub Mutator Polish & Solo Playlist Auto-Bot Fill
 
 - **Compound & Aliased PartyHub Twist Presets**: `RoundStateMachine.TryParsePartyHubMutator` now parses compound mutator expressions separated by `|`, `+`, or `,` and maps friendly `ValheimPartyHub` aliases (`ChaosMode` / `PartyChaos`, `NightHunt` / `Mist`, `Hardcore`, `CinderStorm`, and `EikthyrRush`).
 - **Solo / 1-Human PartyHub Launch Hardening**: `StartLegFromPartyHub` now automatically spawns enough AI bots (`Math.Max(2 - _sessions.Count, 3)`) whenever fewer than 2 sessions exist after applying `requestedBots`, preventing solo host or 1-human playlist legs from stalling in `Wait`.
@@ -76,7 +81,7 @@ ValheimTTT is **dormant by default** on non-`TTT*` worlds so you never have to u
 From the parent `valheim-mods` workspace root (PowerShell 5.1+ or 7), auto-discover your r2modman / Gale profile or Steam Valheim install:
 
 ```powershell
-# Install/update ValheimTTT v3.5.1 alone:
+# Install/update ValheimTTT v3.5.2 alone:
 .\scripts\install-windows.ps1 -Mods TTT
 
 # Or install the full Valheim Party Suite together:
@@ -89,7 +94,7 @@ From the parent `valheim-mods` workspace root (PowerShell 5.1+ or 7), auto-disco
 2. Install the two required Thunderstore dependencies:
    - `denikson-BepInExPack_Valheim` (`5.4.2360+`)
    - `ValheimModding-Jotunn` (`2.30.3+`)
-3. Import `dist/ValheimTTT-3.5.1.zip` via **Settings -> Import local mod** (or run `.\scripts\install-windows.ps1 -Mods TTT`).
+3. Import `dist/ValheimTTT-3.5.2.zip` via **Settings -> Import local mod** (or run `.\scripts\install-windows.ps1 -Mods TTT`).
 4. **1-Click Friend Sharing (`.r2z` Profile File)**:
    > **Important:** r2modman/Gale **Profile Codes** do **not** include locally imported `.zip` mods! Instead, export your finished profile via **Settings -> Export profile as a file** (`.r2z`) and send that `.r2z` file to your friends so they import everything in 1 click — OR have everyone run `.\scripts\install-windows.ps1 -Mods All`.
 5. Launch Valheim through the mod manager, join the server via IP/Steam, and check the **Voice HUD status indicator** (`HELLO_ACK`) to verify `2458/UDP` audio connectivity.
@@ -97,11 +102,11 @@ From the parent `valheim-mods` workspace root (PowerShell 5.1+ or 7), auto-disco
 ### Manual BepInEx Installation (Client or Server)
 
 1. Install `BepInExPack_Valheim` (`5.4.2360+`) and `Jotunn` (`2.30.3+`) into your Valheim or Valheim Dedicated Server directory.
-2. Extract **only `plugins/ValheimTTT.dll`** from `dist/ValheimTTT-3.5.1.zip` and place it at:
+2. Extract **only `plugins/ValheimTTT.dll`** from `dist/ValheimTTT-3.5.2.zip` and place it at:
    ```text
    <ValheimRoot>/BepInEx/plugins/ValheimTTT/ValheimTTT.dll
    ```
-   > **Warning:** Do **NOT** extract `ValheimTTT-3.5.1.zip` directly into the Valheim game root! Thunderstore archives package DLLs under `plugins/ValheimTTT.dll` (which mod managers map into `BepInEx/plugins/`), not `BepInEx/plugins/...`.
+   > **Warning:** Do **NOT** extract `ValheimTTT-3.5.2.zip` directly into the Valheim game root! Thunderstore archives package DLLs under `plugins/ValheimTTT.dll` (which mod managers map into `BepInEx/plugins/`), not `BepInEx/plugins/...`.
 
 ### Linux Dedicated Server
 
@@ -400,7 +405,7 @@ The Release build automatically merges `Concentus.dll` into `ValheimTTT.dll` via
 ./scripts/package.sh
 ```
 
-`scripts/package.sh` reads `version_number` from [packaging/manifest.json](packaging/manifest.json), stages `manifest.json`, `icon.png`, `README.md`, and `plugins/ValheimTTT.dll`, writes `dist/ValheimTTT-3.5.1.zip` with strict POSIX forward slashes, and verifies all 4 entries, zero backslashes, and matching `SHA-256` against `src/ValheimTTT/bin/Release/net48/ValheimTTT.dll`.
+`scripts/package.sh` reads `version_number` from [packaging/manifest.json](packaging/manifest.json), stages `manifest.json`, `icon.png`, `README.md`, and `plugins/ValheimTTT.dll`, writes `dist/ValheimTTT-3.5.2.zip` with strict POSIX forward slashes, and verifies all 4 entries, zero backslashes, and matching `SHA-256` against `src/ValheimTTT/bin/Release/net48/ValheimTTT.dll`.
 
 ### 4. Zero-Leak Static Audit
 

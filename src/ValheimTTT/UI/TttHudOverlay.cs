@@ -1549,6 +1549,11 @@ namespace ValheimTTT.UI
 
         private void OnGUI()
         {
+            if (GUIManager.IsHeadless())
+            {
+                return;
+            }
+
             if (ZNet.instance == null || Player.m_localPlayer == null)
             {
                 _dormantHintWorldShown = string.Empty;
@@ -1561,7 +1566,15 @@ namespace ValheimTTT.UI
                 EnsureStyles();
                 if (Event.current != null && Event.current.type == EventType.Repaint)
                 {
-                    DrawDormantWorldHint();
+                    Matrix4x4 dormantPrevMatrix = TttUiScale.BeginGuiScale(out float dormantVirtualWidth, out _, out _);
+                    try
+                    {
+                        DrawDormantWorldHint(dormantVirtualWidth);
+                    }
+                    finally
+                    {
+                        TttUiScale.EndGuiScale(dormantPrevMatrix);
+                    }
                 }
                 return;
             }
@@ -1574,23 +1587,31 @@ namespace ValheimTTT.UI
             EnsureKeybindSubscriptions();
             EnsureStyles();
 
-            if (Event.current != null && Event.current.type == EventType.Repaint)
+            Matrix4x4 prevMatrix = TttUiScale.BeginGuiScale(out float virtualWidth, out float virtualHeight, out float scale);
+            try
             {
-                DrawEclipseBlackoutOverlay();
-                DrawCinderStormOverlay();
-                DrawRavenScoutBanner();
-                DrawMurderBlindOverlay();
-                DrawWorldMarkers();
-                DrawCrosshairHitmarker();
-                DrawToast();
-                DrawWaitLobbyGuidanceBanner();
-                DrawSpectatorBar();
-                DrawSpectatorRespawnRoleBanner();
-                DrawActiveGadgetPrompt();
-            }
+                if (Event.current != null && Event.current.type == EventType.Repaint)
+                {
+                    DrawEclipseBlackoutOverlay(virtualWidth, virtualHeight);
+                    DrawCinderStormOverlay(virtualWidth);
+                    DrawRavenScoutBanner(virtualWidth);
+                    DrawMurderBlindOverlay(virtualWidth, virtualHeight);
+                    DrawWorldMarkers(virtualWidth, virtualHeight, scale);
+                    DrawCrosshairHitmarker(virtualWidth, virtualHeight);
+                    DrawToast(virtualWidth, virtualHeight);
+                    DrawWaitLobbyGuidanceBanner(virtualWidth);
+                    DrawSpectatorBar(virtualWidth);
+                    DrawSpectatorRespawnRoleBanner(virtualWidth);
+                    DrawActiveGadgetPrompt(virtualWidth, virtualHeight);
+                }
 
-            DrawRoleRevealBanner();
-            DrawBottomLeftHudPanel();
+                DrawRoleRevealBanner(virtualWidth, virtualHeight);
+                DrawBottomLeftHudPanel(virtualHeight);
+            }
+            finally
+            {
+                TttUiScale.EndGuiScale(prevMatrix);
+            }
         }
 
         private static bool IsPropHuntSessionActive()
@@ -1598,7 +1619,7 @@ namespace ValheimTTT.UI
             return TttSessionGate.IsOtherPartyModActive(out _);
         }
 
-        private void DrawDormantWorldHint()
+        private void DrawDormantWorldHint(float virtualWidth)
         {
             if (TttHostMenuModal.IsOpen || IsPropHuntSessionActive())
             {
@@ -1630,14 +1651,14 @@ namespace ValheimTTT.UI
                     $"<color=#CFD8E3>ValheimTTT dormant — Press <color=#FFD24C><b>[{hostKey}]</b></color> or type <color=#66D2FF><b>/ttt enable</b></color> to start TTT</color>";
             }
 
-            float w = Mathf.Min(560f, Screen.width - 40f);
+            float w = Mathf.Min(560f, virtualWidth - 40f);
             const float h = 32f;
-            Rect rect = new Rect((Screen.width - w) * 0.5f, 18f, w, h);
+            Rect rect = new Rect((virtualWidth - w) * 0.5f, 18f, w, h);
             GUI.Box(rect, _cachedDormantHintText, _contextBarStyle);
             GUI.color = prev;
         }
 
-        private void DrawWaitLobbyGuidanceBanner()
+        private void DrawWaitLobbyGuidanceBanner(float virtualWidth)
         {
             if (_roundState.Phase != RoundPhase.Wait || TttHostMenuModal.IsOpen)
             {
@@ -1660,13 +1681,13 @@ namespace ValheimTTT.UI
                     $"<color=#FFD24C><b>WAITING IN SKY LOBBY ({players} / {minPlayers})</b></color> — Press <color=#66D2FF><b>[{hostKey}] Host Setup</b></color> to Add Bots, Pick Mode, or Start";
             }
 
-            float w = Mathf.Min(780f, Screen.width - 36f);
+            float w = Mathf.Min(780f, virtualWidth - 36f);
             const float h = 34f;
-            Rect rect = new Rect((Screen.width - w) * 0.5f, 16f, w, h);
+            Rect rect = new Rect((virtualWidth - w) * 0.5f, 16f, w, h);
             GUI.Box(rect, _cachedWaitBannerText, _contextBarStyle);
         }
 
-        private void DrawSpectatorRespawnRoleBanner()
+        private void DrawSpectatorRespawnRoleBanner(float virtualWidth)
         {
             if (!_roundState.LocalIsDead || _roundState.Phase != RoundPhase.Active)
             {
@@ -1688,13 +1709,13 @@ namespace ValheimTTT.UI
                 return;
             }
 
-            float w = Mathf.Min(780f, Screen.width - 36f);
+            float w = Mathf.Min(780f, virtualWidth - 36f);
             const float h = 32f;
             float y = SilentDeathPatches.IsLocalPlayerSpectating ? 52f : 16f;
-            GUI.Box(new Rect((Screen.width - w) * 0.5f, y, w, h), banner, _contextBarStyle);
+            GUI.Box(new Rect((virtualWidth - w) * 0.5f, y, w, h), banner, _contextBarStyle);
         }
 
-        private void DrawEclipseBlackoutOverlay()
+        private void DrawEclipseBlackoutOverlay(float virtualWidth, float virtualHeight)
         {
             Color prev = GUI.color;
 
@@ -1703,7 +1724,7 @@ namespace ValheimTTT.UI
             if (_whiteTex != null && flashAlpha > 0.005f)
             {
                 GUI.color = new Color(0.86f, 0.78f, 1.0f, Mathf.Clamp01(flashAlpha));
-                GUI.DrawTexture(new Rect(0f, 0f, Screen.width, Screen.height), _whiteTex);
+                GUI.DrawTexture(new Rect(0f, 0f, virtualWidth, virtualHeight), _whiteTex);
                 GUI.color = prev;
             }
 
@@ -1727,13 +1748,13 @@ namespace ValheimTTT.UI
             if (_eclipseVignetteTex != null)
             {
                 GUI.color = new Color(1f, 1f, 1f, fade);
-                GUI.DrawTexture(new Rect(0f, 0f, Screen.width, Screen.height), _eclipseVignetteTex);
+                GUI.DrawTexture(new Rect(0f, 0f, virtualWidth, virtualHeight), _eclipseVignetteTex);
             }
 
-            float w = Mathf.Min(560f, Screen.width - 40f);
+            float w = Mathf.Min(560f, virtualWidth - 40f);
             const float h = 38f;
             float y = SilentDeathPatches.IsLocalPlayerSpectating ? 54f : 18f;
-            Rect rect = new Rect((Screen.width - w) * 0.5f, y, w, h);
+            Rect rect = new Rect((virtualWidth - w) * 0.5f, y, w, h);
 
             GUI.color = new Color(1f, 1f, 1f, fade * pulse);
             int secCeil = Mathf.Max(1, Mathf.CeilToInt(remaining));
@@ -1760,7 +1781,7 @@ namespace ValheimTTT.UI
             GUI.color = prev;
         }
 
-        private void DrawCinderStormOverlay()
+        private void DrawCinderStormOverlay(float virtualWidth)
         {
             if (!_cinderStormActive)
             {
@@ -1785,7 +1806,7 @@ namespace ValheimTTT.UI
                     $"<color=#FF6633><b>[ASHLANDS CINDER STORM — {secCeil}s | SEEK ROOF COVER!]</b></color>";
             }
 
-            float w = Mathf.Min(600f, Screen.width - 40f);
+            float w = Mathf.Min(600f, virtualWidth - 40f);
             const float h = 36f;
             float y = SilentDeathPatches.IsLocalPlayerSpectating ? 54f : 18f;
             if (_eclipseActive)
@@ -1793,7 +1814,7 @@ namespace ValheimTTT.UI
                 y += 44f;
             }
 
-            Rect rect = new Rect((Screen.width - w) * 0.5f, y, w, h);
+            Rect rect = new Rect((virtualWidth - w) * 0.5f, y, w, h);
             Color prev = GUI.color;
             GUI.color = new Color(1f, 1f, 1f, fade * pulse);
             GUI.Box(rect, _cachedCinderStormBannerText, _eclipseBannerStyle ?? _contextBarStyle);
@@ -1808,7 +1829,7 @@ namespace ValheimTTT.UI
             GUI.color = prev;
         }
 
-        private void DrawRavenScoutBanner()
+        private void DrawRavenScoutBanner(float virtualWidth)
         {
             if (!SpectatorDronePatches.IsRavenScouting)
             {
@@ -1823,7 +1844,7 @@ namespace ValheimTTT.UI
                     $"<color=#66D2FF><b>[ODIN'S RAVEN SCOUT — {secCeil}s | RMB / ESC Return]</b></color>";
             }
 
-            float w = Mathf.Min(560f, Screen.width - 40f);
+            float w = Mathf.Min(560f, virtualWidth - 40f);
             const float h = 34f;
             float y = 18f;
             if (_eclipseActive)
@@ -1835,11 +1856,11 @@ namespace ValheimTTT.UI
                 y += 42f;
             }
 
-            Rect rect = new Rect((Screen.width - w) * 0.5f, y, w, h);
+            Rect rect = new Rect((virtualWidth - w) * 0.5f, y, w, h);
             GUI.Box(rect, _cachedRavenScoutBannerText, _contextBarStyle);
         }
 
-        private void DrawMurderBlindOverlay()
+        private void DrawMurderBlindOverlay(float virtualWidth, float virtualHeight)
         {
             if (_whiteTex == null || _blindUntilTime <= 0f)
             {
@@ -1856,7 +1877,7 @@ namespace ValheimTTT.UI
             float fade = remaining < 0.8f ? Mathf.Clamp01(remaining / 0.8f) : 1f;
             Color prev = GUI.color;
             GUI.color = new Color(0.02f, 0.02f, 0.04f, 0.90f * fade);
-            GUI.DrawTexture(new Rect(0f, 0f, Screen.width, Screen.height), _whiteTex);
+            GUI.DrawTexture(new Rect(0f, 0f, virtualWidth, virtualHeight), _whiteTex);
             GUI.color = new Color(1f, 1f, 1f, fade);
 
             int tenths = Mathf.Max(0, Mathf.CeilToInt(remaining * 10f));
@@ -1868,17 +1889,17 @@ namespace ValheimTTT.UI
 
             const float w = 480f;
             const float h = 42f;
-            Rect rect = new Rect((Screen.width - w) * 0.5f, Screen.height * 0.42f, w, h);
+            Rect rect = new Rect((virtualWidth - w) * 0.5f, virtualHeight * 0.42f, w, h);
             GUI.Box(rect, _cachedBlindBannerText, _contextBarStyle);
             GUI.color = prev;
         }
 
-        private void DrawBottomLeftHudPanel()
+        private void DrawBottomLeftHudPanel(float virtualHeight)
         {
             const float width = 376f;
             const float height = 192f;
             float x = 18f;
-            float y = Screen.height - height - 18f;
+            float y = virtualHeight - height - 18f;
 
             GUILayout.BeginArea(new Rect(x, y, width, height), _panelStyle);
 
@@ -2070,7 +2091,7 @@ namespace ValheimTTT.UI
             GUILayout.EndArea();
         }
 
-        private void DrawSpectatorBar()
+        private void DrawSpectatorBar(float virtualWidth)
         {
             if (!SilentDeathPatches.IsLocalPlayerSpectating)
             {
@@ -2119,13 +2140,13 @@ namespace ValheimTTT.UI
                 }
             }
 
-            float w = Mathf.Min(860f, Screen.width - 36f);
+            float w = Mathf.Min(860f, virtualWidth - 36f);
             const float h = 32f;
-            Rect rect = new Rect((Screen.width - w) * 0.5f, 14f, w, h);
+            Rect rect = new Rect((virtualWidth - w) * 0.5f, 14f, w, h);
             GUI.Box(rect, _cachedSpecLine, _contextBarStyle);
         }
 
-        private void DrawActiveGadgetPrompt()
+        private void DrawActiveGadgetPrompt(float virtualWidth, float virtualHeight)
         {
             if (_roundState.LocalIsDead || SilentDeathPatches.IsLocalPlayerSpectating)
             {
@@ -2145,9 +2166,9 @@ namespace ValheimTTT.UI
                 return;
             }
 
-            float w = Mathf.Min(560f, Screen.width - 40f);
+            float w = Mathf.Min(560f, virtualWidth - 40f);
             const float h = 30f;
-            Rect rect = new Rect((Screen.width - w) * 0.5f, Screen.height - 64f, w, h);
+            Rect rect = new Rect((virtualWidth - w) * 0.5f, virtualHeight - 64f, w, h);
             GUI.Box(rect, prompt, _contextBarStyle);
         }
 
@@ -2274,7 +2295,7 @@ namespace ValheimTTT.UI
             return Player.m_localPlayer != null ? 1 : 0;
         }
 
-        private void DrawRoleRevealBanner()
+        private void DrawRoleRevealBanner(float virtualWidth, float virtualHeight)
         {
             if (_bannerRole == TttRole.None || Time.unscaledTime > _bannerUntilTime)
             {
@@ -2289,7 +2310,7 @@ namespace ValheimTTT.UI
 
             const float w = 700f;
             const float h = 132f;
-            Rect rect = new Rect((Screen.width - w) * 0.5f, Screen.height * 0.22f, w, h);
+            Rect rect = new Rect((virtualWidth - w) * 0.5f, virtualHeight * 0.22f, w, h);
             GUILayout.BeginArea(rect, _panelStyle);
 
             string title = FormatRoleBannerTitle(_bannerRole, _roundState.ActiveMode);
@@ -2364,7 +2385,7 @@ namespace ValheimTTT.UI
             };
         }
 
-        private void DrawToast()
+        private void DrawToast(float virtualWidth, float virtualHeight)
         {
             if (string.IsNullOrEmpty(_toastMessage) || Time.unscaledTime > _toastUntilTime)
             {
@@ -2378,40 +2399,43 @@ namespace ValheimTTT.UI
 
             const float w = 360f;
             const float h = 38f;
-            Rect rect = new Rect((Screen.width - w) * 0.5f, Screen.height * 0.14f, w, h);
+            Rect rect = new Rect((virtualWidth - w) * 0.5f, virtualHeight * 0.14f, w, h);
             GUI.Box(rect, _toastMessage, _toastStyle);
             GUI.color = prev;
         }
 
-        private void DrawCrosshairHitmarker()
+        private void DrawCrosshairHitmarker(float virtualWidth, float virtualHeight)
         {
             if (_whiteTex == null || Time.unscaledTime > _hitmarkerUntilTime)
             {
                 return;
             }
 
-            float cx = Screen.width * 0.5f;
-            float cy = Screen.height * 0.5f;
+            float cx = virtualWidth * 0.5f;
+            float cy = virtualHeight * 0.5f;
             float len = _hitmarkerHeadshot ? 11f : 8f;
             float gap = 5f;
             float thickness = _hitmarkerHeadshot ? 2.5f : 2f;
 
             Color prevColor = GUI.color;
-            Matrix4x4 prevMatrix = GUI.matrix;
+            Matrix4x4 scaledMatrix = GUI.matrix;
+            Vector3 pivot = new Vector3(cx, cy, 0f);
+            Matrix4x4 toPivotOrigin = Matrix4x4.TRS(-pivot, Quaternion.identity, Vector3.one);
             GUI.color = _hitmarkerHeadshot ? new Color(1f, 0.22f, 0.22f, 0.96f) : new Color(1f, 1f, 1f, 0.92f);
 
             for (int i = 0; i < HitmarkerAngles.Length; i++)
             {
-                GUI.matrix = prevMatrix;
-                GUIUtility.RotateAroundPivot(HitmarkerAngles[i], new Vector2(cx, cy));
+                Matrix4x4 rotateAboutPivot =
+                    Matrix4x4.TRS(pivot, Quaternion.Euler(0f, 0f, HitmarkerAngles[i]), Vector3.one) * toPivotOrigin;
+                GUI.matrix = scaledMatrix * rotateAboutPivot;
                 GUI.DrawTexture(new Rect(cx + gap, cy - thickness * 0.5f, len, thickness), _whiteTex);
             }
 
-            GUI.matrix = prevMatrix;
+            GUI.matrix = scaledMatrix;
             GUI.color = prevColor;
         }
 
-        private void DrawWorldMarkers()
+        private void DrawWorldMarkers(float virtualWidth, float virtualHeight, float scale)
         {
             Camera? cam = GameCamera.instance != null && GameCamera.instance.m_camera != null
                 ? GameCamera.instance.m_camera
@@ -2442,7 +2466,7 @@ namespace ValheimTTT.UI
                             FellowTraitorIds.Contains(sid))
                         {
                             Vector3 worldPos = p.GetHeadPoint() + Vector3.up * 0.45f;
-                            if (TryProjectToScreen(cam, worldPos, out Vector2 sp))
+                            if (TryProjectToScreen(cam, worldPos, virtualWidth, virtualHeight, scale, out Vector2 sp))
                             {
                                 string label = GetCachedTraitorWorldLabel(p);
                                 DrawLabelAt(sp, label, 160f);
@@ -2456,7 +2480,7 @@ namespace ValheimTTT.UI
                 for (int i = 0; i < _traitorBotScratch.Count; i++)
                 {
                     var botMarker = _traitorBotScratch[i];
-                    if (TryProjectToScreen(cam, botMarker.WorldPos, out Vector2 sp))
+                    if (TryProjectToScreen(cam, botMarker.WorldPos, virtualWidth, virtualHeight, scale, out Vector2 sp))
                     {
                         DrawLabelAt(sp, botMarker.Label, 170f);
                     }
@@ -2466,7 +2490,7 @@ namespace ValheimTTT.UI
                 for (int i = 0; i < _c4Scratch.Count; i++)
                 {
                     var marker = _c4Scratch[i];
-                    if (TryProjectToScreen(cam, marker.Position + Vector3.up * 0.55f, out Vector2 sp))
+                    if (TryProjectToScreen(cam, marker.Position + Vector3.up * 0.55f, virtualWidth, virtualHeight, scale, out Vector2 sp))
                     {
                         int sec = Mathf.Clamp(Mathf.RoundToInt(marker.RemainingFuse), 0, 999);
                         DrawLabelAt(sp, GetCachedC4Label(sec), 130f);
@@ -2481,7 +2505,7 @@ namespace ValheimTTT.UI
                 {
                     int distM = Mathf.Clamp(Mathf.RoundToInt(Vector3.Distance(localPos, _dnaPingWorldPos)), 0, 9999);
                     int remSec = Mathf.Clamp(Mathf.RoundToInt(_dnaPingRemainingSec), 0, 999);
-                    Vector2 sp = ProjectOrClampEdge(cam, _dnaPingWorldPos + Vector3.up * 1.2f);
+                    Vector2 sp = ProjectOrClampEdge(cam, _dnaPingWorldPos + Vector3.up * 1.2f, virtualWidth, virtualHeight, scale);
                     DrawLabelAt(sp, GetCachedDnaMarkerLabel(distM, remSec), 180f);
                 }
 
@@ -2502,7 +2526,7 @@ namespace ValheimTTT.UI
                         float alpha = remaining < 1.0f ? Mathf.Clamp01(remaining) : 1f;
                         GUI.color = new Color(1f, 1f, 1f, alpha);
                         int distM = Mathf.Clamp(Mathf.RoundToInt(Vector3.Distance(localPos, ping.Position)), 0, 9999);
-                        Vector2 sp = ProjectOrClampEdge(cam, ping.Position + Vector3.up * 1.15f);
+                        Vector2 sp = ProjectOrClampEdge(cam, ping.Position + Vector3.up * 1.15f, virtualWidth, virtualHeight, scale);
                         DrawLabelAt(sp, GetCachedWardPingLabel(ping.WardUid, distM, ping.Reason), 320f);
                     }
                     GUI.color = prev;
@@ -2524,7 +2548,7 @@ namespace ValheimTTT.UI
                     {
                         RadarBlipInfo b = RadarBlips[i];
                         Vector3 pos = new Vector3(b.X, b.Y + 1.1f, b.Z);
-                        if (TryProjectToScreen(cam, pos, out Vector2 sp))
+                        if (TryProjectToScreen(cam, pos, virtualWidth, virtualHeight, scale, out Vector2 sp))
                         {
                             int distM = Mathf.Clamp(Mathf.RoundToInt(Vector3.Distance(localPos, pos)), 0, 9999);
                             DrawLabelAt(sp, GetCachedRadarBlipLabel(b.RoleHint, distM), 100f);
@@ -2551,7 +2575,7 @@ namespace ValheimTTT.UI
                     {
                         SpiritEchoEntry echo = SpiritEchoes[i];
                         Vector3 pos = new Vector3(echo.X, echo.Y + 1.15f, echo.Z);
-                        if (TryProjectToScreen(cam, pos, out Vector2 sp))
+                        if (TryProjectToScreen(cam, pos, virtualWidth, virtualHeight, scale, out Vector2 sp))
                         {
                             int distM = Mathf.Clamp(Mathf.RoundToInt(Vector3.Distance(localPos, pos)), 0, 9999);
                             DrawLabelAt(sp, GetCachedSpiritEchoLabel(distM, echo.NearbyLivingWitnessCount), 260f);
@@ -2667,7 +2691,13 @@ namespace ValheimTTT.UI
             return label;
         }
 
-        private bool TryProjectToScreen(Camera cam, Vector3 worldPos, out Vector2 screenPos)
+        private bool TryProjectToScreen(
+            Camera cam,
+            Vector3 worldPos,
+            float virtualWidth,
+            float virtualHeight,
+            float scale,
+            out Vector2 screenPos)
         {
             Vector3 vp = cam.WorldToScreenPoint(worldPos);
             if (vp.z <= 0.1f)
@@ -2676,25 +2706,30 @@ namespace ValheimTTT.UI
                 return false;
             }
 
-            screenPos = new Vector2(vp.x, Screen.height - vp.y);
-            return screenPos.x >= -40f && screenPos.x <= Screen.width + 40f &&
-                   screenPos.y >= -40f && screenPos.y <= Screen.height + 40f;
+            screenPos = new Vector2(vp.x / scale, (Screen.height - vp.y) / scale);
+            return screenPos.x >= -40f && screenPos.x <= virtualWidth + 40f &&
+                   screenPos.y >= -40f && screenPos.y <= virtualHeight + 40f;
         }
 
-        private Vector2 ProjectOrClampEdge(Camera cam, Vector3 worldPos)
+        private Vector2 ProjectOrClampEdge(
+            Camera cam,
+            Vector3 worldPos,
+            float virtualWidth,
+            float virtualHeight,
+            float scale)
         {
             Vector3 vp = cam.WorldToScreenPoint(worldPos);
-            float sx = vp.x;
-            float sy = Screen.height - vp.y;
+            float sx = vp.x / scale;
+            float sy = (Screen.height - vp.y) / scale;
             if (vp.z < 0f)
             {
-                sx = Screen.width - sx;
-                sy = Screen.height - 40f;
+                sx = virtualWidth - sx;
+                sy = virtualHeight - 40f;
             }
 
             return new Vector2(
-                Mathf.Clamp(sx, 70f, Screen.width - 70f),
-                Mathf.Clamp(sy, 40f, Screen.height - 40f));
+                Mathf.Clamp(sx, 70f, Mathf.Max(70f, virtualWidth - 70f)),
+                Mathf.Clamp(sy, 40f, Mathf.Max(40f, virtualHeight - 40f)));
         }
 
         private void DrawLabelAt(Vector2 screenPos, string text, float width)

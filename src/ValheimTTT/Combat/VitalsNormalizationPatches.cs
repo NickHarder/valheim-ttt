@@ -292,7 +292,8 @@ namespace ValheimTTT.Combat
 
                 GetActiveMutatorsAndRole(out RoundMutator mutators, out TttRole role);
                 float mult = CombatMath.ComputeMovementSpeedMultiplier(mutators, role, IsLocalCryoSlowed);
-                __result *= mult;
+                float tarMult = TttValheimTwistsRuntime.GetClientTarMovementSpeedMultiplier(__instance.transform.position);
+                __result *= mult * tarMult;
             }
         }
 
@@ -308,7 +309,8 @@ namespace ValheimTTT.Combat
 
                 GetActiveMutatorsAndRole(out RoundMutator mutators, out TttRole role);
                 float mult = CombatMath.ComputeMovementSpeedMultiplier(mutators, role, IsLocalCryoSlowed);
-                __result *= mult;
+                float tarMult = TttValheimTwistsRuntime.GetClientTarMovementSpeedMultiplier(__instance.transform.position);
+                __result *= mult * tarMult;
             }
         }
 
@@ -336,7 +338,14 @@ namespace ValheimTTT.Combat
         [HarmonyPatch(typeof(Player), nameof(Player.FixedUpdate))]
         public static class PlayerFixedUpdateLowGravityPatch
         {
-            private static void Postfix(Player __instance)
+            private static void Prefix(Player __instance, out float __state)
+            {
+                __state = (__instance != null && __instance == Player.m_localPlayer)
+                    ? __instance.GetStamina()
+                    : -1f;
+            }
+
+            private static void Postfix(Player __instance, float __state)
             {
                 if (__instance == null || __instance != Player.m_localPlayer)
                 {
@@ -352,6 +361,21 @@ namespace ValheimTTT.Combat
 
                 if (ShouldApplyLocalMutatorPhysics(__instance))
                 {
+                    RoundStatePacket roundState = TttHudOverlay.CurrentRoundState;
+                    if (roundState != null && roundState.Phase == RoundPhase.Active)
+                    {
+                        TttValheimTwistsRuntime.UpdateLocalHearthState(__instance);
+                        float hearthStamMult = TttValheimTwistsRuntime.GetLocalHearthStaminaRegenMultiplier();
+                        if (hearthStamMult > 1.001f && __state >= 0f)
+                        {
+                            float gained = __instance.GetStamina() - __state;
+                            if (gained > 0f)
+                            {
+                                __instance.AddStamina(gained * (hearthStamMult - 1.0f));
+                            }
+                        }
+                    }
+
                     GetActiveMutatorsAndRole(out RoundMutator mutators, out TttRole role);
                     if (CombatMath.ShouldApplyLowGravityLeap(mutators, role))
                     {

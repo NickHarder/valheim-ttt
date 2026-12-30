@@ -12,6 +12,7 @@ using Xunit;
 
 namespace ValheimTTT.Tests
 {
+    [Collection("SessionGateShared")]
     public sealed class HardeningAndExpansionV31Tests
     {
         private static RoundStateMachine CreateActiveRound(

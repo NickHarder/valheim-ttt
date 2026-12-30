@@ -103,6 +103,9 @@ namespace ValheimTTT.Core
         public const string WardStone = "TTT_WardStone";
         public const string PoisonedMead = "TTT_PoisonedMead";
         public const string OdinRavenHorn = "TTT_OdinRavenHorn";
+        public const string PocketPortal = "TTT_PocketPortal";
+        public const string TarFlask = "TTT_TarFlask";
+        public const string FramingVial = "TTT_FramingVial";
     }
 
     public static class TttWeaponIds
@@ -130,7 +133,7 @@ namespace ValheimTTT.Core
     {
         public const string PluginGuid = "com.valheimttt.mod";
         public const string PluginName = "ValheimTTT";
-        public const string PluginVersion = "3.5.1";
+        public const string PluginVersion = "3.5.2";
         public const float DefaultArenaCenterX = -4096f;
         public const float DefaultArenaCenterZ = -4096f;
         public const float ArenaElevationY = 5600f;
@@ -233,6 +236,10 @@ namespace ValheimTTT.Core
         public int RavenHornUsesRemaining { get; set; }
         public float RavenScoutActiveUntilWorldTime { get; set; }
         public float RavenHornCooldownUntilWorldTime { get; set; }
+        public bool HasPocketPortal { get; set; }
+        public int PocketPortalAnchorsPlaced { get; set; }
+        public bool HasTarFlask { get; set; }
+        public bool HasFramingVial { get; set; }
 
         public void ResetRoundCapabilities()
         {
@@ -253,6 +260,10 @@ namespace ValheimTTT.Core
             RavenHornUsesRemaining = 0;
             RavenScoutActiveUntilWorldTime = 0f;
             RavenHornCooldownUntilWorldTime = 0f;
+            HasPocketPortal = false;
+            PocketPortalAnchorsPlaced = 0;
+            HasTarFlask = false;
+            HasFramingVial = false;
         }
     }
 

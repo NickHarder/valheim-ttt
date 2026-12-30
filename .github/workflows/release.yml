@@ -93,14 +93,14 @@ jobs:
         uses: actions/cache@v4
         with:
           path: .tools/depotdownloader
-          key: depotdownloader-v2.7.4-linux-x64
+          key: depotdownloader-v3.4.0-linux-x64
 
       - name: Install DepotDownloader
         if: steps.cache-depot.outputs.cache-hit != 'true'
         shell: bash
         run: |
           mkdir -p .tools/depotdownloader
-          FALLBACK_URL="https://github.com/SteamRE/DepotDownloader/releases/download/DepotDownloader_2.7.4/DepotDownloader-linux-x64.zip"
+          FALLBACK_URL="https://github.com/SteamRE/DepotDownloader/releases/download/DepotDownloader_3.4.0/DepotDownloader-linux-x64.zip"
           URL=$(curl -sSfL \
             -H "Authorization: Bearer ${{ secrets.GITHUB_TOKEN }}" \
             -H "Accept: application/vnd.github+json" \
@@ -176,11 +176,14 @@ jobs:
             scripts/install-windows.ps1
 
       - name: Publish to Thunderstore (optional)
-        if: env.TCLI_AUTH_TOKEN != ''
         env:
           TCLI_AUTH_TOKEN: ${{ secrets.TCLI_AUTH_TOKEN }}
         shell: bash
         run: |
-          dotnet tool install --global tcli
+          if [[ -z "${TCLI_AUTH_TOKEN:-}" ]]; then
+            echo "TCLI_AUTH_TOKEN secret not configured; skipping Thunderstore upload."
+            exit 0
+          fi
+          dotnet tool install --global tcli || dotnet tool update --global tcli
           export PATH="$HOME/.dotnet/tools:$PATH"
           tcli publish --config-path packaging/thunderstore.toml --token "$TCLI_AUTH_TOKEN"

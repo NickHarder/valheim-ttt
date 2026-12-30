@@ -1475,22 +1475,30 @@ namespace ValheimTTT.Arena
 
         private void OnGUI()
         {
-            if (!LocalEditModeActive) return;
-            if (Event.current.type != EventType.Repaint) return;
+            if (GUIManager.IsHeadless() || !LocalEditModeActive) return;
+            if (Event.current == null || Event.current.type != EventType.Repaint) return;
 
             Camera? cam = Utils.GetMainCamera();
             ArenaDefinition? arena = GetActiveClientPreviewArena();
             EnsureGuiStyles();
 
-            if (cam != null && arena != null)
+            Matrix4x4 prevMatrix = TttUiScale.BeginGuiScale(out float virtualWidth, out float virtualHeight, out float scale);
+            try
             {
-                DrawEntityGizmos(cam, arena);
-            }
+                if (cam != null && arena != null)
+                {
+                    DrawEntityGizmos(cam, arena, virtualWidth, virtualHeight, scale);
+                }
 
-            DrawChecklistHud(arena);
+                DrawChecklistHud(arena, virtualWidth);
+            }
+            finally
+            {
+                TttUiScale.EndGuiScale(prevMatrix);
+            }
         }
 
-        private void DrawEntityGizmos(Camera cam, ArenaDefinition arena)
+        private void DrawEntityGizmos(Camera cam, ArenaDefinition arena, float virtualWidth, float virtualHeight, float scale)
         {
             Vector3 origin = new Vector3(_clientCenterX, _clientElevationY, _clientCenterZ);
 
@@ -1501,7 +1509,10 @@ namespace ValheimTTT.Arena
                     cam,
                     origin + new Vector3(s.X, s.Y + 0.8f, s.Z),
                     $"[SPAWN #{i + 1}]",
-                    new Color(0.25f, 1.0f, 0.45f, 0.95f));
+                    new Color(0.25f, 1.0f, 0.45f, 0.95f),
+                    virtualWidth,
+                    virtualHeight,
+                    scale);
             }
 
             for (int i = 0; i < arena.WeaponSpawns.Count; i++)
@@ -1511,7 +1522,10 @@ namespace ValheimTTT.Arena
                     cam,
                     origin + new Vector3(w.X, w.Y + 0.6f, w.Z),
                     $"[WEAPON #{i + 1} w={w.Weight:F1}]",
-                    new Color(0.25f, 0.85f, 1.0f, 0.95f));
+                    new Color(0.25f, 0.85f, 1.0f, 0.95f),
+                    virtualWidth,
+                    virtualHeight,
+                    scale);
             }
 
             for (int i = 0; i < arena.AmmoSpawns.Count; i++)
@@ -1521,7 +1535,10 @@ namespace ValheimTTT.Arena
                     cam,
                     origin + new Vector3(a.X, a.Y + 0.5f, a.Z),
                     $"[AMMO #{i + 1} w={a.Weight:F1}]",
-                    new Color(1.0f, 0.9f, 0.25f, 0.95f));
+                    new Color(1.0f, 0.9f, 0.25f, 0.95f),
+                    virtualWidth,
+                    virtualHeight,
+                    scale);
             }
 
             for (int i = 0; i < arena.Testers.Count; i++)
@@ -1531,7 +1548,10 @@ namespace ValheimTTT.Arena
                     cam,
                     origin + new Vector3(t.X, t.Y + 1.2f, t.Z),
                     $"[TESTER: {t.Id} r={t.Radius:F1}m]",
-                    new Color(0.95f, 0.4f, 1.0f, 1.0f));
+                    new Color(0.95f, 0.4f, 1.0f, 1.0f),
+                    virtualWidth,
+                    virtualHeight,
+                    scale);
             }
 
             for (int i = 0; i < arena.TraitorButtons.Count; i++)
@@ -1542,18 +1562,28 @@ namespace ValheimTTT.Arena
                     cam,
                     origin + new Vector3(b.PosX, b.PosY + 0.9f, b.PosZ),
                     $"[BTN #{b.ButtonId}: {b.Action}{tagPart}]",
-                    new Color(1.0f, 0.35f, 0.2f, 1.0f));
+                    new Color(1.0f, 0.35f, 0.2f, 1.0f),
+                    virtualWidth,
+                    virtualHeight,
+                    scale);
             }
         }
 
-        private void DrawWorldMarker(Camera cam, Vector3 worldPos, string label, Color color)
+        private void DrawWorldMarker(
+            Camera cam,
+            Vector3 worldPos,
+            string label,
+            Color color,
+            float virtualWidth,
+            float virtualHeight,
+            float scale)
         {
             Vector3 screenPos = cam.WorldToScreenPoint(worldPos);
             if (screenPos.z <= 0.1f || screenPos.z > 90f) return;
 
-            float guiX = screenPos.x;
-            float guiY = Screen.height - screenPos.y;
-            if (guiX < -100f || guiX > Screen.width + 100f || guiY < -40f || guiY > Screen.height + 40f)
+            float guiX = screenPos.x / scale;
+            float guiY = (Screen.height - screenPos.y) / scale;
+            if (guiX < -100f || guiX > virtualWidth + 100f || guiY < -40f || guiY > virtualHeight + 40f)
             {
                 return;
             }
@@ -1566,10 +1596,10 @@ namespace ValheimTTT.Arena
             GUI.color = prev;
         }
 
-        private void DrawChecklistHud(ArenaDefinition? arena)
+        private void DrawChecklistHud(ArenaDefinition? arena, float virtualWidth)
         {
             const float width = 360f;
-            float x = Screen.width - width - 16f;
+            float x = virtualWidth - width - 16f;
             float y = 16f;
 
             var sb = new StringBuilder(512);

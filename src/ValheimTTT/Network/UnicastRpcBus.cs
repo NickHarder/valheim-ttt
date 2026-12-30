@@ -2681,7 +2681,7 @@ namespace ValheimTTT.Network
             try
             {
                 byte rawEvt = pkg.ReadByte();
-                if (rawEvt > (byte)SpecialGadgetEvent.CancelRavenScout)
+                if (rawEvt > (byte)SpecialGadgetEvent.ApplyFramingVial)
                 {
                     return;
                 }

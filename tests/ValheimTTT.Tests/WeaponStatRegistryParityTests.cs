@@ -67,11 +67,21 @@ namespace ValheimTTT.Tests
             Assert.Equal(WeaponCategory.ShopGadget, poisonedMeadProfile.Category);
             Assert.True(WeaponStatRegistry.TryGet(TttShopItemIds.OdinRavenHorn, out WeaponStatProfile ravenHornProfile));
             Assert.Equal(WeaponCategory.ShopGadget, ravenHornProfile.Category);
+            Assert.True(WeaponStatRegistry.TryGet(TttShopItemIds.PocketPortal, out WeaponStatProfile pocketPortalProfile));
+            Assert.Equal(WeaponCategory.ShopGadget, pocketPortalProfile.Category);
+            Assert.True(pocketPortalProfile.ZeroAllDamage);
+            Assert.True(WeaponStatRegistry.TryGet(TttShopItemIds.TarFlask, out WeaponStatProfile tarFlaskProfile));
+            Assert.Equal(WeaponCategory.ShopGadget, tarFlaskProfile.Category);
+            Assert.True(tarFlaskProfile.ZeroAllDamage);
+            Assert.True(WeaponStatRegistry.TryGet(TttShopItemIds.FramingVial, out WeaponStatProfile framingVialProfile));
+            Assert.Equal(WeaponCategory.ShopGadget, framingVialProfile.Category);
+            Assert.True(framingVialProfile.ZeroAllDamage);
 
             // Shop catalog replaced TTT_DnaScanner with TTT_FrostCrossbow for Detectives while keeping DNA Scanner free,
-            // v3.2.0 added TTT_EclipseBlackout (19th), and v3.3.0 added WardStone, PoisonedMead, and OdinRavenHorn (22 total).
+            // v3.2.0 added TTT_EclipseBlackout (19th), v3.3.0 added WardStone, PoisonedMead, and OdinRavenHorn (22),
+            // and v3.5.2 wired PocketPortal, TarFlask, and FramingVial (25 total).
             var catalog = VikingArsenalFactory.GetShopCatalog();
-            Assert.Equal(22, catalog.Count);
+            Assert.Equal(25, catalog.Count);
             ShopItemDef? frostShopDef = catalog.FirstOrDefault(i => i.ItemId == TttShopItemIds.FrostCrossbow);
             Assert.NotNull(frostShopDef);
             Assert.Equal(ShopRoleRestriction.DetectiveOnly, frostShopDef!.Restriction);
@@ -96,6 +106,29 @@ namespace ValheimTTT.Tests
             Assert.True(ShopTransactionService.IsItemAvailableForRole(ravenHornShopDef, TttRole.Jackal));
             Assert.False(ShopTransactionService.IsItemAvailableForRole(ravenHornShopDef, TttRole.Traitor));
             Assert.False(ShopTransactionService.IsItemAvailableForRole(ravenHornShopDef, TttRole.Innocent));
+
+            ShopItemDef? pocketPortalShopDef = catalog.FirstOrDefault(i => i.ItemId == TttShopItemIds.PocketPortal);
+            Assert.NotNull(pocketPortalShopDef);
+            Assert.Equal(ShopRoleRestriction.TraitorOrDetective, pocketPortalShopDef!.Restriction);
+            Assert.True(ShopTransactionService.IsItemAvailableForRole(pocketPortalShopDef, TttRole.Traitor));
+            Assert.True(ShopTransactionService.IsItemAvailableForRole(pocketPortalShopDef, TttRole.Detective));
+            Assert.False(ShopTransactionService.IsItemAvailableForRole(pocketPortalShopDef, TttRole.Jackal));
+
+            ShopItemDef? tarFlaskShopDef = catalog.FirstOrDefault(i => i.ItemId == TttShopItemIds.TarFlask);
+            Assert.NotNull(tarFlaskShopDef);
+            Assert.Equal(ShopRoleRestriction.TraitorOnly, tarFlaskShopDef!.Restriction);
+            Assert.True(ShopTransactionService.IsItemAvailableForRole(tarFlaskShopDef, TttRole.Traitor));
+            Assert.False(ShopTransactionService.IsItemAvailableForRole(tarFlaskShopDef, TttRole.Detective));
+            Assert.False(ShopTransactionService.IsItemAvailableForRole(tarFlaskShopDef, TttRole.Jackal));
+
+            ShopItemDef? framingVialShopDef = catalog.FirstOrDefault(i => i.ItemId == TttShopItemIds.FramingVial);
+            Assert.NotNull(framingVialShopDef);
+            Assert.Equal(ShopRoleRestriction.TraitorOnly, framingVialShopDef!.Restriction);
+            Assert.True(ShopTransactionService.IsItemAvailableForRole(framingVialShopDef, TttRole.Traitor));
+            Assert.False(ShopTransactionService.IsItemAvailableForRole(framingVialShopDef, TttRole.Detective));
+            Assert.False(ShopTransactionService.IsItemAvailableForRole(framingVialShopDef, TttRole.Jackal));
+
+            Assert.Equal(8, catalog.Count(item => ShopTransactionService.IsItemAvailableForRole(item, TttRole.Jackal)));
 
             // Mode weapons registered cleanly
             Assert.True(WeaponStatRegistry.TryGet(TttWeaponIds.DraugrClaws, out _));

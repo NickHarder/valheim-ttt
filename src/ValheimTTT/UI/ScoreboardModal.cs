@@ -785,30 +785,42 @@ namespace ValheimTTT.UI
 
         private void OnGUI()
         {
-            if (!IsOpen)
+            if (GUIManager.IsHeadless() || !IsOpen)
             {
                 return;
             }
 
             EnsureStyles();
 
-            float width = Mathf.Min(820f, Screen.width - 60f);
-            float height = Mathf.Min(620f, Screen.height - 60f);
-            float x = (Screen.width - width) * 0.5f;
-            float y = (Screen.height - height) * 0.5f;
-
-            GUILayout.BeginArea(new Rect(x, y, width, height), _panelStyle);
-
-            if (_phase == RoundPhase.Post && _summary != null)
+            Matrix4x4 prevMatrix = TttUiScale.BeginGuiScale(out float virtualWidth, out float virtualHeight, out _);
+            try
             {
-                RenderPostSummary(_summary);
-            }
-            else
-            {
-                RenderLiveScoreboard();
-            }
+                float width = Mathf.Min(820f, virtualWidth - 60f);
+                float height = Mathf.Min(620f, virtualHeight - 60f);
+                float x = (virtualWidth - width) * 0.5f;
+                float y = (virtualHeight - height) * 0.5f;
 
-            GUILayout.EndArea();
+                GUILayout.BeginArea(new Rect(x, y, width, height), _panelStyle);
+                try
+                {
+                    if (_phase == RoundPhase.Post && _summary != null)
+                    {
+                        RenderPostSummary(_summary);
+                    }
+                    else
+                    {
+                        RenderLiveScoreboard();
+                    }
+                }
+                finally
+                {
+                    GUILayout.EndArea();
+                }
+            }
+            finally
+            {
+                TttUiScale.EndGuiScale(prevMatrix);
+            }
         }
 
         private void RenderLiveScoreboard()

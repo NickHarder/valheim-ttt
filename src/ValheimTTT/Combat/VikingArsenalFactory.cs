@@ -263,6 +263,39 @@ namespace ValheimTTT.Combat
                 Restriction = ShopRoleRestriction.DetectiveOnly,
                 MaxPerRound = 1,
                 IsPassiveFlag = false
+            },
+            new ShopItemDef
+            {
+                ItemId = TttShopItemIds.PocketPortal,
+                DisplayName = "Bifrost Pocket Portal",
+                Description = "2-Way Bifrost Pocket Portals: place Anchor A & Anchor B (25s or 4 transits).",
+                PrefabName = TttShopItemIds.PocketPortal,
+                CreditCost = 1,
+                Restriction = ShopRoleRestriction.TraitorOrDetective,
+                MaxPerRound = 1,
+                IsPassiveFlag = false
+            },
+            new ShopItemDef
+            {
+                ItemId = TttShopItemIds.TarFlask,
+                DisplayName = "Gjall Tar Flask",
+                Description = "Gjall Tar Flask: creates 4.5m tar pool (55% slow) ignitable by fire into 18 DPS inferno.",
+                PrefabName = TttShopItemIds.TarFlask,
+                CreditCost = 1,
+                Restriction = ShopRoleRestriction.TraitorOnly,
+                MaxPerRound = 1,
+                IsPassiveFlag = false
+            },
+            new ShopItemDef
+            {
+                ItemId = TttShopItemIds.FramingVial,
+                DisplayName = "Loki's Framing Vial",
+                Description = "Loki's Framing Vial: sample a living player's DNA and plant it on an unconfirmed corpse.",
+                PrefabName = TttShopItemIds.FramingVial,
+                CreditCost = 1,
+                Restriction = ShopRoleRestriction.TraitorOnly,
+                MaxPerRound = 1,
+                IsPassiveFlag = false
             }
         };
 

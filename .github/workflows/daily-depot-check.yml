@@ -18,10 +18,19 @@ jobs:
           dotnet-version: 8.0.x
 
       - name: Install DepotDownloader
+        shell: bash
         run: |
           mkdir -p .tools/depotdownloader
-          curl -sSL -o /tmp/depotdownloader.zip https://github.com/SteamRE/DepotDownloader/releases/download/DepotDownloader_2.7.4/DepotDownloader-linux-x64.zip
-          unzip -q /tmp/depotdownloader.zip -d .tools/depotdownloader
+          FALLBACK_URL="https://github.com/SteamRE/DepotDownloader/releases/download/DepotDownloader_3.4.0/DepotDownloader-linux-x64.zip"
+          URL=$(curl -sSfL \
+            -H "Authorization: Bearer ${{ secrets.GITHUB_TOKEN }}" \
+            -H "Accept: application/vnd.github+json" \
+            https://api.github.com/repos/SteamRE/DepotDownloader/releases/latest \
+            | python3 -c "import json,sys; data=json.load(sys.stdin); print(next(a['browser_download_url'] for a in data.get('assets', []) if 'linux-x64' in a['name'] and a['name'].endswith('.zip')))" \
+            || echo "$FALLBACK_URL")
+          if [ -z "$URL" ]; then URL="$FALLBACK_URL"; fi
+          curl -sSfL "$URL" -o .tools/depotdownloader.zip || curl -sSfL "$FALLBACK_URL" -o .tools/depotdownloader.zip
+          unzip -q -o .tools/depotdownloader.zip -d .tools/depotdownloader
           chmod +x .tools/depotdownloader/DepotDownloader
 
       - name: Fetch Latest Valheim 1.0 Managed DLLs (896660 / 896662)

@@ -463,30 +463,38 @@ namespace ValheimTTT.UI
 
         private void OnGUI()
         {
-            if (!TttSessionGate.IsActiveSession || ZNet.instance == null || Player.m_localPlayer == null)
+            if (GUIManager.IsHeadless() || !TttSessionGate.IsActiveSession || ZNet.instance == null || Player.m_localPlayer == null)
             {
                 return;
             }
 
             EnsureStyles();
 
-            if (Event.current != null && Event.current.type == EventType.Repaint)
+            Matrix4x4 prevMatrix = TttUiScale.BeginGuiScale(out float virtualWidth, out float virtualHeight, out float scale);
+            try
             {
-                DrawIncomingCallouts();
-            }
+                if (Event.current != null && Event.current.type == EventType.Repaint)
+                {
+                    DrawIncomingCallouts(virtualWidth, virtualHeight, scale);
+                }
 
-            if (_isOpen)
+                if (_isOpen)
+                {
+                    DrawCalloutWheel(virtualWidth, virtualHeight);
+                }
+            }
+            finally
             {
-                DrawCalloutWheel();
+                TttUiScale.EndGuiScale(prevMatrix);
             }
         }
 
-        private void DrawCalloutWheel()
+        private void DrawCalloutWheel(float virtualWidth, float virtualHeight)
         {
-            float cx = Screen.width * 0.5f;
-            float cy = Screen.height * 0.5f;
-            float radiusX = Mathf.Min(235f, Screen.width * 0.28f);
-            float radiusY = Mathf.Min(185f, Screen.height * 0.28f);
+            float cx = virtualWidth * 0.5f;
+            float cy = virtualHeight * 0.5f;
+            float radiusX = Mathf.Min(235f, virtualWidth * 0.28f);
+            float radiusY = Mathf.Min(185f, virtualHeight * 0.28f);
             const float btnW = 210f;
             const float btnH = 48f;
 
@@ -526,7 +534,7 @@ namespace ValheimTTT.UI
             }
         }
 
-        private void DrawIncomingCallouts()
+        private void DrawIncomingCallouts(float virtualWidth, float virtualHeight, float scale)
         {
             if (ActiveCallouts.Count == 0)
             {
@@ -554,8 +562,8 @@ namespace ValheimTTT.UI
             Vector3 listenerPos = local != null ? local.transform.position : (cam != null ? cam.transform.position : Vector3.zero);
 
             Color prevColor = GUI.color;
-            float bannerWidth = Mathf.Min(640f, Screen.width - 48f);
-            float baseBannerY = Screen.height * 0.08f + (SilentDeathPatches.IsLocalPlayerSpectating ? 42f : 0f);
+            float bannerWidth = Mathf.Min(640f, virtualWidth - 48f);
+            float baseBannerY = virtualHeight * 0.08f + (SilentDeathPatches.IsLocalPlayerSpectating ? 42f : 0f);
 
             for (int i = 0; i < ActiveCallouts.Count; i++)
             {
@@ -573,12 +581,12 @@ namespace ValheimTTT.UI
                     : "<color=#66D2FF>[CALLOUT]</color>";
 
                 string bannerText = $"{tag} <color=#FFD24C>{entry.SenderName}</color>: {entry.Message}   <color=#A8B8CC>({dist:0}m {dirArrow})</color>";
-                Rect bannerRect = new Rect((Screen.width - bannerWidth) * 0.5f, baseBannerY + (i * 40f), bannerWidth, 34f);
+                Rect bannerRect = new Rect((virtualWidth - bannerWidth) * 0.5f, baseBannerY + (i * 40f), bannerWidth, 34f);
                 GUI.Box(bannerRect, bannerText, entry.IsTeamRadio ? _bannerRadioStyle : _bannerStyle);
 
                 if (cam != null && entry.WorldPos.sqrMagnitude > 0.01f)
                 {
-                    Vector2 sp = ProjectOrClampEdge(cam, entry.WorldPos + Vector3.up * 2.15f);
+                    Vector2 sp = ProjectOrClampEdge(cam, entry.WorldPos + Vector3.up * 2.15f, virtualWidth, virtualHeight, scale);
                     string accent = entry.IsTeamRadio ? "#FF5555" : "#66D2FF";
                     string pingText = $"<color={accent}>◆ {entry.SenderName}</color>\n<color=#FFD24C>{entry.ShortLabel} ({dist:0}m)</color>";
                     GUI.Label(new Rect(sp.x - 105f, sp.y - 18f, 210f, 36f), pingText, _pingStyle);
@@ -627,20 +635,20 @@ namespace ValheimTTT.UI
             return "↖";
         }
 
-        private static Vector2 ProjectOrClampEdge(Camera cam, Vector3 worldPos)
+        private static Vector2 ProjectOrClampEdge(Camera cam, Vector3 worldPos, float virtualWidth, float virtualHeight, float scale)
         {
             Vector3 vp = cam.WorldToScreenPoint(worldPos);
-            float sx = vp.x;
-            float sy = Screen.height - vp.y;
+            float sx = vp.x / scale;
+            float sy = (Screen.height - vp.y) / scale;
             if (vp.z < 0f)
             {
-                sx = Screen.width - sx;
-                sy = Screen.height - 46f;
+                sx = virtualWidth - sx;
+                sy = virtualHeight - 46f;
             }
 
             return new Vector2(
-                Mathf.Clamp(sx, 110f, Screen.width - 110f),
-                Mathf.Clamp(sy, 46f, Screen.height - 46f));
+                Mathf.Clamp(sx, 110f, Mathf.Max(110f, virtualWidth - 110f)),
+                Mathf.Clamp(sy, 46f, Mathf.Max(46f, virtualHeight - 46f)));
         }
 
         private static void PlayCalloutPingChime(bool isRadio)

@@ -4,7 +4,7 @@ schemaVersion = "0.0.1"
 [package]
 namespace = "nharder"
 name = "ValheimTTT"
-versionNumber = "3.5.1"
+versionNumber = "3.5.2"
 description = "Valheim 1.0 TTT with 6 modes, 12 roles, 22 shop items, Live Balance Studio JSON/profiles, dynamic firewall ceilings, 8 mutators, 6 sky arenas, smooth bots, F6 wizard, and 3D Opus voice."
 websiteUrl = "https://github.com/NickHarder/valheim-ttt"
 containsNsfwContent = false

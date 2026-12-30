@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using Jotunn.Managers;
 using UnityEngine;
 using ValheimTTT.Combat;
 using ValheimTTT.Config;
@@ -1596,8 +1597,8 @@ namespace ValheimTTT.Arena
 
         private void OnGUI()
         {
-            if (!TttSessionGate.IsActiveOrHeadlessTest) return;
-            if (Event.current.type != EventType.Repaint) return;
+            if (GUIManager.IsHeadless() || !TttSessionGate.IsActiveOrHeadlessTest) return;
+            if (Event.current == null || Event.current.type != EventType.Repaint) return;
             if (!IsClassicTttFamily(_localActiveMode)) return;
             if (SilentDeathPatches.IsLocalPlayerSpectating || SilentDeathPatches.IsLocalDeathPending) return;
             if (_localPhase != RoundPhase.Active || _localIsDead) return;
@@ -1610,68 +1611,77 @@ namespace ValheimTTT.Arena
             if (cam == null) return;
 
             EnsureGuiStyles();
-            Vector3 playerPos = local.transform.position;
 
-            // 1) Traitor-only trap button indicators
-            if (_localRole == TttRole.Traitor && _clientTraitorButtons.Count > 0)
+            Matrix4x4 prevMatrix = TttUiScale.BeginGuiScale(out float virtualWidth, out float virtualHeight, out float scale);
+            try
             {
-                for (int i = 0; i < _clientTraitorButtons.Count; i++)
+                Vector3 playerPos = local.transform.position;
+
+                // 1) Traitor-only trap button indicators
+                if (_localRole == TttRole.Traitor && _clientTraitorButtons.Count > 0)
                 {
-                    TraitorButtonClientView btn = _clientTraitorButtons[i];
-                    Vector3 worldPos = new Vector3(btn.PosX, btn.PosY, btn.PosZ);
-                    Vector3 screenPos = cam.WorldToScreenPoint(worldPos);
-                    if (screenPos.z <= 0.1f) continue;
-
-                    float guiX = screenPos.x;
-                    float guiY = Screen.height - screenPos.y;
-                    float dist = Vector3.Distance(playerPos, worldPos);
-                    bool inRange = dist <= 4.5f;
-
-                    Color prevColor = GUI.color;
-                    if (!btn.Usable || btn.CooldownRemaining > 0.05f)
+                    for (int i = 0; i < _clientTraitorButtons.Count; i++)
                     {
-                        GUI.color = new Color(0.7f, 0.45f, 0.25f, 0.85f);
+                        TraitorButtonClientView btn = _clientTraitorButtons[i];
+                        Vector3 worldPos = new Vector3(btn.PosX, btn.PosY, btn.PosZ);
+                        Vector3 screenPos = cam.WorldToScreenPoint(worldPos);
+                        if (screenPos.z <= 0.1f) continue;
+
+                        float guiX = screenPos.x / scale;
+                        float guiY = (Screen.height - screenPos.y) / scale;
+                        float dist = Vector3.Distance(playerPos, worldPos);
+                        bool inRange = dist <= 4.5f;
+
+                        Color prevColor = GUI.color;
+                        if (!btn.Usable || btn.CooldownRemaining > 0.05f)
+                        {
+                            GUI.color = new Color(0.7f, 0.45f, 0.25f, 0.85f);
+                        }
+                        else if (inRange)
+                        {
+                            GUI.color = new Color(1.0f, 0.25f, 0.25f, 1.0f);
+                        }
+                        else
+                        {
+                            GUI.color = new Color(1.0f, 0.55f, 0.2f, 0.9f);
+                        }
+
+                        GUI.Label(new Rect(guiX - 16f, guiY - 16f, 32f, 32f), "\u25C6", _diamondStyle);
+
+                        string text = GetCachedTraitorButtonLabel(btn, inRange, dist);
+
+                        GUI.Label(new Rect(guiX - 110f, guiY + 12f, 220f, 24f), text, _labelStyle);
+                        GUI.color = prevColor;
                     }
-                    else if (inRange)
+                }
+
+                // 2) Living-player proximity prompt for active arena Dvergr Tester
+                ArenaDefinition? arena = SkyArenaManager.Instance.ActiveArena;
+                if (arena != null && arena.Testers.Count > 0)
+                {
+                    (float cx, float cy, float cz) = SkyArenaManager.Instance.GetArenaCenter();
+                    for (int i = 0; i < arena.Testers.Count; i++)
                     {
-                        GUI.color = new Color(1.0f, 0.25f, 0.25f, 1.0f);
+                        TesterEntityDef tester = arena.Testers[i];
+                        Vector3 testerPos = new Vector3(cx + tester.X, cy + tester.Y, cz + tester.Z);
+                        if (Vector3.Distance(playerPos, testerPos) <= 4.5f)
+                        {
+                            Rect promptRect = new Rect(virtualWidth * 0.5f - 180f, virtualHeight * 0.62f, 360f, 32f);
+                            Color prev = GUI.color;
+                            GUI.color = new Color(0f, 0f, 0f, 0.75f);
+                            GUI.Label(new Rect(promptRect.x + 1f, promptRect.y + 1f, promptRect.width, promptRect.height),
+                                "[E] Activate Dvergr Traitor Tester", _testerPromptStyle);
+                            GUI.color = new Color(0.75f, 0.95f, 1.0f, 1.0f);
+                            GUI.Label(promptRect, "[E] Activate Dvergr Traitor Tester", _testerPromptStyle);
+                            GUI.color = prev;
+                            break;
+                        }
                     }
-                    else
-                    {
-                        GUI.color = new Color(1.0f, 0.55f, 0.2f, 0.9f);
-                    }
-
-                    GUI.Label(new Rect(guiX - 16f, guiY - 16f, 32f, 32f), "\u25C6", _diamondStyle);
-
-                    string text = GetCachedTraitorButtonLabel(btn, inRange, dist);
-
-                    GUI.Label(new Rect(guiX - 110f, guiY + 12f, 220f, 24f), text, _labelStyle);
-                    GUI.color = prevColor;
                 }
             }
-
-            // 2) Living-player proximity prompt for active arena Dvergr Tester
-            ArenaDefinition? arena = SkyArenaManager.Instance.ActiveArena;
-            if (arena != null && arena.Testers.Count > 0)
+            finally
             {
-                (float cx, float cy, float cz) = SkyArenaManager.Instance.GetArenaCenter();
-                for (int i = 0; i < arena.Testers.Count; i++)
-                {
-                    TesterEntityDef tester = arena.Testers[i];
-                    Vector3 testerPos = new Vector3(cx + tester.X, cy + tester.Y, cz + tester.Z);
-                    if (Vector3.Distance(playerPos, testerPos) <= 4.5f)
-                    {
-                        Rect promptRect = new Rect(Screen.width * 0.5f - 180f, Screen.height * 0.62f, 360f, 32f);
-                        Color prev = GUI.color;
-                        GUI.color = new Color(0f, 0f, 0f, 0.75f);
-                        GUI.Label(new Rect(promptRect.x + 1f, promptRect.y + 1f, promptRect.width, promptRect.height),
-                            "[E] Activate Dvergr Traitor Tester", _testerPromptStyle);
-                        GUI.color = new Color(0.75f, 0.95f, 1.0f, 1.0f);
-                        GUI.Label(promptRect, "[E] Activate Dvergr Traitor Tester", _testerPromptStyle);
-                        GUI.color = prev;
-                        break;
-                    }
-                }
+                TttUiScale.EndGuiScale(prevMatrix);
             }
         }
 

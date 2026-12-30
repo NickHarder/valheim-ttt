@@ -490,6 +490,11 @@ namespace ValheimTTT
             VikingArsenalFactory.ClearAllSmokeClouds();
             TttCorpsePrefab.ClearCorpseCache();
             ShopTransactionService.ResetRoundState();
+            if (!TttSessionGate.IsActiveSession || !RoundStateMachine.Instance.Settings.Enabled)
+            {
+                return;
+            }
+
             TeleportAllPlayersToArenaSpawns(resetLoadout: false);
             SyncVoiceServerPlayers(force: true);
         }

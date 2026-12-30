@@ -173,6 +173,7 @@ namespace ValheimTTT.Combat
         private static Dictionary<int, TttBanquetMeadBehaviour> ActiveMeadsByUid => ClientDeployedRegistry.Meads;
 
         private static readonly HashSet<int> KnownRiggedWeaponHints = new HashSet<int>();
+        private static readonly Dictionary<int, Vector3> PendingClientPortalAnchorA = new Dictionary<int, Vector3>();
 
         private static readonly Dictionary<uint, Material> FallbackMaterialsByColor = new Dictionary<uint, Material>();
         private static AudioClip? _sharedSmiteClip;
@@ -837,6 +838,25 @@ namespace ValheimTTT.Combat
                 UnicastRpcBus.SendSyncDeployedObject(peerId, mead.Uid, BanquetMeadItemId, mead.X, mead.Y, mead.Z, stateFlag: 1);
             }
 
+            IReadOnlyList<PocketPortalPairEngine.PocketPortalPairState> activePortals = TttValheimTwistsRuntime.PocketPortals.ActivePairs;
+            for (int i = 0; i < activePortals.Count; i++)
+            {
+                PocketPortalPairEngine.PocketPortalPairState pair = activePortals[i];
+                UnicastRpcBus.SendSyncDeployedObject(peerId, pair.PairId, TttShopItemIds.PocketPortal, pair.AnchorA.x, pair.AnchorA.y, pair.AnchorA.z, stateFlag: 1);
+                UnicastRpcBus.SendSyncDeployedObject(peerId, pair.PairId, TttShopItemIds.PocketPortal, pair.AnchorB.x, pair.AnchorB.y, pair.AnchorB.z, stateFlag: 2);
+            }
+
+            IReadOnlyList<TarFlaskHazardEngine.TarPuddleState> activeTar = TttValheimTwistsRuntime.TarHazards.ActivePuddles;
+            for (int i = 0; i < activeTar.Count; i++)
+            {
+                TarFlaskHazardEngine.TarPuddleState puddle = activeTar[i];
+                UnicastRpcBus.SendSyncDeployedObject(peerId, puddle.PuddleId, TttShopItemIds.TarFlask, puddle.Center.x, puddle.Center.y, puddle.Center.z, stateFlag: 1);
+                if (puddle.IsIgnited)
+                {
+                    UnicastRpcBus.SendSyncDeployedObject(peerId, puddle.PuddleId, TttShopItemIds.TarFlask, puddle.Center.x, puddle.Center.y, puddle.Center.z, stateFlag: 2);
+                }
+            }
+
             // Never sync Decoy coordinates to non-Traitors; only living Traitor peers receive Decoy visuals.
             if (fsm.TryGetSessionByPeer(peerId, out PlayerSessionState session) &&
                 session.IsAlive &&
@@ -1049,6 +1069,9 @@ namespace ValheimTTT.Combat
                 }
             }
             ActiveMeadsByUid.Clear();
+
+            PendingClientPortalAnchorA.Clear();
+            TttValheimTwistsRuntime.ClearClientVisuals();
 
             CloseDefuseModalSafe();
         }
@@ -1322,6 +1345,19 @@ namespace ValheimTTT.Combat
                     buyer.RavenHornUsesRemaining = Math.Max(1, ravenUses);
                     break;
                 }
+
+                case TttShopItemIds.PocketPortal:
+                    buyer.HasPocketPortal = true;
+                    buyer.PocketPortalAnchorsPlaced = 0;
+                    break;
+
+                case TttShopItemIds.TarFlask:
+                    buyer.HasTarFlask = true;
+                    break;
+
+                case TttShopItemIds.FramingVial:
+                    buyer.HasFramingVial = true;
+                    break;
 
                 case TttWeaponIds.Discombobulator:
                     GrantDiscombobulatorCharge(buyer, 1);
@@ -2922,6 +2958,15 @@ namespace ValheimTTT.Combat
                     RoundStateMachine.Instance.CancelRavenScoutIfActive(senderSteamId);
                     break;
                 }
+
+                case SpecialGadgetEvent.PlacePocketPortalAnchor:
+                case SpecialGadgetEvent.TransitPocketPortal:
+                case SpecialGadgetEvent.ThrowTarFlask:
+                case SpecialGadgetEvent.ApplyFramingVial:
+                {
+                    RoundStateMachine.Instance.HandleSpecialGadget(senderSteamId, evt, targetSteamId, x, y, z);
+                    break;
+                }
             }
         }
 
@@ -3326,6 +3371,92 @@ namespace ValheimTTT.Combat
                     UnityEngine.Object.Destroy(mead.gameObject);
                 }
             }
+            else if (string.Equals(itemId, TttShopItemIds.PocketPortal, StringComparison.Ordinal))
+            {
+                if (stateFlag == 1)
+                {
+                    PendingClientPortalAnchorA[uid] = new Vector3(x, y, z);
+                }
+                else if (stateFlag == 2)
+                {
+                    if (PendingClientPortalAnchorA.TryGetValue(uid, out Vector3 anchorA))
+                    {
+                        PendingClientPortalAnchorA.Remove(uid);
+                        TttValheimTwistsRuntime.SpawnClientPortalPairVisual(uid, anchorA, new Vector3(x, y, z));
+                    }
+                }
+                else if (stateFlag == 0)
+                {
+                    PendingClientPortalAnchorA.Remove(uid);
+                    TttValheimTwistsRuntime.RemoveClientPortalPairVisual(uid);
+                }
+                else if (stateFlag == 3)
+                {
+                    TttHudOverlay.NotifyToast("Bifrost Pocket Portal: Anchor A placed — use again to link Anchor B!", 3.5f);
+                }
+                else if (stateFlag == 4)
+                {
+                    ApplyLocalPortalTransitWarp(new Vector3(x, y, z));
+                }
+            }
+            else if (string.Equals(itemId, TttShopItemIds.TarFlask, StringComparison.Ordinal))
+            {
+                if (stateFlag == 1)
+                {
+                    float radius = TttBalanceConfig.Current?.TarFlaskRadiusMeters ?? TarFlaskHazardEngine.TarFlaskDefaultRadiusMeters;
+                    TttValheimTwistsRuntime.SpawnClientTarPuddleVisual(uid, new Vector3(x, y, z), radius);
+                }
+                else if (stateFlag == 2)
+                {
+                    TttValheimTwistsRuntime.IgniteClientTarPuddleVisual(uid, new Vector3(x, y, z));
+                }
+                else if (stateFlag == 0)
+                {
+                    TttValheimTwistsRuntime.RemoveClientTarPuddleVisual(uid);
+                }
+            }
+            else if (string.Equals(itemId, TttShopItemIds.FramingVial, StringComparison.Ordinal))
+            {
+                if (stateFlag == 1)
+                {
+                    TttHudOverlay.NotifyToast("Loki's Framing Vial: DNA sampled! Plant on an unconfirmed corpse (<=4.5m) or kill within 45s.", 4.0f);
+                }
+                else if (stateFlag == 2)
+                {
+                    TttHudOverlay.NotifyToast("Loki's Framing Vial: Framed DNA planted on corpse!", 3.5f);
+                }
+                else if (stateFlag == 3)
+                {
+                    TttHudOverlay.NotifyToast("Loki's Framing Vial: Move within 6m of a living target to sample DNA.", 3.0f);
+                }
+            }
+        }
+
+        private static void ApplyLocalPortalTransitWarp(Vector3 dest)
+        {
+            Player? local = Player.m_localPlayer;
+            if (local == null || local.IsDead())
+            {
+                return;
+            }
+
+            local.transform.position = dest;
+            local.m_teleporting = false;
+            local.m_maxAirAltitude = dest.y;
+
+            if (local.m_body != null)
+            {
+                local.m_body.position = dest;
+                local.m_body.linearVelocity = Vector3.zero;
+                local.m_body.angularVelocity = Vector3.zero;
+            }
+
+            if (local.m_nview != null && local.m_nview.IsValid())
+            {
+                local.m_nview.GetZDO()?.SetPosition(dest);
+            }
+
+            TttValheimTwistsRuntime.SpawnClientTransientVfx(dest, "vfx_portal_teleport", "sfx_portal_teleport", 2.0f);
         }
 
         private static void HandleClientTeleporterFeedback(int code, int stateFlag)
@@ -3540,6 +3671,47 @@ namespace ValheimTTT.Combat
             }
 
             return player.transform.position + player.transform.forward * 1.25f;
+        }
+
+        private static Vector3 ComputeTarFlaskTargetPosition(Player player)
+        {
+            GameCamera? cam = GameCamera.instance;
+            if (cam != null)
+            {
+                Transform camTf = cam.transform;
+                if (Physics.Raycast(camTf.position, camTf.forward, out RaycastHit hit, 14f, Physics.DefaultRaycastLayers, QueryTriggerInteraction.Ignore))
+                {
+                    return hit.point + Vector3.up * 0.05f;
+                }
+            }
+
+            return ComputeGroundDeployPosition(player);
+        }
+
+        private static ulong TryRaycastLivingPlayerSteamId(float maxDistance)
+        {
+            GameCamera? cam = GameCamera.instance;
+            Player? local = Player.m_localPlayer;
+            if (cam == null || local == null)
+            {
+                return 0UL;
+            }
+
+            Transform camTf = cam.transform;
+            if (Physics.Raycast(camTf.position, camTf.forward, out RaycastHit hit, maxDistance + 1.0f, Physics.DefaultRaycastLayers, QueryTriggerInteraction.Collide))
+            {
+                Player? hitPlayer = hit.collider != null ? hit.collider.GetComponentInParent<Player>() : null;
+                if (hitPlayer != null &&
+                    hitPlayer != local &&
+                    !hitPlayer.IsDead() &&
+                    Vector3.Distance(local.transform.position, hitPlayer.transform.position) <= maxDistance + 0.5f &&
+                    ReticleHealthBracketPatches.TryResolveSteamId(hitPlayer, out ulong sid))
+                {
+                    return sid;
+                }
+            }
+
+            return 0UL;
         }
 
         private static bool TryRaycastCorpse(
@@ -4125,6 +4297,66 @@ namespace ValheimTTT.Combat
                     return false;
                 }
 
+                if (VikingArsenalFactory.IsItemMatch(weapon, TttShopItemIds.PocketPortal, "Bifrost Pocket Portal"))
+                {
+                    if (!isActivePhase)
+                    {
+                        player.Message(MessageHud.MessageType.TopLeft, "Bifrost Pocket Portal can only be used during an active round");
+                        return false;
+                    }
+
+                    Vector3 pos = ComputeGroundDeployPosition(player);
+                    player.m_zanim?.SetTrigger("interact");
+                    TttArsenalRuntime.PlayGadgetCueAt(pos, TttArsenalRuntime.GadgetCueKind.Deploy);
+                    if (ZNet.instance != null && ZRoutedRpc.instance != null)
+                    {
+                        UnicastRpcBus.SendSpecialGadget(SpecialGadgetEvent.PlacePocketPortalAnchor, 0UL, pos.x, pos.y, pos.z);
+                    }
+
+                    return false;
+                }
+
+                if (VikingArsenalFactory.IsItemMatch(weapon, TttShopItemIds.TarFlask, "Gjall Tar Flask"))
+                {
+                    if (!isActivePhase)
+                    {
+                        player.Message(MessageHud.MessageType.TopLeft, "Gjall Tar Flask can only be used during an active round");
+                        return false;
+                    }
+
+                    Vector3 pos = ComputeTarFlaskTargetPosition(player);
+                    player.m_zanim?.SetTrigger("interact");
+                    TttArsenalRuntime.PlayGadgetCueAt(pos, TttArsenalRuntime.GadgetCueKind.Deploy);
+                    player.UnequipItem(weapon, triggerEquipEffects: false);
+                    player.GetInventory()?.RemoveOneItem(weapon);
+                    if (ZNet.instance != null && ZRoutedRpc.instance != null)
+                    {
+                        UnicastRpcBus.SendSpecialGadget(SpecialGadgetEvent.ThrowTarFlask, 0UL, pos.x, pos.y, pos.z);
+                    }
+
+                    return false;
+                }
+
+                if (VikingArsenalFactory.IsItemMatch(weapon, TttShopItemIds.FramingVial, "Loki's Framing Vial"))
+                {
+                    if (!isActivePhase)
+                    {
+                        player.Message(MessageHud.MessageType.TopLeft, "Loki's Framing Vial can only be used during an active round");
+                        return false;
+                    }
+
+                    Vector3 pos = player.transform.position;
+                    ulong targetSteamId = TryRaycastLivingPlayerSteamId(6.0f);
+                    player.m_zanim?.SetTrigger("interact");
+                    TttArsenalRuntime.PlayGadgetCueAt(pos, TttArsenalRuntime.GadgetCueKind.Scan);
+                    if (ZNet.instance != null && ZRoutedRpc.instance != null)
+                    {
+                        UnicastRpcBus.SendSpecialGadget(SpecialGadgetEvent.ApplyFramingVial, targetSteamId, pos.x, pos.y, pos.z);
+                    }
+
+                    return false;
+                }
+
                 if (VikingArsenalFactory.IsItemMatch(weapon, TttShopItemIds.MisfireCrossbow, "Cursed Loki Misfire Arbalest"))
                 {
                     if (!isActivePhase)
@@ -4700,43 +4932,51 @@ namespace ValheimTTT.Combat
                     return;
                 }
 
-                bool hasDefuser = LocalOwnsDefuser;
-                const float w = 340f;
-                float h = hasDefuser ? 270f : 230f;
-                Rect rect = new Rect((Screen.width - w) * 0.5f, (Screen.height - h) * 0.5f, w, h);
-                GUI.Box(rect, $"Runic C4 Defusal ({_defuseTarget.RemainingFuse:0.0}s)");
-
-                GUILayout.BeginArea(new Rect(rect.x + 16f, rect.y + 32f, w - 32f, h - 44f));
-                if (hasDefuser)
+                Matrix4x4 prevMatrix = TttUiScale.BeginGuiScale(out float virtualWidth, out float virtualHeight, out _);
+                try
                 {
-                    if (GUILayout.Button("[DEFUSER] 100% Safe Disarm", GUILayout.Height(32f)))
+                    bool hasDefuser = LocalOwnsDefuser;
+                    const float w = 340f;
+                    float h = hasDefuser ? 270f : 230f;
+                    Rect rect = new Rect((virtualWidth - w) * 0.5f, (virtualHeight - h) * 0.5f, w, h);
+                    GUI.Box(rect, $"Runic C4 Defusal ({_defuseTarget.RemainingFuse:0.0}s)");
+
+                    GUILayout.BeginArea(new Rect(rect.x + 16f, rect.y + 32f, w - 32f, h - 44f));
+                    if (hasDefuser)
                     {
-                        _defuseTarget.AttemptSafeDefuserCut();
-                        CloseDefuseModal();
-                        GUILayout.EndArea();
-                        return;
+                        if (GUILayout.Button("[DEFUSER] 100% Safe Disarm", GUILayout.Height(32f)))
+                        {
+                            _defuseTarget.AttemptSafeDefuserCut();
+                            CloseDefuseModal();
+                            GUILayout.EndArea();
+                            return;
+                        }
+                        GUILayout.Space(6f);
                     }
+
+                    GUILayout.Label("Cut the safe rune wire (1 in 4):");
+                    for (int i = 0; i < WireNames.Length; i++)
+                    {
+                        if (GUILayout.Button(WireNames[i]))
+                        {
+                            _defuseTarget.AttemptWireCut(i);
+                            CloseDefuseModal();
+                            break;
+                        }
+                    }
+
                     GUILayout.Space(6f);
-                }
-
-                GUILayout.Label("Cut the safe rune wire (1 in 4):");
-                for (int i = 0; i < WireNames.Length; i++)
-                {
-                    if (GUILayout.Button(WireNames[i]))
+                    if (GUILayout.Button("Cancel [Esc]"))
                     {
-                        _defuseTarget.AttemptWireCut(i);
+                        AnonymityHudPatches.MarkEscapeConsumed();
                         CloseDefuseModal();
-                        break;
                     }
+                    GUILayout.EndArea();
                 }
-
-                GUILayout.Space(6f);
-                if (GUILayout.Button("Cancel [Esc]"))
+                finally
                 {
-                    AnonymityHudPatches.MarkEscapeConsumed();
-                    CloseDefuseModal();
+                    TttUiScale.EndGuiScale(prevMatrix);
                 }
-                GUILayout.EndArea();
             }
         }
     }

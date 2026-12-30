@@ -128,6 +128,7 @@ namespace ValheimTTT.Config
         // UI
         public ConfigEntry<float> NameplateMaxDistance { get; }
         public ConfigEntry<float> NameplateMinAimDot { get; }
+        public ConfigEntry<float> UiScale { get; private set; } = null!;
 
         // Controls
         public ConfigEntry<string> BuyMenuKey { get; }
@@ -642,6 +643,13 @@ namespace ValheimTTT.Config
                 new ConfigDescription(
                     "Minimum look-direction dot product required to reveal a target's nameplate.",
                     new AcceptableValueRange<float>(0.85f, 0.999f))));
+            UiScale = Register(config.Bind(
+                "UI",
+                "UiScale",
+                1.0f,
+                new ConfigDescription(
+                    "User multiplier for ValheimTTT IMGUI scaling (auto-scaled from 1080p baseline; 0.75-2.0).",
+                    new AcceptableValueRange<float>(0.75f, 2.0f))));
 
             // [Controls]
             BuyMenuKey = Register(config.Bind("Controls", "BuyMenuKey", "M", "Buy menu hotkey (UnityEngine.KeyCode name)."));

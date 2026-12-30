@@ -191,7 +191,11 @@ namespace ValheimTTT.Core
         OdinRavenScout = 4,
         DrinkBanquetMead = 5,
         ShatterWardStone = 6,
-        CancelRavenScout = 7
+        CancelRavenScout = 7,
+        PlacePocketPortalAnchor = 8,
+        TransitPocketPortal = 9,
+        ThrowTarFlask = 10,
+        ApplyFramingVial = 11
     }
 
     public enum AdminCommandType : byte

@@ -5,6 +5,14 @@ All notable changes to **ValheimTTT** are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [3.5.2]
+
+### Added
+- **1440p / 4K / Steam Deck IMGUI Scaling (`TttUiScale` & `[UI] UiScale`)**: Added `TttUiScale` (`GUI.matrix` scaling from a `1080p` baseline multiplied by `[UI] UiScale`, clamped `0.75–2.0` user / `0.80–2.25` effective) across `TttHudOverlay`, `TttHostMenuModal`, `ScoreboardModal`, `TttQuickCalloutWheel`, `FgdEntityRuntime`, and `ArenaEditorController`, with properly scaled `Camera.WorldToScreenPoint` projections and scale-preserving rotated crosshair hitmarkers.
+
+### Fixed
+- **P0 Tactical Minimap Radar `_FogTex` Material & `uvRect` Lock (`TttTacticalRadar`)**: Saved and restored `m_mapImageSmall.material` and `m_mapImageSmall.uvRect` across radar swaps, cleared the fog-of-war minimap material (`material = null`) and locked `uvRect` to `(0, 0, 1, 1)` on swap, per-frame radar updates, and via a nested `[HarmonyPatch(typeof(Minimap), nameof(Minimap.CenterMap))]` postfix so the `128×128` tactical radar renders crisp and uncropped at `Y = 5600m`.
+
 ## [3.5.1]
 
 ### Added

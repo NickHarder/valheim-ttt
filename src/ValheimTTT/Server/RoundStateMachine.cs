@@ -299,6 +299,12 @@ namespace ValheimTTT.Server
         private bool _partyHubLegActive;
         private int _partyHubLegTargetRounds;
         private int _partyHubLegCompletedRounds;
+        private TttGameMode? _partyHubLegMode;
+        private RoundMutator? _partyHubLegMutators;
+        private bool _hasPrePartyHubSnapshot;
+        private TttGameMode _prePartyHubDefaultGameMode = TttGameMode.ClassicTtt;
+        private string _prePartyHubActiveArenaName = "FjordKeep";
+        private readonly List<int> _expiredTwistIdsScratch = new List<int>(8);
         private float _nextIgnitedTarTickWorldTime;
         public RoundMutator? ForcedNextMutators { get; set; }
         public uint ConfigRevision { get; private set; }
@@ -656,9 +662,9 @@ namespace ValheimTTT.Server
                 return;
             }
 
-            int minPlayers = Math.Max(1, Settings.MinPlayers);
+            int effectiveMinPlayers = _partyHubLegActive ? 2 : Math.Max(1, Settings.MinPlayers);
             bool isPaused = IsArenaEditModePaused || IsRoundPaused;
-            bool hasMinPlayers = _sessions.Count >= minPlayers;
+            bool hasMinPlayers = _sessions.Count >= effectiveMinPlayers;
             bool canWarmupDuel = !hasMinPlayers && Settings.EnableWaitWarmupDuels && _sessions.Count >= 2;
 
             switch (CurrentPhase)
@@ -1100,7 +1106,13 @@ namespace ValheimTTT.Server
 
             if (CanSendNetwork)
             {
-                IgniteClientTarPuddleVisualSafe(ignitedPuddleId, ignitedCenter);
+                SendSyncDeployedObjectAllSafe(
+                    ignitedPuddleId,
+                    TttShopItemIds.TarFlask,
+                    ignitedCenter.x,
+                    ignitedCenter.y,
+                    ignitedCenter.z,
+                    stateFlag: 2);
             }
 
             float radiusSq = TarFlaskHazardEngine.TarFlaskDefaultRadiusMeters * TarFlaskHazardEngine.TarFlaskDefaultRadiusMeters;
@@ -1138,8 +1150,25 @@ namespace ValheimTTT.Server
 
         private void TickValheimTwists(float now)
         {
-            TttValheimTwistsRuntime.PocketPortals.Tick(now);
-            TttValheimTwistsRuntime.TarHazards.Tick(now);
+            _expiredTwistIdsScratch.Clear();
+            TttValheimTwistsRuntime.PocketPortals.Tick(now, _expiredTwistIdsScratch);
+            if (CanSendNetwork && _expiredTwistIdsScratch.Count > 0)
+            {
+                for (int i = 0; i < _expiredTwistIdsScratch.Count; i++)
+                {
+                    SendSyncDeployedObjectAllSafe(_expiredTwistIdsScratch[i], TttShopItemIds.PocketPortal, 0f, 0f, 0f, stateFlag: 0);
+                }
+            }
+
+            _expiredTwistIdsScratch.Clear();
+            TttValheimTwistsRuntime.TarHazards.Tick(now, _expiredTwistIdsScratch);
+            if (CanSendNetwork && _expiredTwistIdsScratch.Count > 0)
+            {
+                for (int i = 0; i < _expiredTwistIdsScratch.Count; i++)
+                {
+                    SendSyncDeployedObjectAllSafe(_expiredTwistIdsScratch[i], TttShopItemIds.TarFlask, 0f, 0f, 0f, stateFlag: 0);
+                }
+            }
 
             if (CurrentPhase != RoundPhase.Active || TttValheimTwistsRuntime.TarHazards.ActivePuddleCount == 0)
             {
@@ -1207,10 +1236,353 @@ namespace ValheimTTT.Server
             TttValheimTwistsRuntime.ClearClientVisuals();
         }
 
-        [MethodImpl(MethodImplOptions.NoInlining)]
-        private static void IgniteClientTarPuddleVisualSafe(int puddleId, Vector3 center)
+        public bool HandleSpecialGadget(
+            ulong senderSteamId,
+            SpecialGadgetEvent evt,
+            ulong targetSteamId,
+            float x,
+            float y,
+            float z)
         {
-            TttValheimTwistsRuntime.IgniteClientTarPuddleVisual(puddleId, center);
+            if (CurrentPhase != RoundPhase.Active)
+            {
+                return false;
+            }
+
+            if (!_sessions.TryGetValue(senderSteamId, out PlayerSessionState? sender) || !sender.IsAlive)
+            {
+                return false;
+            }
+
+            float now = GetWorldTime();
+
+            switch (evt)
+            {
+                case SpecialGadgetEvent.PlacePocketPortalAnchor:
+                {
+                    if (!sender.HasPocketPortal || !IsFinite(x) || !IsFinite(y) || !IsFinite(z))
+                    {
+                        return false;
+                    }
+
+                    const float maxPlaceRangeSq = 5.5f * 5.5f;
+                    if (DistanceSquared(sender.LastX, sender.LastY, sender.LastZ, x, y, z) > maxPlaceRangeSq)
+                    {
+                        return false;
+                    }
+
+                    if (y < Settings.ArenaElevationY - 12f)
+                    {
+                        return false;
+                    }
+
+                    if (!TttValheimTwistsRuntime.PocketPortals.TryPlacePortalAnchor(
+                            senderSteamId,
+                            new Vector3(x, y, z),
+                            now,
+                            out bool pairActivated,
+                            out PocketPortalPairEngine.PocketPortalPairState? pair))
+                    {
+                        return false;
+                    }
+
+                    if (!pairActivated)
+                    {
+                        sender.PocketPortalAnchorsPlaced = 1;
+                        if (CanSendNetwork && sender.PeerId != 0L)
+                        {
+                            SendSyncDeployedObjectSafe(sender.PeerId, 0, TttShopItemIds.PocketPortal, x, y, z, stateFlag: 3);
+                            SendReceiveChatSafe(
+                                sender.PeerId,
+                                ChatChannel.System,
+                                "Pocket Portal",
+                                0,
+                                "Anchor A placed — use again to place Anchor B.");
+                        }
+
+                        return true;
+                    }
+
+                    if (pair == null)
+                    {
+                        return false;
+                    }
+
+                    sender.HasPocketPortal = false;
+                    sender.PocketPortalAnchorsPlaced = 2;
+
+                    if (CanSendNetwork)
+                    {
+                        SendSyncDeployedObjectAllSafe(pair.PairId, TttShopItemIds.PocketPortal, pair.AnchorA.x, pair.AnchorA.y, pair.AnchorA.z, stateFlag: 1);
+                        SendSyncDeployedObjectAllSafe(pair.PairId, TttShopItemIds.PocketPortal, pair.AnchorB.x, pair.AnchorB.y, pair.AnchorB.z, stateFlag: 2);
+                        if (sender.PeerId != 0L)
+                        {
+                            SendStripWeaponSafe(sender.PeerId, TttShopItemIds.PocketPortal);
+                            SendReceiveChatSafe(
+                                sender.PeerId,
+                                ChatChannel.System,
+                                "Pocket Portal",
+                                0,
+                                "2-Way Bifrost Pocket Portals linked (25s or 4 transits).");
+                        }
+                    }
+
+                    return true;
+                }
+
+                case SpecialGadgetEvent.TransitPocketPortal:
+                {
+                    Vector3 senderPos = new Vector3(sender.LastX, sender.LastY, sender.LastZ);
+                    bool transited = TttValheimTwistsRuntime.PocketPortals.TryTransitEntity(
+                        sender.SteamId,
+                        senderPos,
+                        now,
+                        out Vector3 exitPos,
+                        out bool expired,
+                        out int pairId);
+
+                    if (!transited)
+                    {
+                        // Allow interactive [E] transit within Valheim hover interact range (<= 3.5m) of a portal ring.
+                        int requestedPairId = unchecked((int)targetSteamId);
+                        const float maxInteractDistSq = 3.5f * 3.5f;
+                        IReadOnlyList<PocketPortalPairEngine.PocketPortalPairState> pairs = TttValheimTwistsRuntime.PocketPortals.ActivePairs;
+                        for (int i = 0; i < pairs.Count; i++)
+                        {
+                            PocketPortalPairEngine.PocketPortalPairState p = pairs[i];
+                            if (requestedPairId > 0 && p.PairId != requestedPairId)
+                            {
+                                continue;
+                            }
+
+                            if ((senderPos - p.AnchorA).sqrMagnitude <= maxInteractDistSq)
+                            {
+                                transited = TttValheimTwistsRuntime.PocketPortals.TryTransitEntity(
+                                    sender.SteamId,
+                                    p.AnchorA,
+                                    now,
+                                    out exitPos,
+                                    out expired,
+                                    out pairId);
+                                break;
+                            }
+
+                            if ((senderPos - p.AnchorB).sqrMagnitude <= maxInteractDistSq)
+                            {
+                                transited = TttValheimTwistsRuntime.PocketPortals.TryTransitEntity(
+                                    sender.SteamId,
+                                    p.AnchorB,
+                                    now,
+                                    out exitPos,
+                                    out expired,
+                                    out pairId);
+                                break;
+                            }
+                        }
+                    }
+
+                    if (!transited)
+                    {
+                        return false;
+                    }
+
+                    float destY = exitPos.y + 0.25f;
+                    sender.LastX = exitPos.x;
+                    sender.LastY = destY;
+                    sender.LastZ = exitPos.z;
+
+                    if (CanSendNetwork)
+                    {
+                        if (!sender.IsBot && sender.PeerId != 0L)
+                        {
+                            SendSyncDeployedObjectSafe(sender.PeerId, pairId, TttShopItemIds.PocketPortal, exitPos.x, destY, exitPos.z, stateFlag: 4);
+                        }
+
+                        if (expired && pairId > 0)
+                        {
+                            SendSyncDeployedObjectAllSafe(pairId, TttShopItemIds.PocketPortal, 0f, 0f, 0f, stateFlag: 0);
+                        }
+                    }
+
+                    return true;
+                }
+
+                case SpecialGadgetEvent.ThrowTarFlask:
+                {
+                    if (!sender.HasTarFlask || !IsFinite(x) || !IsFinite(y) || !IsFinite(z))
+                    {
+                        return false;
+                    }
+
+                    const float maxThrowRangeSq = 22.0f * 22.0f;
+                    if (DistanceSquared(sender.LastX, sender.LastY, sender.LastZ, x, y, z) > maxThrowRangeSq)
+                    {
+                        return false;
+                    }
+
+                    sender.HasTarFlask = false;
+
+                    float radius = TttBalanceConfig.Current?.TarFlaskRadiusMeters ?? TarFlaskHazardEngine.TarFlaskDefaultRadiusMeters;
+                    float duration = TttBalanceConfig.Current?.TarFlaskDurationSec ?? TarFlaskHazardEngine.TarFlaskDefaultDurationSec;
+                    int puddleId = TttValheimTwistsRuntime.TarHazards.SpawnTarPuddle(
+                        senderSteamId,
+                        new Vector3(x, y, z),
+                        now,
+                        radius,
+                        duration);
+
+                    if (CanSendNetwork)
+                    {
+                        SendSyncDeployedObjectAllSafe(puddleId, TttShopItemIds.TarFlask, x, y, z, stateFlag: 1);
+                    }
+
+                    // If thrown directly into an active fire zone, ignite immediately.
+                    for (int i = 0; i < _serverFireZones.Count; i++)
+                    {
+                        ServerFireZone fz = _serverFireZones[i];
+                        if (now < fz.ExpireWorldTime &&
+                            TryIgniteTarAtFireLocation(senderSteamId, fz.X, fz.Y, fz.Z, FireBombRadiusMeters, now))
+                        {
+                            break;
+                        }
+                    }
+
+                    return true;
+                }
+
+                case SpecialGadgetEvent.ApplyFramingVial:
+                {
+                    if (sender.Role != TttRole.Traitor || !sender.HasFramingVial)
+                    {
+                        return false;
+                    }
+
+                    float falseDnaDuration = TttBalanceConfig.Current?.FramingVialFalseDnaDurationSec ?? FramingVialEngine.DefaultFalseDnaDurationSec;
+                    float tagWindow = TttBalanceConfig.Current?.FramingVialTagWindowSec ?? FramingVialEngine.DefaultArmWindowSec;
+
+                    // If already sampled and standing near an unconfirmed corpse (<= 4.5m), plant the framed DNA onto that corpse.
+                    if (TttValheimTwistsRuntime.FramingVials.TryGetRecordedSample(senderSteamId, out ulong sampledInnocent))
+                    {
+                        const float maxCorpseDistSq = 4.5f * 4.5f;
+                        CorpseMetadata? nearestCorpse = null;
+                        float bestCorpseDistSq = maxCorpseDistSq;
+
+                        foreach (CorpseMetadata meta in _corpses.Values)
+                        {
+                            if (meta.IsPubliclyConfirmed)
+                            {
+                                continue;
+                            }
+
+                            float dSq = DistanceSquared(sender.LastX, sender.LastY, sender.LastZ, meta.PosX, meta.PosY, meta.PosZ);
+                            if (dSq <= bestCorpseDistSq)
+                            {
+                                bestCorpseDistSq = dSq;
+                                nearestCorpse = meta;
+                            }
+                        }
+
+                        if (nearestCorpse != null &&
+                            TttValheimTwistsRuntime.FramingVials.TryPlantSampledDnaOnCorpse(
+                                senderSteamId,
+                                nearestCorpse.CorpseUid,
+                                nearestCorpse.KillerSteamId,
+                                now,
+                                falseDnaDuration))
+                        {
+                            if (!_dnaTracker.HasActiveDna(nearestCorpse.CorpseUid, now, out _))
+                            {
+                                _dnaTracker.RecordKill(
+                                    nearestCorpse.CorpseUid,
+                                    sampledInnocent,
+                                    killDistanceMeters: 0f,
+                                    nowWorldTime: now,
+                                    baseDurationSeconds: falseDnaDuration,
+                                    decayPerMeter: 0f,
+                                    minFloorSeconds: falseDnaDuration);
+                            }
+
+                            sender.HasFramingVial = false;
+                            if (CanSendNetwork && sender.PeerId != 0L)
+                            {
+                                SendSyncDeployedObjectSafe(sender.PeerId, nearestCorpse.CorpseUid, TttShopItemIds.FramingVial, nearestCorpse.PosX, nearestCorpse.PosY, nearestCorpse.PosZ, stateFlag: 2);
+                                SendStripWeaponSafe(sender.PeerId, TttShopItemIds.FramingVial);
+                                SendReceiveChatSafe(
+                                    sender.PeerId,
+                                    ChatChannel.System,
+                                    "Framing Vial",
+                                    0,
+                                    $"Framed DNA planted on {nearestCorpse.VictimName}'s corpse.");
+                            }
+
+                            return true;
+                        }
+                    }
+
+                    // Otherwise sample a living non-Traitor target within 6.0m (explicit targetSteamId first, then nearest).
+                    const float maxSampleDistSq = 6.0f * 6.0f;
+                    PlayerSessionState? sampleTarget = null;
+
+                    if (targetSteamId != 0UL &&
+                        targetSteamId != senderSteamId &&
+                        _sessions.TryGetValue(targetSteamId, out PlayerSessionState? explicitTarget) &&
+                        explicitTarget.IsAlive &&
+                        explicitTarget.Role != TttRole.Traitor &&
+                        DistanceSquared(sender.LastX, sender.LastY, sender.LastZ, explicitTarget.LastX, explicitTarget.LastY, explicitTarget.LastZ) <= maxSampleDistSq)
+                    {
+                        sampleTarget = explicitTarget;
+                    }
+                    else
+                    {
+                        float bestDistSq = maxSampleDistSq;
+                        foreach (PlayerSessionState candidate in _sessions.Values)
+                        {
+                            if (candidate.SteamId == senderSteamId || !candidate.IsAlive || candidate.Role == TttRole.Traitor)
+                            {
+                                continue;
+                            }
+
+                            float dSq = DistanceSquared(sender.LastX, sender.LastY, sender.LastZ, candidate.LastX, candidate.LastY, candidate.LastZ);
+                            if (dSq <= bestDistSq)
+                            {
+                                bestDistSq = dSq;
+                                sampleTarget = candidate;
+                            }
+                        }
+                    }
+
+                    if (sampleTarget == null)
+                    {
+                        if (CanSendNetwork && sender.PeerId != 0L)
+                        {
+                            SendSyncDeployedObjectSafe(sender.PeerId, 0, TttShopItemIds.FramingVial, sender.LastX, sender.LastY, sender.LastZ, stateFlag: 3);
+                        }
+
+                        return false;
+                    }
+
+                    if (!TttValheimTwistsRuntime.FramingVials.RecordSample(senderSteamId, sampleTarget.SteamId, now, tagWindow))
+                    {
+                        return false;
+                    }
+
+                    if (CanSendNetwork && sender.PeerId != 0L)
+                    {
+                        SendSyncDeployedObjectSafe(sender.PeerId, 0, TttShopItemIds.FramingVial, sampleTarget.LastX, sampleTarget.LastY, sampleTarget.LastZ, stateFlag: 1);
+                        SendReceiveChatSafe(
+                            sender.PeerId,
+                            ChatChannel.System,
+                            "Framing Vial",
+                            0,
+                            $"Sampled {sampleTarget.PlayerName}'s DNA. Use near an unconfirmed corpse (<=4.5m) or score a kill within {tagWindow:0}s.");
+                    }
+
+                    return true;
+                }
+
+                default:
+                    return false;
+            }
         }
 
         private void TickServerFireZones(float now)
@@ -1722,7 +2094,16 @@ namespace ValheimTTT.Server
 
             if (killerSteamId != 0UL && killerSteamId != victimSteamId)
             {
-                TttValheimTwistsRuntime.FramingVials.TryConsumeFrameForCorpseKill(corpseUid, killerSteamId, now);
+                if (TttValheimTwistsRuntime.FramingVials.TryConsumeFrameForCorpseKill(corpseUid, killerSteamId, now) &&
+                    _sessions.TryGetValue(killerSteamId, out PlayerSessionState? framingKiller))
+                {
+                    framingKiller.HasFramingVial = false;
+                    if (CanSendNetwork && !framingKiller.IsBot && framingKiller.PeerId != 0L)
+                    {
+                        SendStripWeaponSafe(framingKiller.PeerId, TttShopItemIds.FramingVial);
+                    }
+                }
+
                 ulong effectiveDnaKiller = ResolveEffectiveCorpseDnaForBot(corpseUid, now);
                 _dnaTracker.RecordKill(
                     corpseUid,
@@ -2334,6 +2715,10 @@ namespace ValheimTTT.Server
                 ActiveGameMode = ForcedNextGameMode.Value;
                 ForcedNextGameMode = null;
             }
+            else if (_partyHubLegActive && _partyHubLegMode.HasValue)
+            {
+                ActiveGameMode = _partyHubLegMode.Value;
+            }
             else
             {
                 ActiveGameMode = Settings.DefaultGameMode;
@@ -2343,6 +2728,10 @@ namespace ValheimTTT.Server
             {
                 ActiveMutators = MapRotationAndVoteManager.FilterMutatorsForMode(ForcedNextMutators.Value, ActiveGameMode);
                 ForcedNextMutators = null;
+            }
+            else if (_partyHubLegActive && _partyHubLegMutators.HasValue)
+            {
+                ActiveMutators = MapRotationAndVoteManager.FilterMutatorsForMode(_partyHubLegMutators.Value, ActiveGameMode);
             }
             else
             {
@@ -2455,9 +2844,8 @@ namespace ValheimTTT.Server
             if (!suppressArenaEnsure && Settings.Enabled)
             {
                 OnServerWaitLobbyEnsureArena?.Invoke();
+                OnWaitResetRequested?.Invoke();
             }
-
-            OnWaitResetRequested?.Invoke();
 
             BroadcastTailoredRoundStates();
             BroadcastTailoredRosters();
@@ -2473,7 +2861,8 @@ namespace ValheimTTT.Server
 
             EnsureMapRotationSynced();
 
-            if (!IsWarmupDuelActive &&
+            if (!_partyHubLegActive &&
+                !IsWarmupDuelActive &&
                 CurrentRoundId > 0 &&
                 (MapRotation.IsVoteOpen || MapRotation.RoundsPlayedOnCurrentArena >= MapRotation.RoundsPerArena))
             {
@@ -2493,7 +2882,7 @@ namespace ValheimTTT.Server
                 }
             }
 
-            if (!IsWarmupDuelActive && CurrentRoundId > 0 && MapRotation.IsModeVoteOpen)
+            if (!_partyHubLegActive && !IsWarmupDuelActive && CurrentRoundId > 0 && MapRotation.IsModeVoteOpen)
             {
                 System.Random rng = ArenaRngOverrideForTest ?? _arenaRng;
                 TttGameMode winningMode = MapRotation.ResolveWinningMode(Settings.DefaultGameMode, rng);
@@ -3686,7 +4075,7 @@ namespace ValheimTTT.Server
 
         public ulong ResolveEffectiveCorpseDnaForBot(int corpseUid, float nowWorldTime)
         {
-            if (!_corpses.TryGetValue(corpseUid, out CorpseMetadata? meta) || meta.KillerSteamId == 0UL)
+            if (!_corpses.TryGetValue(corpseUid, out CorpseMetadata? meta))
             {
                 return 0UL;
             }
@@ -3699,6 +4088,11 @@ namespace ValheimTTT.Server
             if (framedByUid)
             {
                 return byUid;
+            }
+
+            if (meta.KillerSteamId == 0UL)
+            {
+                return 0UL;
             }
 
             return TttValheimTwistsRuntime.FramingVials.ResolveEffectiveCorpseDnaKiller(
@@ -4167,10 +4561,33 @@ namespace ValheimTTT.Server
             _partyHubLegActive = false;
             _partyHubLegTargetRounds = 0;
             _partyHubLegCompletedRounds = 0;
+            _partyHubLegMode = null;
+            _partyHubLegMutators = null;
+            ForcedNextGameMode = null;
+            ForcedNextMutators = null;
+
+            if (_hasPrePartyHubSnapshot)
+            {
+                Settings.DefaultGameMode = _prePartyHubDefaultGameMode;
+                if (!string.IsNullOrWhiteSpace(_prePartyHubActiveArenaName))
+                {
+                    Settings.ActiveArenaName = _prePartyHubActiveArenaName;
+                    MapRotation.SetCurrentArena(_prePartyHubActiveArenaName);
+                }
+
+                _hasPrePartyHubSnapshot = false;
+            }
+
             TttBotManager.Instance.ClearBots(this);
             Settings.Enabled = false;
-            TransitionToWait(suppressArenaEnsure: true);
             TttSessionGate.DeactivateServerSession();
+            TransitionToWait(suppressArenaEnsure: true);
+
+            if (CanSendNetwork && IsHeadlessSafe())
+            {
+                ResetServerReferencePositionSafe();
+            }
+
             MarkConfigDirty();
             BroadcastConfigSync();
             if (CanSendNetwork)
@@ -4200,6 +4617,17 @@ namespace ValheimTTT.Server
             if (!TttSessionGate.ActivateServerSession(worldName, isHeadless, runtimeForce: true))
             {
                 return false;
+            }
+
+            // Initialize BEFORE applying PartyHub leg overrides so SyncSettingsFromTttConfigSafe()
+            // cannot wipe Settings.Enabled or Settings.DefaultGameMode.
+            Initialize();
+
+            if (!_partyHubLegActive && !_hasPrePartyHubSnapshot)
+            {
+                _prePartyHubDefaultGameMode = Settings.DefaultGameMode;
+                _prePartyHubActiveArenaName = Settings.ActiveArenaName;
+                _hasPrePartyHubSnapshot = true;
             }
 
             TttGameMode selectedMode = Settings.DefaultGameMode;
@@ -4243,30 +4671,28 @@ namespace ValheimTTT.Server
 
             Settings.Enabled = true;
             Settings.DefaultGameMode = selectedMode;
+            _partyHubLegActive = true;
+            _partyHubLegTargetRounds = targetRounds;
+            _partyHubLegCompletedRounds = 0;
+            _partyHubLegMode = selectedMode;
+            _partyHubLegMutators = selectedMutator ?? RoundMutator.None;
             ForcedNextGameMode = selectedMode;
-            if (selectedMutator.HasValue)
-            {
-                ForcedNextMutators = selectedMutator.Value;
-            }
+            ForcedNextMutators = _partyHubLegMutators;
+            IsRoundPaused = false;
 
             if (!string.IsNullOrEmpty(selectedArena))
             {
                 Settings.ActiveArenaName = selectedArena;
                 MapRotation.SetCurrentArena(selectedArena);
                 MapRotation.CloseVote();
-                if (CanSendNetwork)
-                {
-                    PersistActiveArenaToConfigSafe(selectedArena);
-                }
                 OnArenaChanged?.Invoke(selectedArena);
             }
 
-            _partyHubLegActive = true;
-            _partyHubLegTargetRounds = targetRounds;
-            _partyHubLegCompletedRounds = 0;
-            IsRoundPaused = false;
-
-            Initialize();
+            // Register already-connected human players on dormant PartyWorld before evaluating bot auto-fill.
+            if (CanSendNetwork)
+            {
+                SyncConnectedPeersAndPositionsSafe(syncPeerDirectory: true, checkSyntheticUpgrades: false);
+            }
 
             if (requestedBots > 0)
             {
@@ -4993,6 +5419,12 @@ namespace ValheimTTT.Server
             _winCheckPending = false;
             IsArenaEditModePaused = false;
             IsRoundPaused = false;
+            _partyHubLegActive = false;
+            _partyHubLegTargetRounds = 0;
+            _partyHubLegCompletedRounds = 0;
+            _partyHubLegMode = null;
+            _partyHubLegMutators = null;
+            _hasPrePartyHubSnapshot = false;
             LastWinningTeam = WinningTeam.None;
             LastRoundSummary = null;
         }
@@ -5502,7 +5934,7 @@ namespace ValheimTTT.Server
                 return;
             }
 
-            Settings.Enabled = cfg.Enabled.Value;
+            Settings.Enabled = _partyHubLegActive ? true : cfg.Enabled.Value;
             Settings.MinPlayers = cfg.MinPlayers.Value;
             Settings.PrepSeconds = cfg.PrepSeconds.Value;
             Settings.RoundSeconds = cfg.RoundSeconds.Value;
@@ -5513,7 +5945,9 @@ namespace ValheimTTT.Server
             Settings.HasteMaxSeconds = cfg.HasteMaxSeconds.Value;
             Settings.PostRoundPvpEnabled = cfg.PostRoundPvpEnabled.Value;
             Settings.EnableWaitWarmupDuels = cfg.EnableWaitWarmupDuels.Value;
-            Settings.DefaultGameMode = cfg.ParsedDefaultGameMode;
+            Settings.DefaultGameMode = _partyHubLegActive && _partyHubLegMode.HasValue
+                ? _partyHubLegMode.Value
+                : cfg.ParsedDefaultGameMode;
             Settings.AllowedGameModes = cfg.AllowedGameModes.Value;
             Settings.ChaosRoundInterval = cfg.ChaosRoundInterval.Value;
             Settings.AllowedMutators = cfg.AllowedMutators.Value;
@@ -5574,7 +6008,10 @@ namespace ValheimTTT.Server
             Settings.PrepAllTalkEnabled = cfg.PrepAllTalkEnabled.Value;
             Settings.VoicePublicHost = cfg.VoicePublicHost.Value;
             Settings.VoicePublicPort = cfg.VoicePublicPort.Value;
-            Settings.ActiveArenaName = cfg.ActiveArenaName.Value;
+            if (!_partyHubLegActive)
+            {
+                Settings.ActiveArenaName = cfg.ActiveArenaName.Value;
+            }
             Settings.ArenaCenterX = cfg.ArenaCenterX.Value;
             Settings.ArenaCenterZ = cfg.ArenaCenterZ.Value;
             Settings.ArenaElevationY = cfg.ArenaElevationY.Value;
@@ -6143,6 +6580,18 @@ namespace ValheimTTT.Server
         [MethodImpl(MethodImplOptions.NoInlining)]
         private static void SendStripWeaponSafe(long peerId, string prefabName) =>
             UnicastRpcBus.SendStripWeaponToPeer(peerId, prefabName);
+
+        [MethodImpl(MethodImplOptions.NoInlining)]
+        private static void SendSyncDeployedObjectSafe(long peerId, int uid, string itemId, float x, float y, float z, int stateFlag) =>
+            UnicastRpcBus.SendSyncDeployedObject(peerId, uid, itemId, x, y, z, stateFlag);
+
+        [MethodImpl(MethodImplOptions.NoInlining)]
+        private static void SendSyncDeployedObjectAllSafe(int uid, string itemId, float x, float y, float z, int stateFlag) =>
+            UnicastRpcBus.SendSyncDeployedObjectAll(uid, itemId, x, y, z, stateFlag);
+
+        [MethodImpl(MethodImplOptions.NoInlining)]
+        private static void ResetServerReferencePositionSafe() =>
+            ZNet.instance?.SetReferencePosition(Vector3.zero);
 
         [MethodImpl(MethodImplOptions.NoInlining)]
         private static void SendBotSyncAllSafe(IReadOnlyList<BotSyncEntry> bots) =>

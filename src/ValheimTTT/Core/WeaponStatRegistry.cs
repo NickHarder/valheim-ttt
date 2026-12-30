@@ -497,6 +497,45 @@ namespace ValheimTTT.Core
                 ClearAmmoAndReload = true,
                 CanHeadshot = false
             },
+            new WeaponStatProfile
+            {
+                PrefabId = TttShopItemIds.PocketPortal,
+                BasePrefab = "Wishbone",
+                FallbackPrefab = "Club",
+                DisplayName = "Bifrost Pocket Portal",
+                Description = "2-Way Bifrost Pocket Portals: place Anchor A & Anchor B (25s or 4 transits).",
+                Category = WeaponCategory.ShopGadget,
+                ZeroAllDamage = true,
+                ForceOneHandedGadget = true,
+                ClearAmmoAndReload = true,
+                CanHeadshot = false
+            },
+            new WeaponStatProfile
+            {
+                PrefabId = TttShopItemIds.TarFlask,
+                BasePrefab = "BombOoze",
+                FallbackPrefab = "Tankard",
+                DisplayName = "Gjall Tar Flask",
+                Description = "Gjall Tar Flask: creates 4.5m tar pool (55% slow) ignitable by fire into 18 DPS inferno.",
+                Category = WeaponCategory.ShopGadget,
+                ZeroAllDamage = true,
+                ForceOneHandedGadget = true,
+                ClearAmmoAndReload = true,
+                CanHeadshot = false
+            },
+            new WeaponStatProfile
+            {
+                PrefabId = TttShopItemIds.FramingVial,
+                BasePrefab = "Tankard",
+                FallbackPrefab = "Wishbone",
+                DisplayName = "Loki's Framing Vial",
+                Description = "Loki's Framing Vial: sample a living player's DNA and plant it on an unconfirmed corpse.",
+                Category = WeaponCategory.ShopGadget,
+                ZeroAllDamage = true,
+                ForceOneHandedGadget = true,
+                ClearAmmoAndReload = true,
+                CanHeadshot = false
+            },
 
             // Mode-Only Weapons & Collectibles
             new WeaponStatProfile

@@ -1,8 +1,12 @@
 using System;
 using System.Collections.Generic;
+using System.Runtime.CompilerServices;
 using Jotunn.Managers;
 using UnityEngine;
+using ValheimTTT.Config;
 using ValheimTTT.Core;
+using ValheimTTT.Network;
+using ValheimTTT.UI;
 
 namespace ValheimTTT.Combat
 {
@@ -243,13 +247,16 @@ namespace ValheimTTT.Combat
             return true;
         }
 
-        public void Tick(float nowSec)
+        public void Tick(float nowSec) => Tick(nowSec, null);
+
+        public void Tick(float nowSec, List<int>? expiredPairIds)
         {
             for (int i = _activePairs.Count - 1; i >= 0; i--)
             {
                 PocketPortalPairState pair = _activePairs[i];
                 if (nowSec >= pair.ExpiresAtSec || pair.TransitsUsed >= pair.MaxTransits)
                 {
+                    expiredPairIds?.Add(pair.PairId);
                     _activePairs.RemoveAt(i);
                 }
             }
@@ -503,12 +510,15 @@ namespace ValheimTTT.Combat
             return false;
         }
 
-        public void Tick(float nowSec)
+        public void Tick(float nowSec) => Tick(nowSec, null);
+
+        public void Tick(float nowSec, List<int>? expiredPuddleIds)
         {
             for (int i = _puddles.Count - 1; i >= 0; i--)
             {
                 if (nowSec >= _puddles[i].ExpiresAtSec)
                 {
+                    expiredPuddleIds?.Add(_puddles[i].PuddleId);
                     _puddles.RemoveAt(i);
                 }
             }
@@ -568,7 +578,62 @@ namespace ValheimTTT.Combat
         }
 
         private readonly Dictionary<ulong, FrameTagRecord> _activeTagsByTraitor = new Dictionary<ulong, FrameTagRecord>();
+        private readonly Dictionary<ulong, ulong> _sampledInnocentByTraitor = new Dictionary<ulong, ulong>();
         private readonly Dictionary<int, CorpseFrameSnapshot> _corpseFramesByUid = new Dictionary<int, CorpseFrameSnapshot>();
+
+        public bool RecordSample(
+            ulong traitorSteamId,
+            ulong victimInnocentSteamId,
+            float nowSec,
+            float windowSec = DefaultArmWindowSec)
+        {
+            if (!TryApplyFrameTag(traitorSteamId, victimInnocentSteamId, nowSec, windowSec))
+            {
+                return false;
+            }
+
+            _sampledInnocentByTraitor[traitorSteamId] = victimInnocentSteamId;
+            return true;
+        }
+
+        public bool TryGetRecordedSample(ulong traitorSteamId, out ulong sampledInnocentSteamId)
+        {
+            sampledInnocentSteamId = 0UL;
+            return traitorSteamId != 0UL &&
+                   _sampledInnocentByTraitor.TryGetValue(traitorSteamId, out sampledInnocentSteamId) &&
+                   sampledInnocentSteamId != 0UL;
+        }
+
+        public bool TryPlantSampledDnaOnCorpse(
+            ulong traitorSteamId,
+            int corpseUid,
+            ulong trueKillerSteamId,
+            float nowSec,
+            float falseDnaDurationSec = DefaultFalseDnaDurationSec)
+        {
+            if (traitorSteamId == 0UL || corpseUid <= 0 || falseDnaDurationSec <= 0f)
+            {
+                return false;
+            }
+
+            if (!_sampledInnocentByTraitor.TryGetValue(traitorSteamId, out ulong framedInnocentSteamId) ||
+                framedInnocentSteamId == 0UL)
+            {
+                if (!HasActiveFrameTag(traitorSteamId, nowSec, out framedInnocentSteamId) || framedInnocentSteamId == 0UL)
+                {
+                    return false;
+                }
+            }
+
+            _sampledInnocentByTraitor.Remove(traitorSteamId);
+            _activeTagsByTraitor.Remove(traitorSteamId);
+            _corpseFramesByUid[corpseUid] = new CorpseFrameSnapshot(
+                trueKillerSteamId,
+                framedInnocentSteamId,
+                nowSec,
+                nowSec + falseDnaDurationSec);
+            return true;
+        }
 
         public bool TryApplyFrameTag(
             ulong traitorSteamId,
@@ -678,6 +743,7 @@ namespace ValheimTTT.Combat
             }
 
             _activeTagsByTraitor.Remove(trueKillerSteamId);
+            _sampledInnocentByTraitor.Remove(trueKillerSteamId);
             _corpseFramesByUid[corpseUid] = new CorpseFrameSnapshot(
                 trueKillerSteamId,
                 tag.FramedInnocentSteamId,
@@ -706,6 +772,7 @@ namespace ValheimTTT.Combat
         public void Reset()
         {
             _activeTagsByTraitor.Clear();
+            _sampledInnocentByTraitor.Clear();
             _corpseFramesByUid.Clear();
         }
     }
@@ -860,21 +927,15 @@ namespace ValheimTTT.Combat
                 return false;
             }
 
-            if (TttValheimTwistsRuntime.PocketPortals.TryTransitEntity(
-                (ulong)user.GetInstanceID(),
-                user.transform.position,
-                Time.time,
-                out Vector3 exitPos,
-                out bool expired,
-                out int pairId))
+            if (ZNet.instance != null && ZRoutedRpc.instance != null)
             {
-                user.transform.position = exitPos + Vector3.up * 0.25f;
-                TttValheimTwistsRuntime.SpawnClientTransientVfx(exitPos, "vfx_portal_teleport", "sfx_portal_teleport", 2.0f);
-                if (expired && pairId > 0)
-                {
-                    TttValheimTwistsRuntime.RemoveClientPortalPairVisual(pairId);
-                }
-
+                Vector3 pos = transform.position;
+                UnicastRpcBus.SendSpecialGadget(
+                    SpecialGadgetEvent.TransitPocketPortal,
+                    (ulong)Math.Max(0, PairId),
+                    pos.x,
+                    pos.y,
+                    pos.z);
                 return true;
             }
 
@@ -898,17 +959,149 @@ namespace ValheimTTT.Combat
         public static FramingVialEngine FramingVials { get; } = new FramingVialEngine();
         public static HearthSocialHubEngine HearthSocialHub { get; } = new HearthSocialHubEngine();
 
+        private sealed class ClientTarPuddleRecord
+        {
+            public Vector3 Center;
+            public float Radius;
+        }
+
         private static readonly Dictionary<int, (GameObject RingA, GameObject RingB)> ClientPortalVisuals =
             new Dictionary<int, (GameObject RingA, GameObject RingB)>();
 
         private static readonly Dictionary<int, GameObject> ClientTarPuddleVisuals =
             new Dictionary<int, GameObject>();
 
+        private static readonly Dictionary<int, ClientTarPuddleRecord> ClientSyncedTarPuddles =
+            new Dictionary<int, ClientTarPuddleRecord>();
+
         private static GameObject? _visualRoot;
         private static GameObject? _inactiveStagingHolder;
         private static Material? _tarMaterial;
         private static Material? _ignitedTarMaterial;
         private static Material? _portalFallbackMaterial;
+        private static float _nextLocalHearthPollTime;
+        private static float _lastLocalHearthPollTime;
+        private static ulong _localHearthSteamId;
+
+        public static bool IsLocalPlayerHearthRested =>
+            _localHearthSteamId != 0UL && HearthSocialHub.IsHearthRested(_localHearthSteamId);
+
+        public static float GetLocalHearthStaminaRegenMultiplier() =>
+            _localHearthSteamId != 0UL ? HearthSocialHub.GetStaminaRegenMultiplier(_localHearthSteamId) : 1.0f;
+
+        public static void RegisterClientTarPuddle(int puddleId, Vector3 center, float radius = TarFlaskHazardEngine.TarFlaskDefaultRadiusMeters)
+        {
+            if (puddleId <= 0)
+            {
+                return;
+            }
+
+            ClientSyncedTarPuddles[puddleId] = new ClientTarPuddleRecord
+            {
+                Center = center,
+                Radius = Math.Max(0.5f, radius)
+            };
+        }
+
+        public static void UnregisterClientTarPuddle(int puddleId)
+        {
+            ClientSyncedTarPuddles.Remove(puddleId);
+        }
+
+        public static float GetClientTarMovementSpeedMultiplier(Vector3 worldPos)
+        {
+            if (ClientSyncedTarPuddles.Count == 0)
+            {
+                return 1.0f;
+            }
+
+            foreach (ClientTarPuddleRecord p in ClientSyncedTarPuddles.Values)
+            {
+                if (Math.Abs(worldPos.y - p.Center.y) > 2.5f)
+                {
+                    continue;
+                }
+
+                float dx = worldPos.x - p.Center.x;
+                float dz = worldPos.z - p.Center.z;
+                if (dx * dx + dz * dz <= p.Radius * p.Radius)
+                {
+                    float cfgMult = TttBalanceConfig.Current?.TarFlaskSlowMultiplier ?? TarFlaskHazardEngine.TarFlaskSlowMultiplier;
+                    return cfgMult > 0.1f && cfgMult <= 1.0f ? cfgMult : TarFlaskHazardEngine.TarFlaskSlowMultiplier;
+                }
+            }
+
+            return 1.0f;
+        }
+
+        [MethodImpl(MethodImplOptions.NoInlining)]
+        public static void UpdateLocalHearthState(Player? localPlayer)
+        {
+            if (GUIManager.IsHeadless() || localPlayer == null || localPlayer.IsDead())
+            {
+                return;
+            }
+
+            TttBalanceData? balance = TttBalanceConfig.Current;
+            if (balance != null && !balance.HearthRestedEnabled)
+            {
+                return;
+            }
+
+            float now = Time.time;
+            if (now < _nextLocalHearthPollTime)
+            {
+                return;
+            }
+
+            float dt = _lastLocalHearthPollTime > 0f ? Mathf.Clamp(now - _lastLocalHearthPollTime, 0.05f, 2.0f) : 0.5f;
+            _lastLocalHearthPollTime = now;
+            _nextLocalHearthPollTime = now + 0.5f;
+
+            ulong localSteamId = 0UL;
+            if (!ReticleHealthBracketPatches.TryResolveSteamId(localPlayer, out localSteamId) || localSteamId == 0UL)
+            {
+                long pid = localPlayer.GetPlayerID();
+                localSteamId = pid != 0L ? (ulong)Math.Abs(pid) : 1UL;
+            }
+
+            _localHearthSteamId = localSteamId;
+
+            float radius = balance != null ? balance.HearthRestedRadiusMeters : HearthSocialHubEngine.HearthGatherRadiusMeters;
+            float gatherSec = balance != null ? balance.HearthRestedGatherSec : HearthSocialHubEngine.DefaultRequiredGatherSec;
+            Vector3 localPos = localPlayer.transform.position;
+            bool nearLitHearth = IsNearLitArenaHearth(localPos, radius);
+
+            int nearbyLiving = 0;
+            if (nearLitHearth)
+            {
+                float radiusSq = radius * radius;
+                List<Player>? allPlayers = Player.GetAllPlayers();
+                if (allPlayers != null)
+                {
+                    for (int i = 0; i < allPlayers.Count; i++)
+                    {
+                        Player other = allPlayers[i];
+                        if (other == null || other == localPlayer || other.IsDead())
+                        {
+                            continue;
+                        }
+
+                        if ((other.transform.position - localPos).sqrMagnitude <= radiusSq)
+                        {
+                            nearbyLiving++;
+                        }
+                    }
+                }
+            }
+
+            bool wasRested = HearthSocialHub.IsHearthRested(localSteamId);
+            bool isRested = HearthSocialHub.UpdatePlayerHearthProximity(localSteamId, nearLitHearth, nearbyLiving, dt, gatherSec);
+            if (!wasRested && isRested)
+            {
+                TttHudOverlay.NotifyToast("Hearth Rested! +15% Stamina Regen & +4m Mist Vision", 3.5f);
+            }
+        }
 
         public static void ResetAll()
         {
@@ -916,6 +1109,10 @@ namespace ValheimTTT.Combat
             TarHazards.Reset();
             FramingVials.Reset();
             HearthSocialHub.Reset();
+            ClientSyncedTarPuddles.Clear();
+            _nextLocalHearthPollTime = 0f;
+            _lastLocalHearthPollTime = 0f;
+            _localHearthSteamId = 0UL;
             ClearClientVisuals();
         }
 
@@ -1001,12 +1198,14 @@ namespace ValheimTTT.Combat
 
         public static void SpawnClientTarPuddleVisual(int puddleId, Vector3 center, float radius = TarFlaskHazardEngine.TarFlaskDefaultRadiusMeters)
         {
+            RegisterClientTarPuddle(puddleId, center, radius);
+
             if (GUIManager.IsHeadless())
             {
                 return;
             }
 
-            RemoveClientTarPuddleVisual(puddleId);
+            RemoveClientTarPuddleVisualOnly(puddleId);
             EnsureVisualContainers();
 
             float clampedRadius = Mathf.Max(0.5f, radius);
@@ -1054,6 +1253,12 @@ namespace ValheimTTT.Combat
         }
 
         public static void RemoveClientTarPuddleVisual(int puddleId)
+        {
+            UnregisterClientTarPuddle(puddleId);
+            RemoveClientTarPuddleVisualOnly(puddleId);
+        }
+
+        private static void RemoveClientTarPuddleVisualOnly(int puddleId)
         {
             if (!ClientTarPuddleVisuals.TryGetValue(puddleId, out GameObject puddleGo))
             {
@@ -1111,6 +1316,12 @@ namespace ValheimTTT.Combat
 
         public static void ClearClientVisuals()
         {
+            ClientSyncedTarPuddles.Clear();
+            _nextLocalHearthPollTime = 0f;
+            _lastLocalHearthPollTime = 0f;
+            _localHearthSteamId = 0UL;
+            HearthSocialHub.Reset();
+
             if (ClientPortalVisuals.Count > 0)
             {
                 foreach (var kvp in ClientPortalVisuals)

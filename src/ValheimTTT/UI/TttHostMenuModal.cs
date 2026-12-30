@@ -956,78 +956,90 @@ namespace ValheimTTT.UI
 
         private void OnGUI()
         {
-            if (!_isOpen || ZNet.instance == null || Player.m_localPlayer == null)
+            if (GUIManager.IsHeadless() || !_isOpen || ZNet.instance == null || Player.m_localPlayer == null)
             {
                 return;
             }
 
             EnsureStyles();
 
-            float width = Mathf.Min(920f, Screen.width - 48f);
-            float height = Mathf.Min(680f, Screen.height - 48f);
-            float x = (Screen.width - width) * 0.5f;
-            float y = (Screen.height - height) * 0.5f;
-
-            GUILayout.BeginArea(new Rect(x, y, width, height), _windowStyle);
-
-            // Header bar
-            GUILayout.BeginHorizontal();
-            GUILayout.Label(TttSessionGate.IsActiveSession ? HeaderTitleActive : HeaderTitleDormant, _titleStyle);
-            GUILayout.FlexibleSpace();
-            if (GUILayout.Button("Close [Esc]", _buttonStyle, GUILayout.Width(100f), GUILayout.Height(28f)))
+            Matrix4x4 prevMatrix = TttUiScale.BeginGuiScale(out float virtualWidth, out float virtualHeight, out _);
+            try
             {
-                Close();
-            }
-            GUILayout.EndHorizontal();
+                float width = Mathf.Min(920f, virtualWidth - 48f);
+                float height = Mathf.Min(680f, virtualHeight - 48f);
+                float x = (virtualWidth - width) * 0.5f;
+                float y = (virtualHeight - height) * 0.5f;
 
-            GUILayout.Space(6f);
-
-            // Tab selector bar
-            GUILayout.BeginHorizontal();
-            if (GUILayout.Button(
-                    "Tab 1 — Host Setup & Live Balance Studio",
-                    _activeTab == 0 ? _tabActiveStyle : _tabButtonStyle,
-                    GUILayout.Height(32f)))
-            {
-                _activeTab = 0;
-            }
-
-            if (GUILayout.Button(
-                    "Tab 2 — Role Guide & Keybinds",
-                    _activeTab == 1 ? _tabActiveStyle : _tabButtonStyle,
-                    GUILayout.Height(32f)))
-            {
-                _activeTab = 1;
-            }
-            GUILayout.EndHorizontal();
-
-            GUILayout.Space(8f);
-
-            if (!string.IsNullOrEmpty(_lastFeedback) && Time.unscaledTime <= _lastFeedbackUntil)
-            {
-                if (!string.Equals(_cachedFeedbackRaw, _lastFeedback, StringComparison.Ordinal) ||
-                    _cachedFeedbackOk != _lastFeedbackSuccess)
+                GUILayout.BeginArea(new Rect(x, y, width, height), _windowStyle);
+                try
                 {
-                    _cachedFeedbackRaw = _lastFeedback;
-                    _cachedFeedbackOk = _lastFeedbackSuccess;
-                    string color = _lastFeedbackSuccess ? "#66FF88" : "#FF6655";
-                    _cachedFeedbackLine = $"<color={color}><b>Status:</b> {_lastFeedback}</color>";
+                    // Header bar
+                    GUILayout.BeginHorizontal();
+                    GUILayout.Label(TttSessionGate.IsActiveSession ? HeaderTitleActive : HeaderTitleDormant, _titleStyle);
+                    GUILayout.FlexibleSpace();
+                    if (GUILayout.Button("Close [Esc]", _buttonStyle, GUILayout.Width(100f), GUILayout.Height(28f)))
+                    {
+                        Close();
+                    }
+                    GUILayout.EndHorizontal();
+
+                    GUILayout.Space(6f);
+
+                    // Tab selector bar
+                    GUILayout.BeginHorizontal();
+                    if (GUILayout.Button(
+                            "Tab 1 — Host Setup & Live Balance Studio",
+                            _activeTab == 0 ? _tabActiveStyle : _tabButtonStyle,
+                            GUILayout.Height(32f)))
+                    {
+                        _activeTab = 0;
+                    }
+
+                    if (GUILayout.Button(
+                            "Tab 2 — Role Guide & Keybinds",
+                            _activeTab == 1 ? _tabActiveStyle : _tabButtonStyle,
+                            GUILayout.Height(32f)))
+                    {
+                        _activeTab = 1;
+                    }
+                    GUILayout.EndHorizontal();
+
+                    GUILayout.Space(8f);
+
+                    if (!string.IsNullOrEmpty(_lastFeedback) && Time.unscaledTime <= _lastFeedbackUntil)
+                    {
+                        if (!string.Equals(_cachedFeedbackRaw, _lastFeedback, StringComparison.Ordinal) ||
+                            _cachedFeedbackOk != _lastFeedbackSuccess)
+                        {
+                            _cachedFeedbackRaw = _lastFeedback;
+                            _cachedFeedbackOk = _lastFeedbackSuccess;
+                            string color = _lastFeedbackSuccess ? "#66FF88" : "#FF6655";
+                            _cachedFeedbackLine = $"<color={color}><b>Status:</b> {_lastFeedback}</color>";
+                        }
+
+                        GUILayout.Label(_cachedFeedbackLine, _bodyStyle);
+                        GUILayout.Space(4f);
+                    }
+
+                    if (_activeTab == 0)
+                    {
+                        RenderHostSetupTab();
+                    }
+                    else
+                    {
+                        RenderRoleGuideTab();
+                    }
                 }
-
-                GUILayout.Label(_cachedFeedbackLine, _bodyStyle);
-                GUILayout.Space(4f);
+                finally
+                {
+                    GUILayout.EndArea();
+                }
             }
-
-            if (_activeTab == 0)
+            finally
             {
-                RenderHostSetupTab();
+                TttUiScale.EndGuiScale(prevMatrix);
             }
-            else
-            {
-                RenderRoleGuideTab();
-            }
-
-            GUILayout.EndArea();
         }
 
         private void RenderHostSetupTab()
