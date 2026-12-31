@@ -836,5 +836,70 @@ namespace ValheimTTT.Tests
             Assert.Contains("SPECTATOR", spectatorCue);
             Assert.Contains("[F1]", spectatorCue);
         }
+
+        [Fact]
+        public void GroundedArenaBuildSupport_AndFreezeImmunity_ProtectMidBuildAndActiveRounds()
+        {
+            // During grounded arena build (_isBuildingArena), WearNTear support MUST be protected even before session activates
+            Assert.True(SkyArenaManager.ShouldProtectWearNTearSupportCore(
+                isBuildingArena: true,
+                isTttSessionActive: false,
+                isArenaPiece: false,
+                isSkyEditPiece: false,
+                isInsideActiveArenaBounds: false));
+
+            // During active match, tagged arena pieces, sky edit pieces, and pieces inside active arena bounds are protected
+            Assert.True(SkyArenaManager.ShouldProtectWearNTearSupportCore(
+                isBuildingArena: false,
+                isTttSessionActive: true,
+                isArenaPiece: true,
+                isSkyEditPiece: false,
+                isInsideActiveArenaBounds: false));
+            Assert.True(SkyArenaManager.ShouldProtectWearNTearSupportCore(
+                isBuildingArena: false,
+                isTttSessionActive: true,
+                isArenaPiece: false,
+                isSkyEditPiece: false,
+                isInsideActiveArenaBounds: true));
+
+            // Dormant survival worlds outside arena build must NOT suppress WearNTear support
+            Assert.False(SkyArenaManager.ShouldProtectWearNTearSupportCore(
+                isBuildingArena: false,
+                isTttSessionActive: false,
+                isArenaPiece: true,
+                isSkyEditPiece: false,
+                isInsideActiveArenaBounds: true));
+
+            // Freezing & Cold status immunity during active TTT rounds
+            Assert.True(GroundedWorldProtectionPatches.IsBlockedWeatherStatusName("Freezing"));
+            Assert.True(GroundedWorldProtectionPatches.IsBlockedWeatherStatusName("Cold"));
+            Assert.True(GroundedWorldProtectionPatches.IsBlockedWeatherStatusName("freezing"));
+            Assert.False(GroundedWorldProtectionPatches.IsBlockedWeatherStatusName("Rested"));
+            Assert.False(GroundedWorldProtectionPatches.IsBlockedWeatherStatusName("Poison"));
+            Assert.False(GroundedWorldProtectionPatches.IsBlockedWeatherStatusName(null));
+
+            Assert.True(GroundedWorldProtectionPatches.ShouldBlockWeatherStatusEffectCore(
+                isTttSessionActive: true,
+                isRestoringSurvivalSnapshot: false,
+                isPlayerCharacter: true,
+                isBlockedWeatherStatus: true));
+
+            // Survival restore, dormant mode, non-player creatures, or non-weather statuses are never blocked
+            Assert.False(GroundedWorldProtectionPatches.ShouldBlockWeatherStatusEffectCore(
+                isTttSessionActive: true,
+                isRestoringSurvivalSnapshot: true,
+                isPlayerCharacter: true,
+                isBlockedWeatherStatus: true));
+            Assert.False(GroundedWorldProtectionPatches.ShouldBlockWeatherStatusEffectCore(
+                isTttSessionActive: false,
+                isRestoringSurvivalSnapshot: false,
+                isPlayerCharacter: true,
+                isBlockedWeatherStatus: true));
+            Assert.False(GroundedWorldProtectionPatches.ShouldBlockWeatherStatusEffectCore(
+                isTttSessionActive: true,
+                isRestoringSurvivalSnapshot: false,
+                isPlayerCharacter: false,
+                isBlockedWeatherStatus: true));
+        }
     }
 }

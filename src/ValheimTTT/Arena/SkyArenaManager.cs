@@ -24,6 +24,7 @@ namespace ValheimTTT.Arena
         private float _centerZ;
         private float _activeBoundaryRadius;
         private bool _isOpenWorldActive;
+        private volatile bool _isBuildingArena;
         private bool _hasOpenWorldHereAnchor;
         private float _openWorldHereX;
         private float _openWorldHereY;
@@ -115,6 +116,27 @@ namespace ValheimTTT.Arena
         public bool IsArenaLoaded => _activeArena != null;
         public float ActiveBoundaryRadius => _activeBoundaryRadius;
         public bool IsOpenWorldActive => _isOpenWorldActive;
+        public bool IsBuildingArena => _isBuildingArena;
+
+        public static bool ShouldProtectWearNTearSupportCore(
+            bool isBuildingArena,
+            bool isTttSessionActive,
+            bool isArenaPiece,
+            bool isSkyEditPiece,
+            bool isInsideActiveArenaBounds)
+        {
+            if (isBuildingArena)
+            {
+                return true;
+            }
+
+            if (!isTttSessionActive)
+            {
+                return false;
+            }
+
+            return isArenaPiece || isSkyEditPiece || isInsideActiveArenaBounds;
+        }
 
         public void SetOpenWorldHereAnchor(float x, float y, float z, float? radius = null)
         {
@@ -294,8 +316,19 @@ namespace ValheimTTT.Arena
             {
                 Instance.RefreshZeroZdoArenaDecorations();
                 Instance.ResetTesterMonolithLights();
+                if (pkt.Phase == RoundPhase.Prep && Player.m_localPlayer != null)
+                {
+                    GroundedWorldProtectionPatches.ClearFreezingAndColdQuietly(Player.m_localPlayer);
+                }
             }
-            else if (pkt.Phase != RoundPhase.Active)
+            else if (pkt.Phase == RoundPhase.Active)
+            {
+                if (Player.m_localPlayer != null)
+                {
+                    GroundedWorldProtectionPatches.ClearFreezingAndColdQuietly(Player.m_localPlayer);
+                }
+            }
+            else
             {
                 Instance.DestroyZeroZdoArenaDecorations();
             }
@@ -495,65 +528,74 @@ namespace ValheimTTT.Arena
 
             if (clearedPrevious || !HasExistingArenaPiecesNear(resolvedX, resolvedY, resolvedZ))
             {
-                bool nonPersistent = resolvedY < SkyArenaMinY || useOpenWorld;
-                bool snapOutdoorYardProps = !useOpenWorld && resolvedY < SkyArenaMinY && !isOceanFjord;
-                if (snapOutdoorYardProps)
+                _isBuildingArena = true;
+                try
                 {
-                    SuppressOverlappingWorldVisuals(definition, resolvedX, resolvedZ);
-                }
-
-                SpawnArenaPieces(definition, resolvedX, resolvedY, resolvedZ, nonPersistent, snapOutdoorYardProps);
-
-                if (!useOpenWorld && resolvedY < SkyArenaMinY)
-                {
-                    Vector3 origin = new Vector3(resolvedX, resolvedY, resolvedZ);
-                    List<BlueprintPieceDef> skirts = TttGroundedSiteLocator.ComputeFoundationSkirtPieces(
-                        definition,
-                        resolvedX,
-                        resolvedY,
-                        resolvedZ,
-                        (wx, wz) => TttGroundedSiteLocator.SampleLiveGroundHeight(wx, wz, resolvedY),
-                        isOceanFjord);
-                    for (int i = 0; i < skirts.Count; i++)
+                    bool nonPersistent = resolvedY < SkyArenaMinY || useOpenWorld;
+                    bool snapOutdoorYardProps = !useOpenWorld && resolvedY < SkyArenaMinY && !isOceanFjord;
+                    if (snapOutdoorYardProps)
                     {
-                        SpawnSinglePiece(skirts[i], origin, nonPersistent: true);
+                        SuppressOverlappingWorldVisuals(definition, resolvedX, resolvedZ);
                     }
 
-                    List<BlueprintPieceDef> trapShafts = TttGroundedSiteLocator.ComputeTrapdoorShaftPieces(
-                        definition,
-                        resolvedX,
-                        resolvedY,
-                        resolvedZ,
-                        (wx, wz) => TttGroundedSiteLocator.SampleLiveGroundHeight(wx, wz, resolvedY));
-                    for (int i = 0; i < trapShafts.Count; i++)
-                    {
-                        SpawnSinglePiece(trapShafts[i], origin, nonPersistent: true);
-                    }
+                    SpawnArenaPieces(definition, resolvedX, resolvedY, resolvedZ, nonPersistent, snapOutdoorYardProps);
 
-                    if (!isOceanFjord)
+                    if (!useOpenWorld && resolvedY < SkyArenaMinY)
                     {
-                        List<BlueprintPieceDef> entranceStairs = TttGroundedSiteLocator.ComputeExteriorEntranceStairPieces(
+                        Vector3 origin = new Vector3(resolvedX, resolvedY, resolvedZ);
+                        List<BlueprintPieceDef> skirts = TttGroundedSiteLocator.ComputeFoundationSkirtPieces(
+                            definition,
+                            resolvedX,
+                            resolvedY,
+                            resolvedZ,
+                            (wx, wz) => TttGroundedSiteLocator.SampleLiveGroundHeight(wx, wz, resolvedY),
+                            isOceanFjord);
+                        for (int i = 0; i < skirts.Count; i++)
+                        {
+                            SpawnSinglePiece(skirts[i], origin, nonPersistent: true);
+                        }
+
+                        List<BlueprintPieceDef> trapShafts = TttGroundedSiteLocator.ComputeTrapdoorShaftPieces(
                             definition,
                             resolvedX,
                             resolvedY,
                             resolvedZ,
                             (wx, wz) => TttGroundedSiteLocator.SampleLiveGroundHeight(wx, wz, resolvedY));
-                        for (int i = 0; i < entranceStairs.Count; i++)
+                        for (int i = 0; i < trapShafts.Count; i++)
                         {
-                            SpawnSinglePiece(entranceStairs[i], origin, nonPersistent: true);
+                            SpawnSinglePiece(trapShafts[i], origin, nonPersistent: true);
+                        }
+
+                        if (!isOceanFjord)
+                        {
+                            List<BlueprintPieceDef> entranceStairs = TttGroundedSiteLocator.ComputeExteriorEntranceStairPieces(
+                                definition,
+                                resolvedX,
+                                resolvedY,
+                                resolvedZ,
+                                (wx, wz) => TttGroundedSiteLocator.SampleLiveGroundHeight(wx, wz, resolvedY));
+                            for (int i = 0; i < entranceStairs.Count; i++)
+                            {
+                                SpawnSinglePiece(entranceStairs[i], origin, nonPersistent: true);
+                            }
                         }
                     }
-                }
 
-                _taggedIndexHydrated = true;
+                    _taggedIndexHydrated = true;
+                    LockArenaPieces();
+                }
+                finally
+                {
+                    _isBuildingArena = false;
+                }
             }
             else
             {
                 HydrateTaggedArenaZdoIndexIfNeeded();
+                LockArenaPieces();
             }
 
             _loadedArenaKey = targetKey;
-            LockArenaPieces();
             RefreshRunicWardPerimeterRing();
             if (!GUIManager.IsHeadless())
             {
@@ -1905,35 +1947,43 @@ namespace ValheimTTT.Arena
             Vector3 origin = new Vector3(centerX, elevationY, centerZ);
             int spawned = 0;
 
-            for (int ix = -4; ix < 4; ix++)
+            _isBuildingArena = true;
+            try
             {
-                for (int iz = -4; iz < 4; iz++)
+                for (int ix = -4; ix < 4; ix++)
                 {
-                    var tile = new BlueprintPieceDef
+                    for (int iz = -4; iz < 4; iz++)
                     {
-                        Prefab = "stone_floor_2x2",
-                        Category = "Build",
-                        PosX = ix * 2f + 1f,
-                        PosY = 0f,
-                        PosZ = iz * 2f + 1f,
-                        RotX = 0f,
-                        RotY = 0f,
-                        RotZ = 0f,
-                        RotW = 1f,
-                        AdditionalInfo = string.Empty,
-                        ScaleX = 1f,
-                        ScaleY = 1f,
-                        ScaleZ = 1f
-                    };
+                        var tile = new BlueprintPieceDef
+                        {
+                            Prefab = "stone_floor_2x2",
+                            Category = "Build",
+                            PosX = ix * 2f + 1f,
+                            PosY = 0f,
+                            PosZ = iz * 2f + 1f,
+                            RotX = 0f,
+                            RotY = 0f,
+                            RotZ = 0f,
+                            RotW = 1f,
+                            AdditionalInfo = string.Empty,
+                            ScaleX = 1f,
+                            ScaleY = 1f,
+                            ScaleZ = 1f
+                        };
 
-                    if (SpawnSinglePiece(tile, origin))
-                    {
-                        spawned++;
+                        if (SpawnSinglePiece(tile, origin))
+                        {
+                            spawned++;
+                        }
                     }
                 }
-            }
 
-            _taggedIndexHydrated = true;
+                _taggedIndexHydrated = true;
+            }
+            finally
+            {
+                _isBuildingArena = false;
+            }
             return spawned;
         }
 
@@ -2112,24 +2162,32 @@ namespace ValheimTTT.Arena
 
             int respawned = 0;
 
-            for (int i = 0; i < _activeArena.Pieces.Count; i++)
+            _isBuildingArena = true;
+            try
             {
-                BlueprintPieceDef pieceDef = _activeArena.Pieces[i];
-                if (!string.Equals(pieceDef.AdditionalInfo, normalizedTag, StringComparison.OrdinalIgnoreCase))
+                for (int i = 0; i < _activeArena.Pieces.Count; i++)
                 {
-                    continue;
-                }
+                    BlueprintPieceDef pieceDef = _activeArena.Pieces[i];
+                    if (!string.Equals(pieceDef.AdditionalInfo, normalizedTag, StringComparison.OrdinalIgnoreCase))
+                    {
+                        continue;
+                    }
 
-                Vector3 worldPos = origin + new Vector3(pieceDef.PosX, pieceDef.PosY, pieceDef.PosZ);
-                if (HasExistingTaggedPieceNear(existingTagged, worldPos, 0.45f))
-                {
-                    continue;
-                }
+                    Vector3 worldPos = origin + new Vector3(pieceDef.PosX, pieceDef.PosY, pieceDef.PosZ);
+                    if (HasExistingTaggedPieceNear(existingTagged, worldPos, 0.45f))
+                    {
+                        continue;
+                    }
 
-                if (SpawnSinglePiece(pieceDef, origin))
-                {
-                    respawned++;
+                    if (SpawnSinglePiece(pieceDef, origin))
+                    {
+                        respawned++;
+                    }
                 }
+            }
+            finally
+            {
+                _isBuildingArena = false;
             }
 
             return respawned;
@@ -2594,20 +2652,50 @@ namespace ValheimTTT.Arena
             return true;
         }
 
+        private static bool ShouldProtectWearNTearSupport(WearNTear? wnt)
+        {
+            if (wnt == null)
+            {
+                return false;
+            }
+
+            bool isBuilding = Instance._isBuildingArena;
+            bool isSessionActive = TttSessionGate.IsActiveOrHeadlessTest;
+            if (!isBuilding && !isSessionActive)
+            {
+                return false;
+            }
+
+            bool isArenaPiece = !isBuilding && IsArenaPiece(wnt);
+            bool isSkyEdit = !isBuilding && !isArenaPiece && IsSkyEditPiece(wnt);
+            bool isInsideBounds = !isBuilding && !isArenaPiece && !isSkyEdit &&
+                                  TttSessionGate.IsActiveSession &&
+                                  Instance.IsArenaLoaded &&
+                                  Instance.IsInsideActiveArenaBounds(wnt.transform.position);
+
+            return ShouldProtectWearNTearSupportCore(
+                isBuildingArena: isBuilding,
+                isTttSessionActive: isSessionActive,
+                isArenaPiece: isArenaPiece,
+                isSkyEditPiece: isSkyEdit,
+                isInsideActiveArenaBounds: isInsideBounds);
+        }
+
         [HarmonyPatch(typeof(WearNTear), "Start")]
         [HarmonyPostfix]
         private static void WearNTear_Start_Postfix(WearNTear __instance)
         {
-            if (!TttSessionGate.IsActiveOrHeadlessTest) return;
+            if (!Instance._isBuildingArena && !TttSessionGate.IsActiveOrHeadlessTest) return;
 
             if (IsArenaPiece(__instance))
             {
                 ConfigureIndestructibleWearNTear(__instance);
             }
-            else if (IsSkyEditPiece(__instance))
+            else if (ShouldProtectWearNTearSupport(__instance))
             {
                 __instance.m_noSupportWear = true;
                 __instance.m_noRoofWear = true;
+                __instance.m_support = __instance.GetMaxSupport();
             }
         }
 
@@ -2615,6 +2703,7 @@ namespace ValheimTTT.Arena
         [HarmonyPrefix]
         private static bool WearNTear_Damage_Prefix(WearNTear __instance)
         {
+            if (Instance._isBuildingArena) return false;
             if (!TttSessionGate.IsActiveOrHeadlessTest) return true;
             if (IsArenaPiece(__instance)) return false;
             if (TttSessionGate.IsActiveSession &&
@@ -2631,6 +2720,11 @@ namespace ValheimTTT.Arena
         [HarmonyPrefix]
         private static bool WearNTear_ApplyDamage_Prefix(WearNTear __instance, ref bool __result)
         {
+            if (Instance._isBuildingArena)
+            {
+                __result = false;
+                return false;
+            }
             if (!TttSessionGate.IsActiveOrHeadlessTest) return true;
 
             if (IsArenaPiece(__instance) ||
@@ -2666,12 +2760,37 @@ namespace ValheimTTT.Arena
         [HarmonyPrefix]
         private static bool WearNTear_UpdateWear_Prefix(WearNTear __instance)
         {
-            if (!TttSessionGate.IsActiveOrHeadlessTest) return true;
-
-            if (IsArenaPiece(__instance) || IsSkyEditPiece(__instance))
+            if (ShouldProtectWearNTearSupport(__instance))
             {
                 __instance.m_noSupportWear = true;
                 __instance.m_noRoofWear = true;
+                __instance.m_support = __instance.GetMaxSupport();
+                return false;
+            }
+            return true;
+        }
+
+        [HarmonyPatch(typeof(WearNTear), nameof(WearNTear.UpdateSupport))]
+        [HarmonyPrefix]
+        private static bool WearNTear_UpdateSupport_Prefix(WearNTear __instance)
+        {
+            if (ShouldProtectWearNTearSupport(__instance))
+            {
+                __instance.m_noSupportWear = true;
+                __instance.m_noRoofWear = true;
+                __instance.m_support = __instance.GetMaxSupport();
+                return false;
+            }
+            return true;
+        }
+
+        [HarmonyPatch(typeof(WearNTear), nameof(WearNTear.HaveSupport))]
+        [HarmonyPrefix]
+        private static bool WearNTear_HaveSupport_Prefix(WearNTear __instance, ref bool __result)
+        {
+            if (ShouldProtectWearNTearSupport(__instance))
+            {
+                __result = true;
                 return false;
             }
             return true;
@@ -2791,9 +2910,9 @@ namespace ValheimTTT.Arena
         [HarmonyPostfix]
         private static void EnvMan_IsFreezing_Postfix(ref bool __result)
         {
-            if (!TttSessionGate.IsActiveOrHeadlessTest) return;
+            if (!TttSessionGate.IsActiveOrHeadlessTest || TttSessionGate.AllowProfileSaveDuringCleanup) return;
 
-            if (IsViewerInActiveArena())
+            if (TttSessionGate.IsActiveSession || IsViewerInActiveArena())
             {
                 __result = false;
             }
@@ -2803,9 +2922,9 @@ namespace ValheimTTT.Arena
         [HarmonyPostfix]
         private static void EnvMan_IsCold_Postfix(ref bool __result)
         {
-            if (!TttSessionGate.IsActiveOrHeadlessTest) return;
+            if (!TttSessionGate.IsActiveOrHeadlessTest || TttSessionGate.AllowProfileSaveDuringCleanup) return;
 
-            if (IsViewerInActiveArena())
+            if (TttSessionGate.IsActiveSession || IsViewerInActiveArena())
             {
                 __result = false;
             }

@@ -1,3 +1,4 @@
+using System;
 using HarmonyLib;
 using UnityEngine;
 using ValheimTTT.Config;
@@ -14,11 +15,92 @@ namespace ValheimTTT.Arena
     /// 3. Protects tamed survival pets (Character.IsTamed()) from all TTT weapon/gadget/explosion damage.
     /// 4. Protects untagged vanilla survival Vagon (carts), TombStone, and non-arena Ship objects
     ///    as well as world trees, rocks, destructibles, and player-built pieces inside the active
-    ///    arena radius from weapon damage during TTT rounds.
+    ///    arena radius (and during grounded arena building) from weapon/support damage during TTT rounds.
+    /// 5. Blocks &amp; quietly clears Freezing and Cold weather status effects during active TTT rounds.
     /// </summary>
     [HarmonyPatch]
     public static class GroundedWorldProtectionPatches
     {
+        private static bool _weatherHashesInitialized;
+        private static int _freezingStatusHash;
+        private static int _coldStatusHash;
+
+        public static bool IsBlockedWeatherStatusName(string? effectName)
+        {
+            if (string.IsNullOrWhiteSpace(effectName))
+            {
+                return false;
+            }
+
+            string trimmed = effectName!.Trim();
+            return string.Equals(trimmed, "Freezing", StringComparison.OrdinalIgnoreCase) ||
+                   string.Equals(trimmed, "Cold", StringComparison.OrdinalIgnoreCase);
+        }
+
+        public static bool ShouldBlockWeatherStatusEffectCore(
+            bool isTttSessionActive,
+            bool isRestoringSurvivalSnapshot,
+            bool isPlayerCharacter,
+            bool isBlockedWeatherStatus)
+        {
+            return isTttSessionActive &&
+                   !isRestoringSurvivalSnapshot &&
+                   isPlayerCharacter &&
+                   isBlockedWeatherStatus;
+        }
+
+        private static void EnsureWeatherHashes()
+        {
+            if (_weatherHashesInitialized)
+            {
+                return;
+            }
+
+            _freezingStatusHash = "Freezing".GetStableHashCode();
+            _coldStatusHash = "Cold".GetStableHashCode();
+            _weatherHashesInitialized = true;
+        }
+
+        private static bool IsTttFreezeImmunityActive(SEMan? seman)
+        {
+            return seman != null &&
+                   ShouldBlockWeatherStatusEffectCore(
+                       isTttSessionActive: TttSessionGate.IsActiveSession,
+                       isRestoringSurvivalSnapshot: TttSessionGate.AllowProfileSaveDuringCleanup,
+                       isPlayerCharacter: seman.m_character is Player,
+                       isBlockedWeatherStatus: true);
+        }
+
+        /// <summary>
+        /// Quietly clears Freezing and Cold status effects from a player during active TTT rounds
+        /// so snow/night rounds never spam "You are freezing!" or drain HP.
+        /// </summary>
+        public static void ClearFreezingAndColdQuietly(Player? player)
+        {
+            if (player == null ||
+                !TttSessionGate.IsActiveSession ||
+                TttSessionGate.AllowProfileSaveDuringCleanup)
+            {
+                return;
+            }
+
+            SEMan? seman = player.GetSEMan();
+            if (seman == null)
+            {
+                return;
+            }
+
+            EnsureWeatherHashes();
+            if (seman.HaveStatusEffect(_freezingStatusHash))
+            {
+                seman.RemoveStatusEffect(_freezingStatusHash, quiet: true);
+            }
+
+            if (seman.HaveStatusEffect(_coldStatusHash))
+            {
+                seman.RemoveStatusEffect(_coldStatusHash, quiet: true);
+            }
+        }
         public static bool ShouldSuppressRandomEvents(bool isTttSessionActive, bool isServer)
         {
             return isTttSessionActive && isServer;
@@ -129,7 +211,17 @@ namespace ValheimTTT.Arena
 
         private static bool ShouldProtectWorldObjectFromTttDamage(Component? target)
         {
-            if (target == null || !TttSessionGate.IsActiveSession)
+            if (target == null)
+            {
+                return false;
+            }
+
+            if (SkyArenaManager.Instance.IsBuildingArena && target is WearNTear)
+            {
+                return true;
+            }
+
+            if (!TttSessionGate.IsActiveSession)
             {
                 return false;
             }
@@ -295,6 +387,59 @@ namespace ValheimTTT.Arena
             if (ShouldProtectWorldObjectFromTttDamage(__instance))
             {
                 __result = false;
+                return false;
+            }
+
+            return true;
+        }
+
+        [HarmonyPatch(
+            typeof(SEMan),
+            nameof(SEMan.AddStatusEffect),
+            new[] { typeof(int), typeof(bool), typeof(int), typeof(float), typeof(short) })]
+        [HarmonyPrefix]
+        private static bool SEMan_AddStatusEffect_Hash_Prefix(
+            SEMan __instance,
+            int nameHash,
+            ref StatusEffect? __result)
+        {
+            if (!IsTttFreezeImmunityActive(__instance))
+            {
+                return true;
+            }
+
+            EnsureWeatherHashes();
+            if (nameHash == _freezingStatusHash || nameHash == _coldStatusHash)
+            {
+                __result = null;
+                return false;
+            }
+
+            return true;
+        }
+
+        [HarmonyPatch(
+            typeof(SEMan),
+            nameof(SEMan.AddStatusEffect),
+            new[] { typeof(StatusEffect), typeof(bool), typeof(int), typeof(float), typeof(short) })]
+        [HarmonyPrefix]
+        private static bool SEMan_AddStatusEffect_Object_Prefix(
+            SEMan __instance,
+            StatusEffect? statusEffect,
+            ref StatusEffect? __result)
+        {
+            if (statusEffect == null || !IsTttFreezeImmunityActive(__instance))
+            {
+                return true;
+            }
+
+            EnsureWeatherHashes();
+            int hash = statusEffect.NameHash();
+            if (hash == _freezingStatusHash ||
+                hash == _coldStatusHash ||
+                IsBlockedWeatherStatusName(statusEffect.name))
+            {
+                __result = null;
                 return false;
             }
 

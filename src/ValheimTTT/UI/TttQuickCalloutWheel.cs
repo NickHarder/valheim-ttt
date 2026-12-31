@@ -77,6 +77,7 @@ namespace ValheimTTT.UI
         private GUIStyle? _bannerRadioStyle;
         private GUIStyle? _pingStyle;
         private Texture2D? _hubTex;
+        private Texture2D? _goldBorderTex;
         private Texture2D? _optTex;
         private Texture2D? _optHoverTex;
         private Texture2D? _radioTex;
@@ -207,6 +208,7 @@ namespace ValheimTTT.UI
         {
             CloseWheel();
             DestroyTex(ref _hubTex);
+            DestroyTex(ref _goldBorderTex);
             DestroyTex(ref _optTex);
             DestroyTex(ref _optHoverTex);
             DestroyTex(ref _radioTex);
@@ -378,17 +380,6 @@ namespace ValheimTTT.UI
                    TttHostMenuModal.IsOpen;
         }
 
-        private static Texture2D MakeTex(Color c)
-        {
-            var tex = new Texture2D(1, 1)
-            {
-                hideFlags = HideFlags.HideAndDontSave
-            };
-            tex.SetPixel(0, 0, c);
-            tex.Apply();
-            return tex;
-        }
-
         private static GUIContent[] CreateOptionContentCache()
         {
             var arr = new GUIContent[TttCalloutCatalog.MaxId];
@@ -416,7 +407,7 @@ namespace ValheimTTT.UI
             {
                 int calloutId = entries[i].Id;
                 CachedOptionContents[i].text =
-                    $"<color=#FFD24C>[{calloutId}]</color> {TttCalloutCatalog.FormatWheelLabel(calloutId, _lockedTargetName)}";
+                    $"<color=#FFE082>[{calloutId}]</color> {TttCalloutCatalog.FormatWheelLabel(calloutId, _lockedTargetName)}";
                 CachedOptionContents[i].image = null;
             }
         }
@@ -428,12 +419,24 @@ namespace ValheimTTT.UI
                 return;
             }
 
-            _hubTex = MakeTex(new Color(0.06f, 0.08f, 0.12f, 0.92f));
-            _optTex = MakeTex(new Color(0.10f, 0.13f, 0.18f, 0.92f));
-            _optHoverTex = MakeTex(new Color(0.20f, 0.44f, 0.72f, 0.96f));
-            _radioTex = MakeTex(new Color(0.42f, 0.12f, 0.14f, 0.94f));
-            _bannerTex = MakeTex(new Color(0.06f, 0.09f, 0.14f, 0.88f));
-            _bannerRadioTex = MakeTex(new Color(0.32f, 0.08f, 0.10f, 0.90f));
+            // High-Contrast Obsidian-Oak UI Theme
+            _hubTex = TttObsidianOakTheme.CreateSolidTexture(TttObsidianOakTheme.PanelBackground);
+            _goldBorderTex = TttObsidianOakTheme.CreateSolidTexture(TttObsidianOakTheme.OuterGoldBorder);
+            _optTex = TttObsidianOakTheme.CreateBorderedTexture(
+                TttObsidianOakTheme.CardWellBackground,
+                TttObsidianOakTheme.BronzeBorder);
+            _optHoverTex = TttObsidianOakTheme.CreateBorderedTexture(
+                TttObsidianOakTheme.AmberGoldButton,
+                TttObsidianOakTheme.OuterGoldBorder);
+            _radioTex = TttObsidianOakTheme.CreateBorderedTexture(
+                TttObsidianOakTheme.BloodCrimsonButton,
+                TttObsidianOakTheme.OuterGoldBorder);
+            _bannerTex = TttObsidianOakTheme.CreateBorderedTexture(
+                TttObsidianOakTheme.PanelBackground,
+                TttObsidianOakTheme.BronzeBorder);
+            _bannerRadioTex = TttObsidianOakTheme.CreateBorderedTexture(
+                TttObsidianOakTheme.BloodCrimsonButton,
+                TttObsidianOakTheme.OuterGoldBorder);
 
             _hubStyle = new GUIStyle(GUI.skin.box)
             {
@@ -442,7 +445,7 @@ namespace ValheimTTT.UI
                 richText = true,
                 alignment = TextAnchor.MiddleCenter,
                 wordWrap = true,
-                normal = { background = _hubTex, textColor = Color.white },
+                normal = { background = _hubTex, textColor = TttObsidianOakTheme.PrimaryText },
                 padding = new RectOffset(8, 8, 8, 8)
             };
 
@@ -453,8 +456,9 @@ namespace ValheimTTT.UI
                 richText = true,
                 wordWrap = true,
                 alignment = TextAnchor.MiddleLeft,
-                normal = { background = _optTex, textColor = new Color(0.94f, 0.96f, 0.99f, 1f) },
-                hover = { background = _optHoverTex, textColor = Color.white },
+                border = new RectOffset(1, 1, 1, 1),
+                normal = { background = _optTex, textColor = TttObsidianOakTheme.PrimaryText },
+                hover = { background = _optHoverTex, textColor = TttObsidianOakTheme.PureWhiteText },
                 padding = new RectOffset(34, 8, 6, 6)
             };
 
@@ -465,8 +469,9 @@ namespace ValheimTTT.UI
                 richText = true,
                 wordWrap = true,
                 alignment = TextAnchor.MiddleLeft,
-                normal = { background = _radioTex, textColor = new Color(1f, 0.90f, 0.90f, 1f) },
-                hover = { background = _optHoverTex, textColor = Color.white },
+                border = new RectOffset(1, 1, 1, 1),
+                normal = { background = _radioTex, textColor = TttObsidianOakTheme.PureWhiteText },
+                hover = { background = _optHoverTex, textColor = TttObsidianOakTheme.PureWhiteText },
                 padding = new RectOffset(34, 8, 6, 6)
             };
 
@@ -476,7 +481,8 @@ namespace ValheimTTT.UI
                 fontStyle = FontStyle.Bold,
                 richText = true,
                 alignment = TextAnchor.MiddleCenter,
-                normal = { background = _bannerTex, textColor = Color.white },
+                border = new RectOffset(1, 1, 1, 1),
+                normal = { background = _bannerTex, textColor = TttObsidianOakTheme.PrimaryText },
                 padding = new RectOffset(14, 14, 6, 6)
             };
 
@@ -486,7 +492,8 @@ namespace ValheimTTT.UI
                 fontStyle = FontStyle.Bold,
                 richText = true,
                 alignment = TextAnchor.MiddleCenter,
-                normal = { background = _bannerRadioTex, textColor = Color.white },
+                border = new RectOffset(1, 1, 1, 1),
+                normal = { background = _bannerRadioTex, textColor = TttObsidianOakTheme.PureWhiteText },
                 padding = new RectOffset(14, 14, 6, 6)
             };
 
@@ -496,13 +503,17 @@ namespace ValheimTTT.UI
                 fontStyle = FontStyle.Bold,
                 richText = true,
                 alignment = TextAnchor.MiddleCenter,
-                normal = { textColor = Color.white }
+                normal = { textColor = TttObsidianOakTheme.PrimaryText }
             };
         }
 
         private void OnGUI()
         {
-            if (GUIManager.IsHeadless() || !TttSessionGate.IsActiveSession || ZNet.instance == null || Player.m_localPlayer == null)
+            if (GUIManager.IsHeadless() ||
+                !TttSessionGate.IsActiveSession ||
+                ZNet.instance == null ||
+                Player.m_localPlayer == null ||
+                Menu.IsVisible())
             {
                 return;
             }
@@ -548,8 +559,10 @@ namespace ValheimTTT.UI
                     ? "<color=#A8D4FF>PUBLIC</color> <color=#99AABB>(Hold Shift: Radio)</color>"
                     : "<color=#A8D4FF>QUICK CALLOUT</color>");
 
-            string hubText = $"{channelLine}\nTarget: <color=#FFD24C>{_lockedTargetName}</color>\n<size=10><color=#BBBBBB>Click or press [1-8]</color></size>";
-            GUI.Box(new Rect(cx - hubW * 0.5f, cy - hubH * 0.5f, hubW, hubH), hubText, _hubStyle);
+            string hubText = $"{channelLine}\nTarget: <color=#FFE082>{_lockedTargetName}</color>\n<size=10><color=#EADBC0>Click or press [1-8]</color></size>";
+            Rect hubRect = new Rect(cx - hubW * 0.5f, cy - hubH * 0.5f, hubW, hubH);
+            GUI.Box(hubRect, hubText, _hubStyle);
+            TttObsidianOakTheme.DrawBorderFrame(hubRect, 2f, _goldBorderTex);
 
             GUIStyle style = _isTeamRadioMode ? _optionRadioStyle! : _optionStyle!;
             IReadOnlyList<TttCalloutEntry> entries = TttCalloutCatalog.GetEntries();

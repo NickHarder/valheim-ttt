@@ -35,8 +35,8 @@ namespace ValheimTTT.UI
         private const float WardPingDurationSec = 6.0f;
         private const float CalloutPingDurationSec = 4.0f;
 
-        private static readonly Color32 TransparentColor = new Color32(0, 0, 0, 0);
-        private static readonly Color32 BezelColor = new Color32(138, 112, 58, 240);
+        public static readonly Color32 OuterCornerMaskColor = new Color32(14, 10, 7, 252);
+        private static readonly Color32 BezelColor = new Color32(166, 124, 55, 255);
         private static readonly Color32 BackgroundColor = new Color32(14, 20, 28, 228);
         private static readonly Color32 RangeRingColor = new Color32(30, 44, 58, 228);
         private static readonly Color32 CrosshairColor = new Color32(24, 34, 46, 228);
@@ -86,6 +86,8 @@ namespace ValheimTTT.UI
         private static Material? _originalSmallMapMat;
         private static Rect _originalSmallMapUvRect;
         private static bool _hasOriginalSmallMapUvRect;
+        private static bool _savedBiomeNameSmallActive;
+        private static bool _hasSavedBiomeNameSmallState;
         private static bool _isSwapped;
         private static bool _eventsWired;
         private static float _accumSec;
@@ -105,6 +107,13 @@ namespace ValheimTTT.UI
         private static float _radarBlipsTimestamp = -1000f;
 
         public static bool IsRadarActive => _isSwapped;
+
+        internal static Color32 SampleBackgroundTemplatePixel(int x, int y)
+        {
+            int cx = ClampPixel(x);
+            int cy = ClampPixel(y);
+            return BackgroundTemplate[cy * RadarTextureSize + cx];
+        }
 
         /// <summary>
         /// Strict role-privacy gate for plotting fellow Traitor positions or Traitor-team pings.
@@ -223,11 +232,22 @@ namespace ValheimTTT.UI
                 }
             }
 
+            if (!GUIManager.IsHeadless() &&
+                Minimap.instance != null &&
+                Minimap.instance.m_biomeNameSmall != null &&
+                _hasSavedBiomeNameSmallState)
+            {
+                Minimap.instance.m_biomeNameSmall.gameObject.SetActive(_savedBiomeNameSmallActive);
+                Minimap.instance.m_biomeNameSmall.enabled = true;
+            }
+
             _isSwapped = false;
             _originalSmallMapTex = null;
             _originalSmallMapMat = null;
             _originalSmallMapUvRect = default;
             _hasOriginalSmallMapUvRect = false;
+            _hasSavedBiomeNameSmallState = false;
+            _savedBiomeNameSmallActive = false;
         }
 
         public static void Dispose()
@@ -475,6 +495,7 @@ namespace ValheimTTT.UI
                 smallMapImage.uvRect = new Rect(0f, 0f, 1f, 1f);
                 _isSwapped = true;
                 _accumSec = UpdateIntervalSec;
+                SuppressSmallBiomeText(Minimap.instance);
             }
             else
             {
@@ -490,6 +511,32 @@ namespace ValheimTTT.UI
 
                 smallMapImage.material = null;
                 smallMapImage.uvRect = new Rect(0f, 0f, 1f, 1f);
+                SuppressSmallBiomeText(Minimap.instance);
+            }
+        }
+
+        private static void SuppressSmallBiomeText(Minimap? minimap)
+        {
+            if (minimap == null || minimap.m_biomeNameSmall == null)
+            {
+                return;
+            }
+
+            GameObject biomeGo = minimap.m_biomeNameSmall.gameObject;
+            if (!_hasSavedBiomeNameSmallState)
+            {
+                _savedBiomeNameSmallActive = biomeGo.activeSelf;
+                _hasSavedBiomeNameSmallState = true;
+            }
+
+            if (biomeGo.activeSelf)
+            {
+                biomeGo.SetActive(false);
+            }
+
+            if (minimap.m_biomeNameSmall.enabled)
+            {
+                minimap.m_biomeNameSmall.enabled = false;
             }
         }
 
@@ -506,6 +553,20 @@ namespace ValheimTTT.UI
                 {
                     __instance.m_mapImageSmall.material = null;
                     __instance.m_mapImageSmall.uvRect = new Rect(0f, 0f, 1f, 1f);
+                    SuppressSmallBiomeText(__instance);
+                }
+            }
+        }
+
+        [HarmonyPatch(typeof(Minimap), nameof(Minimap.UpdateBiome), new[] { typeof(Player) })]
+        private static class MinimapUpdateBiomePatch
+        {
+            [HarmonyPostfix]
+            private static void Postfix(Minimap __instance)
+            {
+                if (_isSwapped && __instance != null)
+                {
+                    SuppressSmallBiomeText(__instance);
                 }
             }
         }
@@ -867,7 +928,7 @@ namespace ValheimTTT.UI
 
                     if (distSq > RadarOuterRadiusSq)
                     {
-                        buf[idx] = TransparentColor;
+                        buf[idx] = OuterCornerMaskColor;
                         continue;
                     }
 

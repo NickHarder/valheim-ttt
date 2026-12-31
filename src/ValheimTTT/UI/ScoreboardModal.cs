@@ -75,7 +75,9 @@ namespace ValheimTTT.UI
         private Texture2D? _btnTex;
         private Texture2D? _btnHoverTex;
         private Texture2D? _btnActiveTex;
+        private Texture2D? _btnActiveHoverTex;
         private Texture2D? _goldBorderTex;
+        private Texture2D? _bronzeRuleTex;
 
         private static bool IsEnabled => TttSessionGate.IsActiveOrHeadlessTest;
 
@@ -264,7 +266,7 @@ namespace ValheimTTT.UI
 
             _cachedVoteHeader = string.IsNullOrEmpty(pkt.WinningArena)
                 ? "<b>Vote Next Arena (Click or press 1-4):</b>"
-                : $"<b>Vote Next Arena (Leading: <color=#FFD97D>{TttTextSanitizer.SanitizeRichText(pkt.WinningArena, 40)}</color>):</b>";
+                : $"<b>Vote Next Arena (Leading: <color=#FFE082>{TttTextSanitizer.SanitizeRichText(pkt.WinningArena, 40)}</color>):</b>";
 
             _cachedVoteArenas = new string[pkt.CandidateArenas.Length];
             for (int i = 0; i < pkt.CandidateArenas.Length; i++)
@@ -466,10 +468,10 @@ namespace ValheimTTT.UI
                         continue;
                     }
 
-                    string title = $"<color=#FFD97D><b>{TttTextSanitizer.SanitizeRichText(acc.Title, 40)}</b></color>";
-                    string winner = $"<color=#F2E4C6><b>{TttTextSanitizer.SanitizeRichText(acc.WinnerName, 32)}</b></color>";
+                    string title = $"<color=#FFE082><b>{TttTextSanitizer.SanitizeRichText(acc.Title, 40)}</b></color>";
+                    string winner = $"<color=#FFFDF7><b>{TttTextSanitizer.SanitizeRichText(acc.WinnerName, 32)}</b></color>";
                     string rawDetail = TttTextSanitizer.SanitizeRichText(acc.Detail, 60);
-                    string detail = string.IsNullOrEmpty(rawDetail) ? string.Empty : $"<color=#C8B696>{rawDetail}</color>";
+                    string detail = string.IsNullOrEmpty(rawDetail) ? string.Empty : $"<color=#EADBC0>{rawDetail}</color>";
                     _cachedAccolades.Add((title, winner, detail));
                 }
             }
@@ -504,7 +506,7 @@ namespace ValheimTTT.UI
             if (!string.IsNullOrEmpty(summary.NextArenaName))
             {
                 _cachedNextArenaLine =
-                    $"<color=#C8B696><b>Next Arena:</b></color> <color=#FFD97D>{TttTextSanitizer.SanitizeRichText(summary.NextArenaName, 40)}</color>";
+                    $"<color=#EADBC0><b>Next Arena:</b></color> <color=#FFE082>{TttTextSanitizer.SanitizeRichText(summary.NextArenaName, 40)}</color>";
             }
         }
 
@@ -614,7 +616,9 @@ namespace ValheimTTT.UI
             DestroyTex(ref _btnTex);
             DestroyTex(ref _btnHoverTex);
             DestroyTex(ref _btnActiveTex);
+            DestroyTex(ref _btnActiveHoverTex);
             DestroyTex(ref _goldBorderTex);
+            DestroyTex(ref _bronzeRuleTex);
         }
 
         private static void DestroyTex(ref Texture2D? tex)
@@ -732,32 +736,6 @@ namespace ValheimTTT.UI
             UnicastRpcBus.SendModeVoteToServer(index);
         }
 
-        private static Texture2D MakeTex(Color c)
-        {
-            var tex = new Texture2D(1, 1);
-            tex.SetPixel(0, 0, c);
-            tex.Apply();
-            return tex;
-        }
-
-        private static Texture2D MakeBorderedTex(Color fill, Color border)
-        {
-            var tex = new Texture2D(3, 3, TextureFormat.RGBA32, mipChain: false)
-            {
-                filterMode = FilterMode.Point,
-                wrapMode = TextureWrapMode.Clamp
-            };
-            for (int y = 0; y < 3; y++)
-            {
-                for (int x = 0; x < 3; x++)
-                {
-                    tex.SetPixel(x, y, (x == 1 && y == 1) ? fill : border);
-                }
-            }
-            tex.Apply(updateMipmaps: false, makeNoLongerReadable: true);
-            return tex;
-        }
-
         private void EnsureStyles()
         {
             if (_panelStyle != null)
@@ -765,23 +743,25 @@ namespace ValheimTTT.UI
                 return;
             }
 
-            // Weathered Valheim Dark Oak + Hammered Gold + Parchment palette
-            Color primaryOak = new Color(0.129f, 0.086f, 0.055f, 0.96f);     // #21160E
-            Color secondaryOak = new Color(0.169f, 0.114f, 0.075f, 0.94f);   // #2B1D13
-            Color hoverOak = new Color(0.231f, 0.157f, 0.102f, 0.96f);       // #3B281A
-            Color activeOak = new Color(0.290f, 0.200f, 0.114f, 0.98f);      // #4A331D
-            Color goldBorder = new Color(0.784f, 0.608f, 0.235f, 0.92f);     // #C89B3C
-            Color goldSubtle = new Color(0.784f, 0.608f, 0.235f, 0.48f);     // #C89B3C soft
-            Color goldBright = new Color(1.0f, 0.851f, 0.490f, 1f);          // #FFD97D
-            Color parchment = new Color(0.949f, 0.894f, 0.776f, 1f);         // #F2E4C6
-            Color mutedParchment = new Color(0.784f, 0.714f, 0.588f, 1f);    // #C8B696
+            // High-Contrast Obsidian-Oak UI Theme
+            Color panelBg = TttObsidianOakTheme.PanelBackground;          // #0D0906 @ 98.5%
+            Color cardWell = TttObsidianOakTheme.CardWellBackground;      // #16100B
+            Color neutralBtn = TttObsidianOakTheme.NeutralButtonBackground;
+            Color neutralHover = TttObsidianOakTheme.NeutralButtonHoverBackground;
+            Color bronzeBorder = TttObsidianOakTheme.BronzeBorder;        // #A67C37
+            Color outerGold = TttObsidianOakTheme.OuterGoldBorder;        // #FFE082
+            Color primaryText = TttObsidianOakTheme.PrimaryText;          // #FFFDF7
+            Color subtext = TttObsidianOakTheme.SubtextParchment;         // #EADBC0
+            Color whiteText = TttObsidianOakTheme.PureWhiteText;          // #FFFFFF
 
-            _bgTex = MakeTex(primaryOak);
-            _goldBorderTex = MakeTex(goldBorder);
-            _cardTex = MakeBorderedTex(secondaryOak, goldSubtle);
-            _btnTex = MakeBorderedTex(secondaryOak, goldSubtle);
-            _btnHoverTex = MakeBorderedTex(hoverOak, goldBorder);
-            _btnActiveTex = MakeBorderedTex(activeOak, goldBright);
+            _bgTex = TttObsidianOakTheme.CreateSolidTexture(panelBg);
+            _goldBorderTex = TttObsidianOakTheme.CreateSolidTexture(outerGold);
+            _bronzeRuleTex = TttObsidianOakTheme.CreateSolidTexture(bronzeBorder);
+            _cardTex = TttObsidianOakTheme.CreateBorderedTexture(cardWell, bronzeBorder);
+            _btnTex = TttObsidianOakTheme.CreateBorderedTexture(neutralBtn, bronzeBorder);
+            _btnHoverTex = TttObsidianOakTheme.CreateBorderedTexture(neutralHover, outerGold);
+            _btnActiveTex = TttObsidianOakTheme.CreateBorderedTexture(TttObsidianOakTheme.AmberGoldButton, outerGold);
+            _btnActiveHoverTex = TttObsidianOakTheme.CreateBorderedTexture(TttObsidianOakTheme.AmberGoldButtonHover, outerGold);
 
             _panelStyle = new GUIStyle(GUI.skin.box)
             {
@@ -802,7 +782,7 @@ namespace ValheimTTT.UI
                 fontStyle = FontStyle.Bold,
                 richText = true,
                 alignment = TextAnchor.MiddleCenter,
-                normal = { textColor = goldBright }
+                normal = { textColor = outerGold }
             };
 
             _subHeaderStyle = new GUIStyle(GUI.skin.label)
@@ -811,7 +791,7 @@ namespace ValheimTTT.UI
                 fontStyle = FontStyle.Bold,
                 richText = true,
                 alignment = TextAnchor.MiddleCenter,
-                normal = { textColor = mutedParchment }
+                normal = { textColor = subtext }
             };
 
             _colHeaderStyle = new GUIStyle(GUI.skin.label)
@@ -819,14 +799,14 @@ namespace ValheimTTT.UI
                 fontSize = 14,
                 fontStyle = FontStyle.Bold,
                 richText = true,
-                normal = { textColor = goldBright }
+                normal = { textColor = outerGold }
             };
 
             _rowStyle = new GUIStyle(GUI.skin.label)
             {
                 fontSize = 14,
                 richText = true,
-                normal = { textColor = parchment }
+                normal = { textColor = primaryText }
             };
 
             _buttonStyle = new GUIStyle(GUI.skin.button)
@@ -835,8 +815,8 @@ namespace ValheimTTT.UI
                 fontStyle = FontStyle.Bold,
                 richText = true,
                 border = new RectOffset(1, 1, 1, 1),
-                normal = { background = _btnTex, textColor = parchment },
-                hover = { background = _btnHoverTex, textColor = goldBright }
+                normal = { background = _btnTex, textColor = primaryText },
+                hover = { background = _btnHoverTex, textColor = whiteText }
             };
 
             _activeButtonStyle = new GUIStyle(GUI.skin.button)
@@ -845,27 +825,20 @@ namespace ValheimTTT.UI
                 fontStyle = FontStyle.Bold,
                 richText = true,
                 border = new RectOffset(1, 1, 1, 1),
-                normal = { background = _btnActiveTex, textColor = goldBright },
-                hover = { background = _btnActiveTex, textColor = goldBright }
+                normal = { background = _btnActiveTex, textColor = whiteText },
+                hover = { background = _btnActiveHoverTex, textColor = whiteText }
             };
         }
 
         private void DrawHammeredGoldFrame(Rect rect, float thickness)
         {
-            if (_goldBorderTex == null)
-            {
-                return;
-            }
-
-            GUI.DrawTexture(new Rect(rect.x, rect.y, rect.width, thickness), _goldBorderTex);
-            GUI.DrawTexture(new Rect(rect.x, rect.yMax - thickness, rect.width, thickness), _goldBorderTex);
-            GUI.DrawTexture(new Rect(rect.x, rect.y, thickness, rect.height), _goldBorderTex);
-            GUI.DrawTexture(new Rect(rect.xMax - thickness, rect.y, thickness, rect.height), _goldBorderTex);
+            TttObsidianOakTheme.DrawBorderFrame(rect, thickness, _goldBorderTex);
         }
 
-        private void DrawGoldDivider(float alpha = 0.50f)
+        private void DrawGoldDivider(float alpha = 0.85f)
         {
-            if (_goldBorderTex == null)
+            Texture2D? ruleTex = _bronzeRuleTex ?? _goldBorderTex;
+            if (ruleTex == null)
             {
                 return;
             }
@@ -873,7 +846,7 @@ namespace ValheimTTT.UI
             Rect r = GUILayoutUtility.GetRect(1f, 1.5f, GUILayout.ExpandWidth(true));
             Color prev = GUI.color;
             GUI.color = new Color(1f, 1f, 1f, alpha);
-            GUI.DrawTexture(r, _goldBorderTex);
+            GUI.DrawTexture(r, ruleTex);
             GUI.color = prev;
         }
 
@@ -925,7 +898,7 @@ namespace ValheimTTT.UI
             if (_lastLiveHeaderPhase != _phase || string.IsNullOrEmpty(_cachedLiveHeaderLine))
             {
                 _lastLiveHeaderPhase = _phase;
-                _cachedLiveHeaderLine = $"<color=#F2E4C6><b>ValheimTTT Scoreboard</b></color>   —   <color=#FFD97D>{_phase}</color>";
+                _cachedLiveHeaderLine = $"<color=#FFFDF7><b>ValheimTTT Scoreboard</b></color>   —   <color=#FFE082>{_phase}</color>";
             }
 
             GUILayout.BeginHorizontal();
@@ -1065,7 +1038,7 @@ namespace ValheimTTT.UI
             }
             else
             {
-                GUILayout.Label("<color=#C8B696>• No major round events recorded.</color>", _rowStyle);
+                GUILayout.Label("<color=#EADBC0>• No major round events recorded.</color>", _rowStyle);
             }
             GUILayout.EndScrollView();
 
@@ -1227,7 +1200,7 @@ namespace ValheimTTT.UI
                 return FormatRoleColor(row.RevealedRole);
             }
 
-            return "<color=#C8B696>Unknown</color>";
+            return "<color=#EADBC0>Unknown</color>";
         }
 
         private static string FormatRoleColor(TttRole role)

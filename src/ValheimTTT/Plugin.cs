@@ -1514,6 +1514,7 @@ namespace ValheimTTT
                     Instance?.TickClientVoiceReachabilityHud(Time.deltaTime);
                     TttMusicController.UpdateMusic(Time.deltaTime);
                     TttTacticalRadar.UpdateRadar(Time.deltaTime);
+                    GroundedWorldProtectionPatches.ClearFreezingAndColdQuietly(Player.m_localPlayer);
                 }
             }
         }

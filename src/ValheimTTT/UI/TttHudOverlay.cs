@@ -1723,25 +1723,18 @@ namespace ValheimTTT.UI
                 return;
             }
 
-            // UI Skin B — Weathered Valheim Dark-Oak, Hammered Gold & Parchment palette
-            _bgTex = new Texture2D(1, 1);
-            _bgTex.SetPixel(0, 0, new Color(0.133f, 0.090f, 0.059f, 0.90f)); // #22170F Dark-Oak
-            _bgTex.Apply();
-
-            _oakInsetTex = new Texture2D(1, 1);
-            _oakInsetTex.SetPixel(0, 0, new Color(0.169f, 0.114f, 0.075f, 0.92f)); // #2B1D13 Inner Dark-Oak
-            _oakInsetTex.Apply();
-
-            _whiteTex = new Texture2D(1, 1);
-            _whiteTex.SetPixel(0, 0, Color.white);
-            _whiteTex.Apply();
-
+            // High-Contrast Obsidian-Oak UI Theme (#0D0906 @ 98.5%, #16100B wells, #A67C37 bronze, 2px #FFE082 outer gold)
+            _bgTex = TttObsidianOakTheme.CreateSolidTexture(TttObsidianOakTheme.PanelBackground);
+            _oakInsetTex = TttObsidianOakTheme.CreateBorderedTexture(
+                TttObsidianOakTheme.CardWellBackground,
+                TttObsidianOakTheme.BronzeBorder);
+            _whiteTex = TttObsidianOakTheme.CreateSolidTexture(Color.white);
             _eclipseVignetteTex = BuildEclipseVignetteTexture();
 
-            Color parchment = new Color(0.949f, 0.894f, 0.776f, 1f);        // #F2E4C6
-            Color mutedParchment = new Color(0.784f, 0.722f, 0.600f, 1f);   // #C8B899
-            Color hammeredGold = new Color(1.0f, 0.851f, 0.490f, 1f);       // #FFD97D
-            Color espressoShadow = new Color(0.078f, 0.051f, 0.031f, 0.95f);// #140D08
+            Color primaryText = TttObsidianOakTheme.PrimaryText;            // #FFFDF7
+            Color subtext = TttObsidianOakTheme.SubtextParchment;           // #EADBC0
+            Color brightGold = TttObsidianOakTheme.OuterGoldBorder;         // #FFE082
+            Color espressoShadow = TttObsidianOakTheme.EspressoShadow;
 
             _panelStyle = new GUIStyle(GUI.skin.box)
             {
@@ -1754,7 +1747,7 @@ namespace ValheimTTT.UI
                 fontSize = 16,
                 fontStyle = FontStyle.Bold,
                 richText = true,
-                normal = { textColor = parchment },
+                normal = { textColor = primaryText },
                 padding = new RectOffset(0, 0, 0, 0),
                 margin = new RectOffset(0, 0, 0, 0)
             };
@@ -1765,7 +1758,7 @@ namespace ValheimTTT.UI
                 fontStyle = FontStyle.Bold,
                 richText = true,
                 alignment = TextAnchor.MiddleRight,
-                normal = { textColor = hammeredGold },
+                normal = { textColor = brightGold },
                 padding = new RectOffset(0, 0, 0, 0),
                 margin = new RectOffset(0, 0, 0, 0)
             };
@@ -1774,7 +1767,7 @@ namespace ValheimTTT.UI
             {
                 fontSize = 12,
                 richText = true,
-                normal = { textColor = parchment },
+                normal = { textColor = primaryText },
                 padding = new RectOffset(0, 0, 0, 0),
                 margin = new RectOffset(0, 0, 0, 0)
             };
@@ -1783,7 +1776,7 @@ namespace ValheimTTT.UI
             {
                 fontSize = 11,
                 richText = true,
-                normal = { textColor = parchment },
+                normal = { textColor = primaryText },
                 padding = new RectOffset(0, 0, 0, 0),
                 margin = new RectOffset(0, 0, 0, 0)
             };
@@ -1792,7 +1785,7 @@ namespace ValheimTTT.UI
             {
                 fontSize = 10,
                 richText = true,
-                normal = { textColor = mutedParchment },
+                normal = { textColor = subtext },
                 padding = new RectOffset(0, 0, 0, 0),
                 margin = new RectOffset(0, 0, 0, 0)
             };
@@ -1803,7 +1796,7 @@ namespace ValheimTTT.UI
                 fontStyle = FontStyle.Bold,
                 richText = true,
                 alignment = TextAnchor.MiddleLeft,
-                normal = { textColor = parchment },
+                normal = { textColor = primaryText },
                 padding = new RectOffset(0, 0, 0, 0)
             };
 
@@ -1813,7 +1806,7 @@ namespace ValheimTTT.UI
                 fontStyle = FontStyle.Bold,
                 richText = false,
                 alignment = TextAnchor.MiddleLeft,
-                normal = { textColor = parchment },
+                normal = { textColor = primaryText },
                 padding = new RectOffset(0, 0, 0, 0)
             };
 
@@ -1823,7 +1816,7 @@ namespace ValheimTTT.UI
                 fontStyle = FontStyle.Bold,
                 richText = true,
                 alignment = TextAnchor.MiddleCenter,
-                normal = { textColor = hammeredGold }
+                normal = { textColor = brightGold }
             };
 
             _bannerSubStyle = new GUIStyle(GUI.skin.label)
@@ -1831,7 +1824,7 @@ namespace ValheimTTT.UI
                 fontSize = 16,
                 richText = true,
                 alignment = TextAnchor.MiddleCenter,
-                normal = { textColor = parchment }
+                normal = { textColor = primaryText }
             };
 
             _bannerCueStyle = new GUIStyle(GUI.skin.label)
@@ -1841,7 +1834,7 @@ namespace ValheimTTT.UI
                 richText = false,
                 wordWrap = true,
                 alignment = TextAnchor.MiddleCenter,
-                normal = { textColor = hammeredGold }
+                normal = { textColor = brightGold }
             };
 
             // Transparent gold drop-shadowed styles (no opaque grey boxes — 90%+ unobstructed Valheim!)
@@ -1851,7 +1844,7 @@ namespace ValheimTTT.UI
                 fontStyle = FontStyle.Bold,
                 richText = true,
                 alignment = TextAnchor.MiddleCenter,
-                normal = { background = null, textColor = hammeredGold },
+                normal = { background = null, textColor = brightGold },
                 padding = new RectOffset(6, 6, 4, 4)
             };
 
@@ -1867,7 +1860,7 @@ namespace ValheimTTT.UI
                 fontStyle = FontStyle.Bold,
                 richText = true,
                 alignment = TextAnchor.MiddleCenter,
-                normal = { textColor = parchment }
+                normal = { textColor = primaryText }
             };
 
             _contextBarStyle = new GUIStyle(GUI.skin.label)
@@ -1876,7 +1869,7 @@ namespace ValheimTTT.UI
                 fontStyle = FontStyle.Bold,
                 richText = true,
                 alignment = TextAnchor.MiddleCenter,
-                normal = { background = null, textColor = hammeredGold },
+                normal = { background = null, textColor = brightGold },
                 padding = new RectOffset(6, 6, 4, 4)
             };
 
@@ -1892,7 +1885,7 @@ namespace ValheimTTT.UI
                 fontStyle = FontStyle.Bold,
                 richText = true,
                 alignment = TextAnchor.MiddleCenter,
-                normal = { background = null, textColor = hammeredGold },
+                normal = { background = null, textColor = brightGold },
                 padding = new RectOffset(8, 8, 5, 5)
             };
 
@@ -2056,6 +2049,11 @@ namespace ValheimTTT.UI
 
             if (!IsEnabled)
             {
+                if (Menu.IsVisible() || IsPartyHubLoaded())
+                {
+                    return;
+                }
+
                 EnsureStyles();
                 if (Event.current != null && Event.current.type == EventType.Repaint)
                 {
@@ -2072,7 +2070,8 @@ namespace ValheimTTT.UI
                 return;
             }
 
-            if (Hud.instance != null && Hud.IsPieceSelectionVisible())
+            // Suppress transient HUD banners & overlays cleanly whenever the Escape menu or build wheel is visible.
+            if (Menu.IsVisible() || (Hud.instance != null && Hud.IsPieceSelectionVisible()))
             {
                 return;
             }
@@ -2115,9 +2114,38 @@ namespace ValheimTTT.UI
             return TttSessionGate.IsOtherPartyModActive(out _);
         }
 
+        private static bool IsPartyHubLoaded()
+        {
+            try
+            {
+                return BepInEx.Bootstrap.Chainloader.PluginInfos != null &&
+                       BepInEx.Bootstrap.Chainloader.PluginInfos.ContainsKey("com.nharder.valheimpartyhub");
+            }
+            catch
+            {
+                return false;
+            }
+        }
+
+        internal static bool ShouldShowDormantWorldHintCore(
+            bool isHostMenuOpen,
+            bool isOtherPartyModActive,
+            bool isPartyHubLoaded,
+            bool isEscapeMenuVisible)
+        {
+            return !isHostMenuOpen &&
+                   !isOtherPartyModActive &&
+                   !isPartyHubLoaded &&
+                   !isEscapeMenuVisible;
+        }
+
         private void DrawDormantWorldHint(float virtualWidth)
         {
-            if (TttHostMenuModal.IsOpen || IsPropHuntSessionActive())
+            if (!ShouldShowDormantWorldHintCore(
+                    TttHostMenuModal.IsOpen,
+                    IsPropHuntSessionActive(),
+                    IsPartyHubLoaded(),
+                    Menu.IsVisible()))
             {
                 return;
             }
@@ -2144,7 +2172,7 @@ namespace ValheimTTT.UI
                 _lastDormantHintKeybindRev = _keybindRevision;
                 string hostKey = TttConfig.Instance?.HostMenuKeyLabel ?? "F6";
                 _cachedDormantHintText =
-                    $"<color=#F2E4C6>ValheimTTT dormant — Press <color=#FFD97D><b>[{hostKey}]</b></color> or type <color=#FFD97D><b>/ttt enable</b></color> to start TTT</color>";
+                    $"<color=#FFFDF7>ValheimTTT dormant — Press <color=#FFE082><b>[{hostKey}]</b></color> or type <color=#FFE082><b>/ttt enable</b></color> to start TTT</color>";
             }
 
             float w = Mathf.Min(580f, virtualWidth - 40f);
@@ -2174,7 +2202,7 @@ namespace ValheimTTT.UI
                 _lastWaitBannerKeybindRev = _keybindRevision;
                 string hostKey = TttConfig.Instance?.HostMenuKeyLabel ?? "F6";
                 _cachedWaitBannerText =
-                    $"<color=#FFD97D><b>WAITING IN SKY LOBBY ({players} / {minPlayers})</b></color> <color=#F2E4C6>— Press</color> <color=#FFD97D><b>[{hostKey}] Host Setup</b></color> <color=#F2E4C6>to Add Bots, Pick Mode, or Start</color>";
+                    $"<color=#FFE082><b>WAITING IN SKY LOBBY ({players} / {minPlayers})</b></color> <color=#FFFDF7>— Press</color> <color=#FFE082><b>[{hostKey}] Host Setup</b></color> <color=#FFFDF7>to Add Bots, Pick Mode, or Start</color>";
             }
 
             float w = Mathf.Min(820f, virtualWidth - 36f);
@@ -2193,7 +2221,7 @@ namespace ValheimTTT.UI
             string? banner = null;
             if (_role == TttRole.Phantom)
             {
-                banner = "<color=#C5A3FF><b>HAUNTING YOUR KILLER</b></color> <color=#F2E4C6>— You will <b>REVIVE at 50 HP</b> if they die before your corpse is burned!</color>";
+                banner = "<color=#C5A3FF><b>HAUNTING YOUR KILLER</b></color> <color=#FFFDF7>— You will <b>REVIVE at 50 HP</b> if they die before your corpse is burned!</color>";
             }
             else if (_roundState.ActiveMode == TttGameMode.Infection && _role == TttRole.Innocent)
             {
@@ -2262,8 +2290,8 @@ namespace ValheimTTT.UI
                 _lastEclipseBannerTrigger = _eclipseTriggeredBy;
                 string triggerSuffix = string.IsNullOrEmpty(_eclipseTriggeredBy)
                     ? string.Empty
-                    : $"  <color=#F2E4C6>({_eclipseTriggeredBy})</color>";
-                _cachedEclipseBannerText = $"<color=#FFD97D><b>FENRIR ECLIPSE BLACKOUT — {secCeil}s</b></color>{triggerSuffix}";
+                    : $"  <color=#FFFDF7>({_eclipseTriggeredBy})</color>";
+                _cachedEclipseBannerText = $"<color=#FFE082><b>FENRIR ECLIPSE BLACKOUT — {secCeil}s</b></color>{triggerSuffix}";
             }
             DrawDropShadowedBannerText(
                 rect,
@@ -2298,7 +2326,7 @@ namespace ValheimTTT.UI
             {
                 _lastCinderStormBannerSec = secCeil;
                 _cachedCinderStormBannerText =
-                    $"<color=#FFD97D><b>ASHLANDS CINDER STORM — {secCeil}s</b></color> <color=#FF8855>| SEEK ROOF COVER</color>";
+                    $"<color=#FFE082><b>ASHLANDS CINDER STORM — {secCeil}s</b></color> <color=#FF8855>| SEEK ROOF COVER</color>";
             }
 
             float w = Mathf.Min(600f, virtualWidth - 40f);
@@ -2345,7 +2373,7 @@ namespace ValheimTTT.UI
             {
                 _lastRavenFogBannerSec = secCeil;
                 _cachedRavenFogBannerText =
-                    $"<color=#FFD97D><b>ODIN'S RAVEN FOG — {secCeil}s</b></color> <color=#F2E4C6>| VISIBILITY DROPS</color>";
+                    $"<color=#FFE082><b>ODIN'S RAVEN FOG — {secCeil}s</b></color> <color=#FFFDF7>| VISIBILITY DROPS</color>";
             }
 
             float w = Mathf.Min(640f, virtualWidth - 40f);
@@ -2386,7 +2414,7 @@ namespace ValheimTTT.UI
             {
                 _lastRavenScoutBannerSec = secCeil;
                 _cachedRavenScoutBannerText =
-                    $"<color=#FFD97D><b>ODIN'S RAVEN SCOUT — {secCeil}s</b></color> <color=#F2E4C6>| RMB / ESC Return</color>";
+                    $"<color=#FFE082><b>ODIN'S RAVEN SCOUT — {secCeil}s</b></color> <color=#FFFDF7>| RMB / ESC Return</color>";
             }
 
             float w = Mathf.Min(560f, virtualWidth - 40f);
@@ -2548,7 +2576,7 @@ namespace ValheimTTT.UI
             if (showShopCredits && (_lastCreditsPill != _credits || string.IsNullOrEmpty(_cachedCreditsPill)))
             {
                 _lastCreditsPill = _credits;
-                _cachedCreditsPill = $"<color=#FFD97D><b>{_credits} CR</b></color>";
+                _cachedCreditsPill = $"<color=#FFE082><b>{_credits} CR</b></color>";
             }
 
             showMurderShards = _roundState.ActiveMode == TttGameMode.Murder &&
@@ -2558,7 +2586,7 @@ namespace ValheimTTT.UI
             {
                 _lastShardsCollected = _shardsCollected;
                 _lastShardsRequired = _shardsRequired;
-                _cachedShardsLine = $"<color=#FFD97D><b>Rune Shards: {_shardsCollected} / {_shardsRequired}</b></color>";
+                _cachedShardsLine = $"<color=#FFE082><b>Rune Shards: {_shardsCollected} / {_shardsRequired}</b></color>";
             }
 
             showDnaLine = !showMurderShards && !string.IsNullOrEmpty(_dnaStatus) && Time.unscaledTime <= _dnaStatusUntilTime;
@@ -2568,7 +2596,7 @@ namespace ValheimTTT.UI
             if (showVoiceLine && (!string.Equals(_lastVoiceLineRaw, _voiceStatus, StringComparison.Ordinal) || string.IsNullOrEmpty(_cachedVoiceLine)))
             {
                 _lastVoiceLineRaw = _voiceStatus;
-                _cachedVoiceLine = $"<color=#C8B899>Voice:</color> {FormatVoiceStatusColored(_voiceStatus)}";
+                _cachedVoiceLine = $"<color=#EADBC0>Voice:</color> {FormatVoiceStatusColored(_voiceStatus)}";
             }
         }
 
@@ -2587,9 +2615,9 @@ namespace ValheimTTT.UI
             float x = 18f;
             float y = virtualHeight - height - 18f;
             Rect outerRect = new Rect(x, y, width, height);
-            Color trimColor = ResolveRoleTrimColor(_roundState.LocalIsDead, _role);
+            Color roleAccentColor = ResolveRoleTrimColor(_roundState.LocalIsDead, _role);
 
-            // Outer weathered Dark-Oak fill (#22170F) + inner subtle dark wood inset (#2B1D13) + 2px hammered metallic trim border
+            // High-Contrast Obsidian-Oak panel (#0D0906 @ 98.5%) + recessed #16100B well with #A67C37 bronze border + 2px #FFE082 bright gold outer frame
             if (_bgTex != null)
             {
                 GUI.DrawTexture(outerRect, _bgTex);
@@ -2598,7 +2626,8 @@ namespace ValheimTTT.UI
             {
                 GUI.DrawTexture(new Rect(x + 4f, y + 4f, width - 8f, height - 8f), _oakInsetTex);
             }
-            DrawBorderRect(outerRect, 2f, trimColor);
+            DrawBorderRect(new Rect(x + 4f, y + 4f, width - 8f, height - 8f), 1f, TttObsidianOakTheme.BronzeBorder);
+            DrawBorderRect(outerRect, 2f, TttObsidianOakTheme.OuterGoldBorder);
 
             GUILayout.BeginArea(new Rect(x + 11f, y + 8f, width - 22f, height - 16f));
 
@@ -2609,19 +2638,19 @@ namespace ValheimTTT.UI
             GUILayout.Label(_cachedHeaderTimerLabel, _timerStyle, GUILayout.Height(21f));
             GUILayout.EndHorizontal();
 
-            // Thin hammered metallic rule separating crest title from vitals
+            // Thin role-accented rule separating crest title from vitals
             GUILayout.Space(4f);
-            Rect sepRect = GUILayoutUtility.GetRect(width - 22f, 1f);
+            Rect sepRect = GUILayoutUtility.GetRect(width - 22f, 1.5f);
             if (_whiteTex != null)
             {
                 Color prevSep = GUI.color;
-                GUI.color = new Color(trimColor.r, trimColor.g, trimColor.b, 0.55f);
+                GUI.color = new Color(roleAccentColor.r, roleAccentColor.g, roleAccentColor.b, 0.85f);
                 GUI.DrawTexture(sepRect, _whiteTex);
                 GUI.color = prevSep;
             }
             GUILayout.Space(6f);
 
-            // Row 2: Compact HP Bar + Parchment HP/Stamina readout (+ Credits when relevant)
+            // Row 2: Compact HP Bar + Warm-White HP/Stamina readout (+ Credits when relevant)
             Player local = Player.m_localPlayer;
             float hpClamped = Mathf.Clamp(local.GetHealth(), 0f, CombatMath.NormalizedHp);
             float stamClamped = Mathf.Clamp(local.GetStamina(), 0f, CombatMath.NormalizedStamina);
@@ -2631,8 +2660,8 @@ namespace ValheimTTT.UI
             {
                 _lastHpInt = hpInt;
                 _lastStamInt = stamInt;
-                _cachedHpReadout = $"<b>{hpInt}</b> <color=#C8B899>HP</color>";
-                _cachedStamReadout = $"<color=#C8B899>STM</color> <b>{stamInt}</b>";
+                _cachedHpReadout = $"<b>{hpInt}</b> <color=#EADBC0>HP</color>";
+                _cachedStamReadout = $"<color=#EADBC0>STM</color> <b>{stamInt}</b>";
             }
 
             GUILayout.BeginHorizontal();
@@ -2641,7 +2670,7 @@ namespace ValheimTTT.UI
             if (_whiteTex != null)
             {
                 Color prevBar = GUI.color;
-                GUI.color = new Color(0.078f, 0.051f, 0.031f, 0.94f); // #140D08 trough
+                GUI.color = TttObsidianOakTheme.PanelBackground; // #0D0906 trough
                 GUI.DrawTexture(barRect, _whiteTex);
 
                 float hpFrac = Mathf.Clamp01(hpClamped / CombatMath.NormalizedHp);
@@ -2649,13 +2678,13 @@ namespace ValheimTTT.UI
                 if (fillW > 0.5f)
                 {
                     GUI.color = hpFrac <= 0.30f
-                        ? new Color(0.86f, 0.24f, 0.18f, 0.98f)
-                        : new Color(0.76f, 0.27f, 0.21f, 0.96f);
+                        ? new Color(0.92f, 0.24f, 0.20f, 1f)
+                        : TttObsidianOakTheme.BloodCrimsonButton;
                     GUI.DrawTexture(new Rect(barRect.x + 1f, barRect.y + 1f, fillW, barRect.height - 2f), _whiteTex);
                 }
 
                 GUI.color = prevBar;
-                DrawBorderRect(barRect, 1f, new Color(0.784f, 0.608f, 0.235f, 0.62f));
+                DrawBorderRect(barRect, 1f, TttObsidianOakTheme.BronzeBorder);
             }
             GUILayout.Space(8f);
             GUILayout.Label(_cachedHpReadout, _bodyStyle, GUILayout.Width(56f), GUILayout.Height(18f));
@@ -2691,7 +2720,7 @@ namespace ValheimTTT.UI
                 GUILayout.Label(_cachedVoiceLine, _smallStyle, GUILayout.Height(15f));
             }
 
-            // Row 5: Compact Single-Line Keybind Footer in Muted Parchment (#C8B899)
+            // Row 5: Compact Single-Line Keybind Footer in Crisp Parchment (#EADBC0)
             bool radioEnabled = TttEffectiveConfig.Current.TraitorRadioEnabled;
             if (_lastKeybindRole != _role ||
                 _lastKeybindMode != _roundState.ActiveMode ||
@@ -2793,7 +2822,7 @@ namespace ValheimTTT.UI
 
             Rect stripRect = new Rect(x, y, stripW, stripH);
             GUI.DrawTexture(stripRect, _bgTex);
-            DrawBorderRect(stripRect, 1f, new Color(0.784f, 0.608f, 0.235f, 0.72f));
+            DrawBorderRect(stripRect, 1f, TttObsidianOakTheme.BronzeBorder);
 
             float cursorX = x + 6f;
             float iconY = y + (stripH - iconSize) * 0.5f;
@@ -2837,7 +2866,7 @@ namespace ValheimTTT.UI
 
             Rect legendRect = new Rect(x, y, stripW, stripH);
             GUI.DrawTexture(legendRect, _bgTex);
-            DrawBorderRect(legendRect, 1f, new Color(0.784f, 0.608f, 0.235f, 0.65f));
+            DrawBorderRect(legendRect, 1f, TttObsidianOakTheme.BronzeBorder);
 
             float cursorX = x + 6f;
             float iconY = y + (stripH - iconSize) * 0.5f;
@@ -2920,12 +2949,12 @@ namespace ValheimTTT.UI
                         _ => string.Empty
                     };
                     _cachedSpecLine =
-                        $"<color=#FFD97D><b>SPECTATING</b></color> <color=#F2E4C6>[ORBIT: <b>{safeName}</b>{roleSuffix} (<color={hex}>{bracketLabel}</color>)] — WASD/Space/Ctrl Fly | Shift Boost | LMB/RMB Orbit | E Inspect</color>";
+                        $"<color=#FFE082><b>SPECTATING</b></color> <color=#FFFDF7>[ORBIT: <b>{safeName}</b>{roleSuffix} (<color={hex}>{bracketLabel}</color>)] — WASD/Space/Ctrl Fly | Shift Boost | LMB/RMB Orbit | E Inspect</color>";
                 }
                 else
                 {
                     _cachedSpecLine =
-                        "<color=#FFD97D><b>SPECTATING</b></color> <color=#F2E4C6>[FREE CAM] — WASD/Space/Ctrl Fly | Shift Boost | LMB/RMB Orbit | E Inspect Corpse</color>";
+                        "<color=#FFE082><b>SPECTATING</b></color> <color=#FFFDF7>[FREE CAM] — WASD/Space/Ctrl Fly | Shift Boost | LMB/RMB Orbit | E Inspect Corpse</color>";
                 }
             }
 
@@ -3109,8 +3138,12 @@ namespace ValheimTTT.UI
             {
                 GUI.DrawTexture(new Rect(rect.x + 4f, rect.y + 4f, rect.width - 8f, rect.height - 8f), _oakInsetTex);
             }
-            Color trimColor = ResolveRoleTrimColor(isDead: false, _bannerRole);
-            DrawBorderRect(rect, 2f, new Color(trimColor.r, trimColor.g, trimColor.b, trimColor.a * alpha));
+            DrawBorderRect(
+                new Rect(rect.x + 4f, rect.y + 4f, rect.width - 8f, rect.height - 8f),
+                1f,
+                new Color(TttObsidianOakTheme.BronzeBorder.r, TttObsidianOakTheme.BronzeBorder.g, TttObsidianOakTheme.BronzeBorder.b, alpha));
+            Color outerGold = TttObsidianOakTheme.OuterGoldBorder;
+            DrawBorderRect(rect, 2f, new Color(outerGold.r, outerGold.g, outerGold.b, alpha));
 
             GUILayout.BeginArea(new Rect(rect.x + 12f, rect.y + 10f, rect.width - 24f, rect.height - 20f));
 

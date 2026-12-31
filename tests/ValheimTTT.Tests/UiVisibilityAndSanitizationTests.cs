@@ -186,5 +186,62 @@ namespace ValheimTTT.Tests
             Assert.Equal("TriggerThor", triggerHappy.WinnerName);
             Assert.Contains("65", triggerHappy.Detail);
         }
+
+        [Fact]
+        public void DormantWorldHint_SuppressedWhenPartyHubLoadedOrEscapeMenuVisible()
+        {
+            Assert.True(TttHudOverlay.ShouldShowDormantWorldHintCore(
+                isHostMenuOpen: false,
+                isOtherPartyModActive: false,
+                isPartyHubLoaded: false,
+                isEscapeMenuVisible: false));
+
+            Assert.False(TttHudOverlay.ShouldShowDormantWorldHintCore(
+                isHostMenuOpen: false,
+                isOtherPartyModActive: false,
+                isPartyHubLoaded: true,
+                isEscapeMenuVisible: false));
+
+            Assert.False(TttHudOverlay.ShouldShowDormantWorldHintCore(
+                isHostMenuOpen: false,
+                isOtherPartyModActive: false,
+                isPartyHubLoaded: false,
+                isEscapeMenuVisible: true));
+
+            Assert.False(TttHudOverlay.ShouldShowDormantWorldHintCore(
+                isHostMenuOpen: true,
+                isOtherPartyModActive: false,
+                isPartyHubLoaded: false,
+                isEscapeMenuVisible: false));
+
+            Assert.False(TttHudOverlay.ShouldShowDormantWorldHintCore(
+                isHostMenuOpen: false,
+                isOtherPartyModActive: true,
+                isPartyHubLoaded: false,
+                isEscapeMenuVisible: false));
+        }
+
+        [Fact]
+        public void TacticalRadar_FillsOuterCornersWithOpaqueObsidianOakMask_AndObsidianOakThemeMatchesSpec()
+        {
+            UnityEngine.Color32 expectedMask = new UnityEngine.Color32(14, 10, 7, 252);
+            Assert.Equal(expectedMask, TttTacticalRadar.OuterCornerMaskColor);
+            Assert.Equal(expectedMask, TttTacticalRadar.SampleBackgroundTemplatePixel(0, 0));
+            Assert.Equal(expectedMask, TttTacticalRadar.SampleBackgroundTemplatePixel(127, 0));
+            Assert.Equal(expectedMask, TttTacticalRadar.SampleBackgroundTemplatePixel(0, 127));
+            Assert.Equal(expectedMask, TttTacticalRadar.SampleBackgroundTemplatePixel(127, 127));
+
+            Assert.Equal(0.985f, TttObsidianOakTheme.PanelBackground.a, precision: 3);
+            Assert.Equal("#0D0906", TttObsidianOakTheme.PanelHex);
+            Assert.Equal("#16100B", TttObsidianOakTheme.CardWellHex);
+            Assert.Equal("#A67C37", TttObsidianOakTheme.BronzeBorderHex);
+            Assert.Equal("#FFE082", TttObsidianOakTheme.OuterGoldHex);
+            Assert.Equal("#FFFDF7", TttObsidianOakTheme.PrimaryTextHex);
+            Assert.Equal("#EADBC0", TttObsidianOakTheme.SubtextHex);
+            Assert.Equal("#C9831A", TttObsidianOakTheme.AmberGoldHex);
+            Assert.Equal("#1B733E", TttObsidianOakTheme.PineEmeraldHex);
+            Assert.Equal("#962424", TttObsidianOakTheme.BloodCrimsonHex);
+            Assert.Equal("#14110E", TttObsidianOakTheme.DisabledDarkHex);
+        }
     }
 }
