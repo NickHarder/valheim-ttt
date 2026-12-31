@@ -1725,9 +1725,7 @@ namespace ValheimTTT.UI
 
             // High-Contrast Obsidian-Oak UI Theme (#0D0906 @ 98.5%, #16100B wells, #A67C37 bronze, 2px #FFE082 outer gold)
             _bgTex = TttObsidianOakTheme.CreateSolidTexture(TttObsidianOakTheme.PanelBackground);
-            _oakInsetTex = TttObsidianOakTheme.CreateBorderedTexture(
-                TttObsidianOakTheme.CardWellBackground,
-                TttObsidianOakTheme.BronzeBorder);
+            _oakInsetTex = TttObsidianOakTheme.CreateSolidTexture(TttObsidianOakTheme.CardWellBackground);
             _whiteTex = TttObsidianOakTheme.CreateSolidTexture(Color.white);
             _eclipseVignetteTex = BuildEclipseVignetteTexture();
 
