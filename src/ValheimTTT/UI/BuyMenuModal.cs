@@ -25,6 +25,15 @@ namespace ValheimTTT.UI
         private static readonly Dictionary<string, int> LocalPurchaseCounts =
             new Dictionary<string, int>(StringComparer.Ordinal);
 
+        private static readonly Color PrimaryDarkOak = new Color(0.129f, 0.086f, 0.055f, 0.96f);   // #21160E
+        private static readonly Color SecondaryDarkOak = new Color(0.169f, 0.114f, 0.075f, 0.94f); // #2B1D13
+        private static readonly Color HoverDarkOak = new Color(0.231f, 0.157f, 0.102f, 0.96f);     // #3B281A
+        private static readonly Color DisabledDarkOak = new Color(0.102f, 0.067f, 0.043f, 0.78f);  // #1A110B
+        private static readonly Color ScrollRecessOak = new Color(0.098f, 0.063f, 0.039f, 0.78f);  // #19100A
+        private static readonly Color HammeredGold = new Color(0.784f, 0.608f, 0.235f, 0.95f);     // #C89B3C
+        private static readonly Color BrightGold = new Color(1.0f, 0.851f, 0.490f, 1f);            // #FFD97D
+        private static readonly Color ParchmentText = new Color(0.949f, 0.894f, 0.776f, 1f);       // #F2E4C6
+
         private static GameObject? _panel;
         private static TMP_Text? _headerText;
         private static Transform? _listContainer;
@@ -264,6 +273,48 @@ namespace ValheimTTT.UI
             }
         }
 
+        private static void AddBorderFrame(Transform parent, Color borderColor, float thickness)
+        {
+            CreateEdgeStrip(parent, "BorderTop", new Vector2(0f, 1f), new Vector2(1f, 1f), new Vector2(0f, -thickness), Vector2.zero, borderColor);
+            CreateEdgeStrip(parent, "BorderBottom", new Vector2(0f, 0f), new Vector2(1f, 0f), Vector2.zero, new Vector2(0f, thickness), borderColor);
+            CreateEdgeStrip(parent, "BorderLeft", new Vector2(0f, 0f), new Vector2(0f, 1f), Vector2.zero, new Vector2(thickness, 0f), borderColor);
+            CreateEdgeStrip(parent, "BorderRight", new Vector2(1f, 0f), new Vector2(1f, 1f), new Vector2(-thickness, 0f), Vector2.zero, borderColor);
+        }
+
+        private static void CreateEdgeStrip(
+            Transform parent,
+            string name,
+            Vector2 anchorMin,
+            Vector2 anchorMax,
+            Vector2 offsetMin,
+            Vector2 offsetMax,
+            Color color)
+        {
+            var go = new GameObject(name, typeof(RectTransform), typeof(Image));
+            go.transform.SetParent(parent, false);
+            var rt = go.GetComponent<RectTransform>();
+            rt.anchorMin = anchorMin;
+            rt.anchorMax = anchorMax;
+            rt.offsetMin = offsetMin;
+            rt.offsetMax = offsetMax;
+            var img = go.GetComponent<Image>();
+            img.color = color;
+            img.raycastTarget = false;
+        }
+
+        private static void ApplyOakButtonColors(Button btn, bool interactable)
+        {
+            var cb = btn.colors;
+            cb.colorMultiplier = 1f;
+            cb.fadeDuration = 0.08f;
+            cb.normalColor = interactable ? SecondaryDarkOak : DisabledDarkOak;
+            cb.highlightedColor = HoverDarkOak;
+            cb.pressedColor = PrimaryDarkOak;
+            cb.selectedColor = HoverDarkOak;
+            cb.disabledColor = DisabledDarkOak;
+            btn.colors = cb;
+        }
+
         private static void EnsurePanelBuilt()
         {
             if (_panel != null || GUIManager.CustomGUIFront == null)
@@ -281,6 +332,15 @@ namespace ValheimTTT.UI
                 draggable: false);
             _panel.name = "TTT_BuyMenuPanel";
 
+            var panelImg = _panel.GetComponent<Image>();
+            if (panelImg != null)
+            {
+                panelImg.sprite = null;
+                panelImg.color = PrimaryDarkOak;
+            }
+
+            AddBorderFrame(_panel.transform, HammeredGold, 2f);
+
             // Header
             var headerGo = new GameObject("Header", typeof(RectTransform));
             headerGo.transform.SetParent(_panel.transform, false);
@@ -288,14 +348,24 @@ namespace ValheimTTT.UI
             headerRt.anchorMin = new Vector2(0f, 1f);
             headerRt.anchorMax = new Vector2(1f, 1f);
             headerRt.pivot = new Vector2(0.5f, 1f);
-            headerRt.anchoredPosition = new Vector2(0f, -16f);
+            headerRt.anchoredPosition = new Vector2(0f, -14f);
             headerRt.sizeDelta = new Vector2(-40f, 44f);
 
             _headerText = headerGo.AddComponent<TextMeshProUGUI>();
             _headerText.alignment = TextAlignmentOptions.Center;
             _headerText.fontSize = 22f;
             _headerText.fontStyle = FontStyles.Bold;
-            _headerText.color = Color.white;
+            _headerText.color = ParchmentText;
+
+            // Thin hammered gold header rule
+            CreateEdgeStrip(
+                _panel.transform,
+                "HeaderRule",
+                new Vector2(0f, 1f),
+                new Vector2(1f, 1f),
+                new Vector2(22f, -61f),
+                new Vector2(-22f, -59.5f),
+                new Color(HammeredGold.r, HammeredGold.g, HammeredGold.b, 0.72f));
 
             // ScrollView wrapper so all 13 Traitor / 8 Detective items fit cleanly.
             var scrollGo = new GameObject("CatalogScrollView", typeof(RectTransform), typeof(ScrollRect), typeof(RectMask2D), typeof(Image));
@@ -307,7 +377,8 @@ namespace ValheimTTT.UI
             scrollRt.offsetMax = new Vector2(-20f, -68f);
 
             var scrollBg = scrollGo.GetComponent<Image>();
-            scrollBg.color = new Color(0.05f, 0.06f, 0.08f, 0.40f);
+            scrollBg.color = ScrollRecessOak;
+            AddBorderFrame(scrollGo.transform, new Color(HammeredGold.r, HammeredGold.g, HammeredGold.b, 0.42f), 1f);
 
             var scrollRect = scrollGo.GetComponent<ScrollRect>();
             scrollRect.horizontal = false;
@@ -367,11 +438,11 @@ namespace ValheimTTT.UI
             {
                 string roleTitle = _role switch
                 {
-                    TttRole.Traitor => "<color=#FF4C4C>TRAITOR</color>",
+                    TttRole.Traitor => "<color=#E05246>TRAITOR</color>",
                     TttRole.Jackal => "<color=#1CE8B5>JACKAL</color>",
-                    _ => "<color=#3B9EFF>DETECTIVE</color>"
+                    _ => "<color=#5AA8FF>DETECTIVE</color>"
                 };
-                _headerText.text = $"{roleTitle} EQUIPMENT SHOP  —  Credits: <color=#FFD24C>{_credits}</color>";
+                _headerText.text = $"{roleTitle} <color=#F2E4C6>EQUIPMENT SHOP  —  Credits:</color> <color=#FFD97D>{_credits}</color>";
             }
 
             IReadOnlyList<ShopItemDef> catalog = VikingArsenalFactory.GetShopCatalog();
@@ -448,14 +519,21 @@ namespace ValheimTTT.UI
                 le.preferredHeight = 64f;
 
                 var bg = row.GetComponent<Image>();
-                bg.color = canBuy
-                    ? new Color(0.16f, 0.18f, 0.22f, 0.92f)
-                    : new Color(0.10f, 0.10f, 0.12f, 0.65f);
+                bg.color = Color.white;
 
                 var btn = row.GetComponent<Button>();
+                btn.targetGraphic = bg;
                 btn.interactable = canBuy;
+                ApplyOakButtonColors(btn, canBuy);
                 string capturedId = item.ItemId;
                 btn.onClick.AddListener(() => OnPurchaseClicked(capturedId));
+
+                AddBorderFrame(
+                    row.transform,
+                    canBuy
+                        ? new Color(HammeredGold.r, HammeredGold.g, HammeredGold.b, 0.36f)
+                        : new Color(HammeredGold.r, HammeredGold.g, HammeredGold.b, 0.14f),
+                    1f);
 
                 // Role-coded left accent bar (Traitor crimson / Detective azure / Shared gold / Jackal teal)
                 var accentGo = new GameObject("RoleAccentBar", typeof(RectTransform), typeof(Image));
@@ -510,23 +588,23 @@ namespace ValheimTTT.UI
                 tmp.alignment = TextAlignmentOptions.MidlineLeft;
 
                 string costBadge = disabledByServerSetting
-                    ? "<color=#888888>[DISABLED]</color>"
+                    ? "<color=#8C7D66>[DISABLED]</color>"
                     : atLimit
-                        ? (effectiveMax == 1 ? "<color=#888888>[OWNED]</color>" : $"<color=#888888>[LIMIT {bought}/{effectiveMax}]</color>")
+                        ? (effectiveMax == 1 ? "<color=#8C7D66>[OWNED]</color>" : $"<color=#8C7D66>[LIMIT {bought}/{effectiveMax}]</color>")
                         : canAfford
-                            ? $"<color=#FFD24C>[{effectiveCost} CR]</color>"
-                            : $"<color=#888888>[{effectiveCost} CR]</color>";
+                            ? $"<color=#FFD97D>[{effectiveCost} CR]</color>"
+                            : $"<color=#8C7D66>[{effectiveCost} CR]</color>";
                 string typePill = item.IsPassiveFlag
-                    ? (canBuy ? "<color=#4CE8D8>[PASSIVE]</color>" : "<color=#668888>[PASSIVE]</color>")
-                    : (canBuy ? "<color=#FFAA44>[ACTIVE]</color>" : "<color=#887766>[ACTIVE]</color>");
+                    ? (canBuy ? "<color=#66DEC8>[PASSIVE]</color>" : "<color=#6E7E78>[PASSIVE]</color>")
+                    : (canBuy ? "<color=#E8AA54>[ACTIVE]</color>" : "<color=#8A745A>[ACTIVE]</color>");
                 string stockSuffix = (!disabledByServerSetting && !atLimit && effectiveMax > 1)
-                    ? $" <color=#99AABB>({bought}/{effectiveMax})</color>"
+                    ? $" <color=#C8B696>({bought}/{effectiveMax})</color>"
                     : string.Empty;
                 string invFullBadge = !disabledByServerSetting && blockedByInventory && !atLimit
-                    ? " <color=#FF4444><b>[INVENTORY FULL — Drop an item first]</b></color>"
+                    ? " <color=#E85548><b>[INVENTORY FULL — Drop an item first]</b></color>"
                     : string.Empty;
-                string titleColor = canBuy ? "#FFFFFF" : "#888888";
-                string descColor = canBuy ? "#CCCCCC" : "#777777";
+                string titleColor = canBuy ? "#F2E4C6" : "#8C7D66";
+                string descColor = canBuy ? "#C8B696" : "#6E614E";
                 string liveDesc = disabledBySabotageSetting
                     ? "Sabotage Events are disabled in server config."
                     : disabledByMeadHallSetting
@@ -547,9 +625,9 @@ namespace ValheimTTT.UI
 
             return item.Restriction switch
             {
-                ShopRoleRestriction.TraitorOnly => new Color(1.00f, 0.30f, 0.30f, 1f),      // #FF4C4C Traitor
-                ShopRoleRestriction.DetectiveOnly => new Color(0.23f, 0.62f, 1.00f, 1f),    // #3B9EFF Detective
-                _ => new Color(1.00f, 0.82f, 0.30f, 1f)                                     // #FFD24C Shared
+                ShopRoleRestriction.TraitorOnly => new Color(0.784f, 0.243f, 0.196f, 1f),   // #C83E32 Hammered Crimson
+                ShopRoleRestriction.DetectiveOnly => new Color(0.231f, 0.549f, 0.910f, 1f), // #3B8CE8 Hammered Sapphire
+                _ => HammeredGold                                                            // #C89B3C Hammered Gold
             };
         }
 
@@ -566,7 +644,8 @@ namespace ValheimTTT.UI
             var le = row.GetComponent<LayoutElement>();
             le.preferredHeight = 36f;
 
-            row.GetComponent<Image>().color = new Color(0.42f, 0.10f, 0.10f, 0.94f);
+            row.GetComponent<Image>().color = new Color(0.36f, 0.11f, 0.09f, 0.95f);
+            AddBorderFrame(row.transform, new Color(0.784f, 0.243f, 0.196f, 0.85f), 1f);
 
             var labelGo = new GameObject("WarningLabel", typeof(RectTransform));
             labelGo.transform.SetParent(row.transform, false);
@@ -581,7 +660,7 @@ namespace ValheimTTT.UI
             tmp.fontStyle = FontStyles.Bold;
             tmp.richText = true;
             tmp.alignment = TextAlignmentOptions.Center;
-            tmp.text = "<color=#FF5555>[INVENTORY FULL — Drop an item first]</color> <color=#DDDDDD>(Passive upgrades still work)</color>";
+            tmp.text = "<color=#FF6B5E>[INVENTORY FULL — Drop an item first]</color> <color=#F2E4C6>(Passive upgrades still work)</color>";
 
             _itemRows.Add(row);
         }
@@ -685,7 +764,8 @@ namespace ValheimTTT.UI
             le.preferredHeight = 46f;
 
             var rowBg = row.GetComponent<Image>();
-            rowBg.color = new Color(0.22f, 0.12f, 0.12f, 0.90f);
+            rowBg.color = SecondaryDarkOak;
+            AddBorderFrame(row.transform, new Color(HammeredGold.r, HammeredGold.g, HammeredGold.b, 0.45f), 1f);
 
             var labelGo = new GameObject("FuseLabel", typeof(RectTransform));
             labelGo.transform.SetParent(row.transform, false);
@@ -700,7 +780,8 @@ namespace ValheimTTT.UI
             fuseLabel.fontSize = 13f;
             fuseLabel.richText = true;
             fuseLabel.alignment = TextAlignmentOptions.MidlineLeft;
-            fuseLabel.text = $"<b>C4 Fuse:</b> <color=#FFD24C>{Mathf.RoundToInt(SelectedC4FuseSeconds)}s</color> <color=#AAAAAA>({Mathf.RoundToInt(minFuse)}-{Mathf.RoundToInt(maxFuse)}s)</color>";
+            fuseLabel.color = ParchmentText;
+            fuseLabel.text = $"<b>C4 Fuse:</b> <color=#FFD97D>{Mathf.RoundToInt(SelectedC4FuseSeconds)}s</color> <color=#C8B696>({Mathf.RoundToInt(minFuse)}-{Mathf.RoundToInt(maxFuse)}s)</color>";
 
             // Compact Slider
             var sliderGo = new GameObject("FuseSlider", typeof(RectTransform), typeof(Slider));
@@ -719,7 +800,7 @@ namespace ValheimTTT.UI
             trackRt.anchorMax = new Vector2(1f, 0.65f);
             trackRt.offsetMin = Vector2.zero;
             trackRt.offsetMax = Vector2.zero;
-            trackGo.GetComponent<Image>().color = new Color(0.10f, 0.10f, 0.12f, 0.95f);
+            trackGo.GetComponent<Image>().color = new Color(0.078f, 0.051f, 0.031f, 0.95f);
 
             var fillAreaGo = new GameObject("FillArea", typeof(RectTransform));
             fillAreaGo.transform.SetParent(sliderGo.transform, false);
@@ -736,7 +817,7 @@ namespace ValheimTTT.UI
             fillRt.anchorMax = Vector2.one;
             fillRt.offsetMin = Vector2.zero;
             fillRt.offsetMax = Vector2.zero;
-            fillGo.GetComponent<Image>().color = new Color(0.92f, 0.32f, 0.25f, 0.95f);
+            fillGo.GetComponent<Image>().color = new Color(0.784f, 0.243f, 0.196f, 0.95f);
 
             var handleAreaGo = new GameObject("HandleSlideArea", typeof(RectTransform));
             handleAreaGo.transform.SetParent(sliderGo.transform, false);
@@ -751,7 +832,7 @@ namespace ValheimTTT.UI
             var handleRt = handleGo.GetComponent<RectTransform>();
             handleRt.sizeDelta = new Vector2(14f, 20f);
             var handleImg = handleGo.GetComponent<Image>();
-            handleImg.color = new Color(1f, 0.84f, 0.32f, 1f);
+            handleImg.color = BrightGold;
 
             var slider = sliderGo.GetComponent<Slider>();
             slider.fillRect = fillRt;
@@ -766,7 +847,7 @@ namespace ValheimTTT.UI
             slider.onValueChanged.AddListener(val =>
             {
                 SelectedC4FuseSeconds = Mathf.Clamp(val, minFuse, maxFuse);
-                fuseLabel.text = $"<b>C4 Fuse:</b> <color=#FFD24C>{Mathf.RoundToInt(SelectedC4FuseSeconds)}s</color> <color=#AAAAAA>({Mathf.RoundToInt(minFuse)}-{Mathf.RoundToInt(maxFuse)}s)</color>";
+                fuseLabel.text = $"<b>C4 Fuse:</b> <color=#FFD97D>{Mathf.RoundToInt(SelectedC4FuseSeconds)}s</color> <color=#C8B696>({Mathf.RoundToInt(minFuse)}-{Mathf.RoundToInt(maxFuse)}s)</color>";
             });
 
             _itemRows.Add(row);
@@ -789,13 +870,14 @@ namespace ValheimTTT.UI
             le.preferredHeight = 52f;
 
             var bg = row.GetComponent<Image>();
-            bg.color = fogActive
-                ? new Color(0.14f, 0.16f, 0.22f, 0.78f)
-                : new Color(0.24f, 0.13f, 0.20f, 0.94f);
+            bg.color = Color.white;
 
             var btn = row.GetComponent<Button>();
+            btn.targetGraphic = bg;
             btn.interactable = !fogActive;
+            ApplyOakButtonColors(btn, !fogActive);
             btn.onClick.AddListener(OnTriggerRavenFogClicked);
+            AddBorderFrame(row.transform, new Color(HammeredGold.r, HammeredGold.g, HammeredGold.b, 0.45f), 1f);
 
             var accentGo = new GameObject("RoleAccentBar", typeof(RectTransform), typeof(Image));
             accentGo.transform.SetParent(row.transform, false);
@@ -806,7 +888,7 @@ namespace ValheimTTT.UI
             accentRt.anchoredPosition = Vector2.zero;
             accentRt.sizeDelta = new Vector2(5f, 0f);
             var accentImg = accentGo.GetComponent<Image>();
-            accentImg.color = new Color(0.68f, 0.52f, 1.0f, 1f);
+            accentImg.color = HammeredGold;
             accentImg.raycastTarget = false;
 
             var labelGo = new GameObject("Label", typeof(RectTransform));
@@ -822,9 +904,9 @@ namespace ValheimTTT.UI
             tmp.richText = true;
             tmp.alignment = TextAlignmentOptions.MidlineLeft;
             string statusPill = fogActive
-                ? $"<color=#99B8FF>[ACTIVE {remSec}s]</color>"
-                : "<color=#B68CFF>[SABOTAGE — FREE]</color>";
-            tmp.text = $"{statusPill} <color=#FFFFFF><b>Odin's Raven Fog Bank</b></color> <color=#AAAAAA>(or /ttt_fog)</color>\n<size=12><color=#CCCCCC>Unleash a 20s mist bank across the arena (60s round cooldown).</color></size>";
+                ? $"<color=#C8B696>[ACTIVE {remSec}s]</color>"
+                : "<color=#FFD97D>[SABOTAGE — FREE]</color>";
+            tmp.text = $"{statusPill} <color=#F2E4C6><b>Odin's Raven Fog Bank</b></color> <color=#C8B696>(or /ttt_fog)</color>\n<size=12><color=#C8B696>Unleash a 20s mist bank across the arena (60s round cooldown).</color></size>";
 
             _itemRows.Add(row);
         }
@@ -885,10 +967,13 @@ namespace ValheimTTT.UI
             rt.sizeDelta = size;
 
             var img = go.GetComponent<Image>();
-            img.color = new Color(0.24f, 0.24f, 0.28f, 0.95f);
+            img.color = Color.white;
 
             var btn = go.GetComponent<Button>();
+            btn.targetGraphic = img;
+            ApplyOakButtonColors(btn, interactable: true);
             btn.onClick.AddListener(() => onClick());
+            AddBorderFrame(go.transform, HammeredGold, 1f);
 
             var txtGo = new GameObject("Text", typeof(RectTransform));
             txtGo.transform.SetParent(go.transform, false);
@@ -900,9 +985,10 @@ namespace ValheimTTT.UI
 
             var tmp = txtGo.AddComponent<TextMeshProUGUI>();
             tmp.text = label;
-            tmp.fontSize = 16f;
+            tmp.fontSize = 15f;
+            tmp.fontStyle = FontStyles.Bold;
             tmp.alignment = TextAlignmentOptions.Center;
-            tmp.color = Color.white;
+            tmp.color = ParchmentText;
         }
 
         private void Awake()

@@ -64,14 +64,14 @@ namespace ValheimTTT.UI
         private static readonly Dictionary<string, string> PresetSummaries =
             new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase)
             {
-                ["Classic"] = "<color=#CCCCCC>Balanced Garry's Mod TTT defaults: Haste enabled, 1.0x damage, 2.0x headshots, Karma scaling active.</color>",
-                ["CasualParty"] = "<color=#CCCCCC>Relaxed friend-group rules: extra roles at 5+, free Detective armor, post-round PvP, prep all-talk, no Karma penalty.</color>",
-                ["CompetitiveHardcore"] = "<color=#CCCCCC>High-lethality competitive TTT: Detective-only corpse confirm, tighter Haste, 1.15x dmg / 2.25x HS, Karma auto-kick.</color>",
-                ["Chaos"] = "<color=#CCCCCC>Wild party rounds: frequent Chaos mutators, extra roles, faster pace, and amplified sandbox mayhem.</color>"
+                ["Classic"] = "<color=#C8B696>Balanced Garry's Mod TTT defaults: Haste enabled, 1.0x damage, 2.0x headshots, Karma scaling active.</color>",
+                ["CasualParty"] = "<color=#C8B696>Relaxed friend-group rules: extra roles at 5+, free Detective armor, post-round PvP, prep all-talk, no Karma penalty.</color>",
+                ["CompetitiveHardcore"] = "<color=#C8B696>High-lethality competitive TTT: Detective-only corpse confirm, tighter Haste, 1.15x dmg / 2.25x HS, Karma auto-kick.</color>",
+                ["Chaos"] = "<color=#C8B696>Wild party rounds: frequent Chaos mutators, extra roles, faster pace, and amplified sandbox mayhem.</color>"
             };
 
         private const string CustomPresetSummary =
-            "<color=#CCCCCC>Custom server ruleset configured via Live Balance Studio, /ttt config, or BepInEx config file.</color>";
+            "<color=#C8B696>Custom server ruleset configured via Live Balance Studio, /ttt config, or BepInEx config file.</color>";
 
         private static readonly (TttGameMode Mode, string CommandArg, string Label, string ActiveLabel)[] GameModeOptions =
         {
@@ -207,8 +207,8 @@ namespace ValheimTTT.UI
                 "Toggle Shadow Cloak [Disguiser key] to become nearly invisible beyond 4m while hunting Survivors.")
         };
 
-        private const string HeaderTitleActive = "<b>ValheimTTT Control Center</b>   <color=#4CFF4C>● TTT ACTIVE</color>";
-        private const string HeaderTitleDormant = "<b>ValheimTTT Control Center</b>   <color=#FFA64D>○ DORMANT (SURVIVAL)</color>";
+        private const string HeaderTitleActive = "<color=#FFD97D><b>ValheimTTT Control Center</b></color>   <color=#55E86A>● TTT ACTIVE</color>";
+        private const string HeaderTitleDormant = "<color=#FFD97D><b>ValheimTTT Control Center</b></color>   <color=#E8A44A>○ DORMANT (SURVIVAL)</color>";
 
         private static TttHostMenuModal? _instance;
         private static bool _isOpen;
@@ -317,9 +317,13 @@ namespace ValheimTTT.UI
         private Texture2D? _sectionTex;
         private Texture2D? _cardTex;
         private Texture2D? _btnTex;
+        private Texture2D? _btnHoverTex;
         private Texture2D? _btnActiveTex;
         private Texture2D? _btnEnableTex;
+        private Texture2D? _btnEnableHoverTex;
         private Texture2D? _btnDisableTex;
+        private Texture2D? _btnDisableHoverTex;
+        private Texture2D? _goldBorderTex;
 
         public static bool IsOpen => _isOpen;
         public static int LastEscapeConsumedFrame { get; private set; } = -100;
@@ -677,9 +681,13 @@ namespace ValheimTTT.UI
             DestroyTex(ref _sectionTex);
             DestroyTex(ref _cardTex);
             DestroyTex(ref _btnTex);
+            DestroyTex(ref _btnHoverTex);
             DestroyTex(ref _btnActiveTex);
             DestroyTex(ref _btnEnableTex);
+            DestroyTex(ref _btnEnableHoverTex);
             DestroyTex(ref _btnDisableTex);
+            DestroyTex(ref _btnDisableHoverTex);
+            DestroyTex(ref _goldBorderTex);
         }
 
         private static void DestroyTex(ref Texture2D? tex)
@@ -911,6 +919,24 @@ namespace ValheimTTT.UI
             return tex;
         }
 
+        private static Texture2D MakeBorderedTex(Color fill, Color border)
+        {
+            var tex = new Texture2D(3, 3, TextureFormat.RGBA32, mipChain: false)
+            {
+                filterMode = FilterMode.Point,
+                wrapMode = TextureWrapMode.Clamp
+            };
+            for (int y = 0; y < 3; y++)
+            {
+                for (int x = 0; x < 3; x++)
+                {
+                    tex.SetPixel(x, y, (x == 1 && y == 1) ? fill : border);
+                }
+            }
+            tex.Apply(updateMipmaps: false, makeNoLongerReadable: true);
+            return tex;
+        }
+
         private void EnsureStyles()
         {
             if (_windowStyle != null)
@@ -918,13 +944,29 @@ namespace ValheimTTT.UI
                 return;
             }
 
-            _bgTex = MakeTex(new Color(0.05f, 0.06f, 0.09f, 0.95f));
-            _sectionTex = MakeTex(new Color(0.10f, 0.12f, 0.16f, 0.92f));
-            _cardTex = MakeTex(new Color(0.12f, 0.14f, 0.19f, 0.94f));
-            _btnTex = MakeTex(new Color(0.18f, 0.21f, 0.27f, 0.96f));
-            _btnActiveTex = MakeTex(new Color(0.20f, 0.44f, 0.72f, 0.98f));
-            _btnEnableTex = MakeTex(new Color(0.14f, 0.50f, 0.24f, 0.98f));
-            _btnDisableTex = MakeTex(new Color(0.56f, 0.16f, 0.16f, 0.98f));
+            // Weathered Valheim Dark Oak + Hammered Gold + Parchment palette
+            Color primaryOak = new Color(0.129f, 0.086f, 0.055f, 0.96f);     // #21160E
+            Color sectionOak = new Color(0.153f, 0.102f, 0.067f, 0.95f);     // #271A11
+            Color secondaryOak = new Color(0.169f, 0.114f, 0.075f, 0.94f);   // #2B1D13
+            Color hoverOak = new Color(0.231f, 0.157f, 0.102f, 0.96f);       // #3B281A
+            Color activeOak = new Color(0.290f, 0.200f, 0.114f, 0.98f);      // #4A331D
+            Color goldBorder = new Color(0.784f, 0.608f, 0.235f, 0.92f);     // #C89B3C
+            Color goldSubtle = new Color(0.784f, 0.608f, 0.235f, 0.48f);     // #C89B3C soft
+            Color goldBright = new Color(1.0f, 0.851f, 0.490f, 1f);          // #FFD97D
+            Color parchment = new Color(0.949f, 0.894f, 0.776f, 1f);         // #F2E4C6
+            Color mutedParchment = new Color(0.784f, 0.714f, 0.588f, 1f);    // #C8B696
+
+            _bgTex = MakeTex(primaryOak);
+            _goldBorderTex = MakeTex(goldBorder);
+            _sectionTex = MakeBorderedTex(sectionOak, goldSubtle);
+            _cardTex = MakeBorderedTex(secondaryOak, goldSubtle);
+            _btnTex = MakeBorderedTex(secondaryOak, goldSubtle);
+            _btnHoverTex = MakeBorderedTex(hoverOak, goldBorder);
+            _btnActiveTex = MakeBorderedTex(activeOak, goldBright);
+            _btnEnableTex = MakeBorderedTex(new Color(0.153f, 0.345f, 0.169f, 0.98f), goldBorder);
+            _btnEnableHoverTex = MakeBorderedTex(new Color(0.196f, 0.431f, 0.216f, 0.98f), goldBright);
+            _btnDisableTex = MakeBorderedTex(new Color(0.451f, 0.145f, 0.122f, 0.98f), new Color(0.784f, 0.243f, 0.196f, 0.92f));
+            _btnDisableHoverTex = MakeBorderedTex(new Color(0.549f, 0.180f, 0.149f, 0.98f), goldBright);
 
             _windowStyle = new GUIStyle(GUI.skin.box)
             {
@@ -935,12 +977,14 @@ namespace ValheimTTT.UI
             _sectionStyle = new GUIStyle(GUI.skin.box)
             {
                 normal = { background = _sectionTex },
+                border = new RectOffset(1, 1, 1, 1),
                 padding = new RectOffset(12, 12, 10, 10)
             };
 
             _cardStyle = new GUIStyle(GUI.skin.box)
             {
                 normal = { background = _cardTex },
+                border = new RectOffset(1, 1, 1, 1),
                 padding = new RectOffset(10, 10, 8, 8)
             };
 
@@ -949,7 +993,7 @@ namespace ValheimTTT.UI
                 fontSize = 20,
                 fontStyle = FontStyle.Bold,
                 richText = true,
-                normal = { textColor = Color.white }
+                normal = { textColor = goldBright }
             };
 
             _sectionHeaderStyle = new GUIStyle(GUI.skin.label)
@@ -957,7 +1001,7 @@ namespace ValheimTTT.UI
                 fontSize = 14,
                 fontStyle = FontStyle.Bold,
                 richText = true,
-                normal = { textColor = new Color(0.95f, 0.86f, 0.45f, 1f) }
+                normal = { textColor = goldBright }
             };
 
             _bodyStyle = new GUIStyle(GUI.skin.label)
@@ -965,7 +1009,7 @@ namespace ValheimTTT.UI
                 fontSize = 13,
                 richText = true,
                 wordWrap = true,
-                normal = { textColor = new Color(0.92f, 0.93f, 0.96f, 1f) }
+                normal = { textColor = parchment }
             };
 
             _smallStyle = new GUIStyle(GUI.skin.label)
@@ -973,7 +1017,7 @@ namespace ValheimTTT.UI
                 fontSize = 11,
                 richText = true,
                 wordWrap = true,
-                normal = { textColor = new Color(0.75f, 0.79f, 0.85f, 1f) }
+                normal = { textColor = mutedParchment }
             };
 
             _stepperValueStyle = new GUIStyle(GUI.skin.label)
@@ -981,31 +1025,34 @@ namespace ValheimTTT.UI
                 fontSize = 12,
                 richText = true,
                 alignment = TextAnchor.MiddleCenter,
-                normal = { textColor = new Color(0.95f, 0.96f, 0.98f, 1f) }
+                normal = { textColor = parchment }
             };
 
             _textFieldStyle = new GUIStyle(GUI.skin.textField)
             {
                 fontSize = 12,
                 alignment = TextAnchor.MiddleLeft,
-                normal = { background = _cardTex, textColor = Color.white },
-                focused = { background = _cardTex, textColor = Color.white }
+                border = new RectOffset(1, 1, 1, 1),
+                normal = { background = _cardTex, textColor = parchment },
+                focused = { background = _btnHoverTex, textColor = goldBright }
             };
 
             _tabButtonStyle = new GUIStyle(GUI.skin.button)
             {
                 fontSize = 13,
                 fontStyle = FontStyle.Bold,
-                normal = { background = _btnTex, textColor = new Color(0.84f, 0.88f, 0.94f, 1f) },
-                hover = { background = _btnActiveTex, textColor = Color.white }
+                border = new RectOffset(1, 1, 1, 1),
+                normal = { background = _btnTex, textColor = mutedParchment },
+                hover = { background = _btnHoverTex, textColor = parchment }
             };
 
             _tabActiveStyle = new GUIStyle(GUI.skin.button)
             {
                 fontSize = 13,
                 fontStyle = FontStyle.Bold,
-                normal = { background = _btnActiveTex, textColor = Color.white },
-                hover = { background = _btnActiveTex, textColor = Color.white }
+                border = new RectOffset(1, 1, 1, 1),
+                normal = { background = _btnActiveTex, textColor = goldBright },
+                hover = { background = _btnActiveTex, textColor = goldBright }
             };
 
             _buttonStyle = new GUIStyle(GUI.skin.button)
@@ -1013,8 +1060,9 @@ namespace ValheimTTT.UI
                 fontSize = 12,
                 fontStyle = FontStyle.Bold,
                 richText = true,
-                normal = { background = _btnTex, textColor = new Color(0.92f, 0.94f, 0.97f, 1f) },
-                hover = { background = _btnActiveTex, textColor = Color.white }
+                border = new RectOffset(1, 1, 1, 1),
+                normal = { background = _btnTex, textColor = parchment },
+                hover = { background = _btnHoverTex, textColor = goldBright }
             };
 
             _activeButtonStyle = new GUIStyle(GUI.skin.button)
@@ -1022,8 +1070,9 @@ namespace ValheimTTT.UI
                 fontSize = 12,
                 fontStyle = FontStyle.Bold,
                 richText = true,
-                normal = { background = _btnActiveTex, textColor = Color.white },
-                hover = { background = _btnActiveTex, textColor = Color.white }
+                border = new RectOffset(1, 1, 1, 1),
+                normal = { background = _btnActiveTex, textColor = goldBright },
+                hover = { background = _btnActiveTex, textColor = goldBright }
             };
 
             _enableButtonStyle = new GUIStyle(GUI.skin.button)
@@ -1031,8 +1080,9 @@ namespace ValheimTTT.UI
                 fontSize = 14,
                 fontStyle = FontStyle.Bold,
                 richText = true,
-                normal = { background = _btnEnableTex, textColor = Color.white },
-                hover = { background = _btnEnableTex, textColor = Color.white }
+                border = new RectOffset(1, 1, 1, 1),
+                normal = { background = _btnEnableTex, textColor = parchment },
+                hover = { background = _btnEnableHoverTex, textColor = goldBright }
             };
 
             _disableButtonStyle = new GUIStyle(GUI.skin.button)
@@ -1040,8 +1090,9 @@ namespace ValheimTTT.UI
                 fontSize = 14,
                 fontStyle = FontStyle.Bold,
                 richText = true,
-                normal = { background = _btnDisableTex, textColor = Color.white },
-                hover = { background = _btnDisableTex, textColor = Color.white }
+                border = new RectOffset(1, 1, 1, 1),
+                normal = { background = _btnDisableTex, textColor = parchment },
+                hover = { background = _btnDisableHoverTex, textColor = goldBright }
             };
 
             _disableSmallButtonStyle = new GUIStyle(GUI.skin.button)
@@ -1049,9 +1100,23 @@ namespace ValheimTTT.UI
                 fontSize = 12,
                 fontStyle = FontStyle.Bold,
                 richText = true,
-                normal = { background = _btnDisableTex, textColor = Color.white },
-                hover = { background = _btnDisableTex, textColor = Color.white }
+                border = new RectOffset(1, 1, 1, 1),
+                normal = { background = _btnDisableTex, textColor = parchment },
+                hover = { background = _btnDisableHoverTex, textColor = goldBright }
             };
+        }
+
+        private void DrawHammeredGoldFrame(Rect rect, float thickness)
+        {
+            if (_goldBorderTex == null)
+            {
+                return;
+            }
+
+            GUI.DrawTexture(new Rect(rect.x, rect.y, rect.width, thickness), _goldBorderTex);
+            GUI.DrawTexture(new Rect(rect.x, rect.yMax - thickness, rect.width, thickness), _goldBorderTex);
+            GUI.DrawTexture(new Rect(rect.x, rect.y, thickness, rect.height), _goldBorderTex);
+            GUI.DrawTexture(new Rect(rect.xMax - thickness, rect.y, thickness, rect.height), _goldBorderTex);
         }
 
         private void OnGUI()
@@ -1071,7 +1136,8 @@ namespace ValheimTTT.UI
                 float x = (virtualWidth - width) * 0.5f;
                 float y = (virtualHeight - height) * 0.5f;
 
-                GUILayout.BeginArea(new Rect(x, y, width, height), _windowStyle);
+                Rect windowRect = new Rect(x, y, width, height);
+                GUILayout.BeginArea(windowRect, _windowStyle);
                 try
                 {
                     // Header bar
@@ -1135,6 +1201,8 @@ namespace ValheimTTT.UI
                 {
                     GUILayout.EndArea();
                 }
+
+                DrawHammeredGoldFrame(windowRect, 2f);
             }
             finally
             {
@@ -1206,7 +1274,7 @@ namespace ValheimTTT.UI
             {
                 _cachedPresetKey = activePreset;
                 _cachedPresetHeader =
-                    $"2. 1-Click Ruleset Presets & Profiles   <color=#99C2FF>(Active: {TttTextSanitizer.SanitizeRichText(activePreset, 28)})</color>";
+                    $"2. 1-Click Ruleset Presets & Profiles   <color=#C8B696>(Active: {TttTextSanitizer.SanitizeRichText(activePreset, 28)})</color>";
             }
             GUILayout.Label(_cachedPresetHeader, _sectionHeaderStyle);
             GUILayout.BeginHorizontal();
@@ -1285,8 +1353,8 @@ namespace ValheimTTT.UI
                 _cachedProfileSelCount = _cachedProfiles.Count;
                 _cachedProfileSelName = selectedProfile;
                 _cachedProfileSelLabel = hasProfiles
-                    ? $"<b>{TttTextSanitizer.SanitizeRichText(selectedProfile, 26)}</b> <color=#99AABB>({_selectedProfileIndex + 1}/{_cachedProfiles.Count})</color>"
-                    : "<color=#8FA0B8>(No saved profiles)</color>";
+                    ? $"<b>{TttTextSanitizer.SanitizeRichText(selectedProfile, 26)}</b> <color=#C8B696>({_selectedProfileIndex + 1}/{_cachedProfiles.Count})</color>"
+                    : "<color=#C8B696>(No saved profiles)</color>";
             }
 
             GUI.enabled = isAdmin && hasProfiles;
@@ -1331,7 +1399,7 @@ namespace ValheimTTT.UI
             if (_cachedMode != activeMode)
             {
                 _cachedMode = activeMode;
-                _cachedModeHeader = $"4. Game Mode   <color=#99C2FF>(Active: {TttHudOverlay.FormatGameModeName(activeMode)})</color>";
+                _cachedModeHeader = $"4. Game Mode   <color=#C8B696>(Active: {TttHudOverlay.FormatGameModeName(activeMode)})</color>";
             }
             GUILayout.Label(_cachedModeHeader, _sectionHeaderStyle);
             GUI.enabled = isAdmin;
@@ -1426,7 +1494,7 @@ namespace ValheimTTT.UI
             {
                 _cachedArenaKey = activeArena;
                 _cachedArenaHeader =
-                    $"6. Grounded Citadel & Open-World Town   <color=#4CC3FF>(Active: {TttTextSanitizer.SanitizeRichText(activeArena, 32)})</color>";
+                    $"6. Grounded Citadel & Open-World Town   <color=#FFD97D>(Active: {TttTextSanitizer.SanitizeRichText(activeArena, 32)})</color>";
             }
 
             GUILayout.BeginHorizontal();
@@ -1583,7 +1651,7 @@ namespace ValheimTTT.UI
                 _cachedEclipseDur = eclipseDur;
                 _cachedEclipseCd = eclipseCd;
                 _cachedSabotageFooter =
-                    $"<color=#CCCCCC>Fenrir Eclipse Blackout: {eclipseDur}s duration / {eclipseCd}s global cooldown. Mead Hall Feast spawns interactive arena Mead Kegs & enables Loki's Venom-Laced Mead.</color>";
+                    $"<color=#C8B696>Fenrir Eclipse Blackout: {eclipseDur}s duration / {eclipseCd}s global cooldown. Mead Hall Feast spawns interactive arena Mead Kegs & enables Loki's Venom-Laced Mead.</color>";
             }
             GUILayout.Label(_cachedSabotageFooter, _smallStyle);
             GUILayout.EndVertical();
@@ -1599,7 +1667,7 @@ namespace ValheimTTT.UI
             {
                 _cachedBotCount = botCount;
                 _cachedMinPlayers = minPlayers;
-                _cachedBotsHeader = $"8. Bots, Lobby & Round Flow   <color=#99C2FF>(Active Bots: {botCount} | MinPlayers: {minPlayers})</color>";
+                _cachedBotsHeader = $"8. Bots, Lobby & Round Flow   <color=#C8B696>(Active Bots: {botCount} | MinPlayers: {minPlayers})</color>";
                 _cachedMinPlayersLabel = $"<b>MinPlayers: {minPlayers}</b>";
             }
 
@@ -1916,7 +1984,7 @@ namespace ValheimTTT.UI
                 _cachedVoiceStatusRaw = rawVoice;
                 _cachedVoicePort = udpPort;
                 string voiceColored = TttHudOverlay.FormatVoiceStatusDisplay(rawVoice);
-                _cachedVoiceHeader = $"Proximity Voice UDP Status: {voiceColored}   <color=#99AABB>(UDP Port {udpPort})</color>";
+                _cachedVoiceHeader = $"Proximity Voice UDP Status: {voiceColored}   <color=#C8B696>(UDP Port {udpPort})</color>";
                 _cachedVoiceHint = BuildVoiceTroubleshootingHint(rawVoice, udpPort);
             }
             GUILayout.Label(_cachedVoiceHeader, _sectionHeaderStyle);
@@ -1937,17 +2005,17 @@ namespace ValheimTTT.UI
         private void DrawRoleCard(RoleCardInfo card)
         {
             GUILayout.BeginVertical(_cardStyle, GUILayout.Width(420f));
-            GUILayout.Label($"<color={card.HexColor}><b>{card.Title}</b></color>   <color=#8FA0B8>[{card.ScopeTag}]</color>", _bodyStyle);
-            GUILayout.Label($"<b>Win:</b> {card.WinCondition}", _smallStyle);
-            GUILayout.Label($"<b>Twist:</b> {card.SpecialTwist}", _smallStyle);
+            GUILayout.Label($"<color={card.HexColor}><b>{card.Title}</b></color>   <color=#C8B696>[{card.ScopeTag}]</color>", _bodyStyle);
+            GUILayout.Label($"<color=#F2E4C6><b>Win:</b></color> {card.WinCondition}", _smallStyle);
+            GUILayout.Label($"<color=#F2E4C6><b>Twist:</b></color> {card.SpecialTwist}", _smallStyle);
             GUILayout.EndVertical();
         }
 
         private void DrawKeybindPair(string keyLeft, string descLeft, string keyRight, string descRight)
         {
             GUILayout.BeginHorizontal();
-            GUILayout.Label($"<color=#FFD24C><b>{keyLeft}</b></color> {descLeft}", _smallStyle, GUILayout.Width(420f));
-            GUILayout.Label($"<color=#FFD24C><b>{keyRight}</b></color> {descRight}", _smallStyle, GUILayout.Width(420f));
+            GUILayout.Label($"<color=#FFD97D><b>{keyLeft}</b></color> <color=#F2E4C6>{descLeft}</color>", _smallStyle, GUILayout.Width(420f));
+            GUILayout.Label($"<color=#FFD97D><b>{keyRight}</b></color> <color=#F2E4C6>{descRight}</color>", _smallStyle, GUILayout.Width(420f));
             GUILayout.EndHorizontal();
         }
 

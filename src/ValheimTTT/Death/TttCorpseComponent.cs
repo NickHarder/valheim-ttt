@@ -48,6 +48,7 @@ namespace ValheimTTT.Death
         private float _spawnTime;
         private bool _bodiesPutToSleep;
         private bool _isFallingToVoid;
+        private bool _crimeSceneDressed;
         private Coroutine? _fallingSyncCoroutine;
 
         public static bool LocalCarryingBaggedCorpse { get; private set; }
@@ -88,6 +89,7 @@ namespace ValheimTTT.Death
             TraitorKnownTrappedCorpses.Clear();
             LocalCarryingBaggedCorpse = false;
             _tacticalManager?.ResetState();
+            TttValheimTwistsRuntime.ClearCorpseCrimeSceneDressing();
         }
 
         public static void WakeCorpsesNear(Vector3 pos, float radius)
@@ -325,6 +327,12 @@ namespace ValheimTTT.Death
             if (!ActiveCorpses.Contains(this))
             {
                 ActiveCorpses.Add(this);
+            }
+
+            if (!_crimeSceneDressed && !GUIManager.IsHeadless())
+            {
+                _crimeSceneDressed = true;
+                TttValheimTwistsRuntime.SpawnCorpseCrimeSceneDressing(transform.position);
             }
         }
 

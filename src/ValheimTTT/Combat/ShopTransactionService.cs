@@ -50,6 +50,16 @@ namespace ValheimTTT.Combat
         private static readonly string[] WardStoneVisualPrefabs = { "guard_stone", "piece_dvergr_pole" };
         private static readonly string[] BanquetMeadVisualPrefabs = { "fermenter", "piece_table", "Barrel" };
         private static readonly string[] HealingStationVisualPrefabs = { "piece_artisanstation", "fermenter", "piece_cauldron" };
+        private static readonly string[] FallbackVisualPrefabs =
+        {
+            "SurtlingCore",
+            "Ruby",
+            "OozeBomb",
+            "BombOoze",
+            "Tankard",
+            "guard_stone",
+            "piece_groundtorch_wood"
+        };
 
         private sealed class ServerC4Entry
         {
@@ -176,6 +186,7 @@ namespace ValheimTTT.Combat
         private static readonly Dictionary<int, Vector3> PendingClientPortalAnchorA = new Dictionary<int, Vector3>();
 
         private static readonly Dictionary<uint, Material> FallbackMaterialsByColor = new Dictionary<uint, Material>();
+        private static GameObject? _visualStagingHolder;
         private static AudioClip? _sharedSmiteClip;
         private static int _solidLosMask;
 
@@ -1087,6 +1098,12 @@ namespace ValheimTTT.Combat
             _localPendingPortalAnchorB = false;
             _lastLocalTarThrowTime = -10f;
             TttValheimTwistsRuntime.ClearClientVisuals();
+
+            if (_visualStagingHolder != null)
+            {
+                UnityEngine.Object.Destroy(_visualStagingHolder);
+                _visualStagingHolder = null;
+            }
 
             CloseDefuseModalSafe();
         }
@@ -3621,7 +3638,10 @@ namespace ValheimTTT.Combat
                 return cached;
             }
 
-            Shader? shader = Shader.Find("Standard") ?? Shader.Find("Sprites/Default") ?? Shader.Find("Unlit/Color");
+            Shader? shader = Shader.Find("Particles/Standard Unlit")
+                ?? Shader.Find("Sprites/Default")
+                ?? Shader.Find("Unlit/Color")
+                ?? Shader.Find("Standard");
             if (shader == null)
             {
                 return null;
@@ -3631,6 +3651,24 @@ namespace ValheimTTT.Combat
             mat.color = color;
             FallbackMaterialsByColor[key] = mat;
             return mat;
+        }
+
+        internal static GameObject GetOrCreateVisualStagingHolder()
+        {
+            if (_visualStagingHolder == null)
+            {
+                _visualStagingHolder = new GameObject("ValheimTTT_ShopVisualStagingHolder");
+                _visualStagingHolder.SetActive(false);
+                _visualStagingHolder.hideFlags = HideFlags.HideAndDontSave;
+                UnityEngine.Object.DontDestroyOnLoad(_visualStagingHolder);
+            }
+
+            if (_visualStagingHolder.activeSelf)
+            {
+                _visualStagingHolder.SetActive(false);
+            }
+
+            return _visualStagingHolder;
         }
 
         private static void StripComponentType<T>(GameObject root) where T : Component
@@ -3645,83 +3683,162 @@ namespace ValheimTTT.Combat
             }
         }
 
+        internal static void StripVisualCloneComponents(GameObject visual)
+        {
+            // Strip all gameplay, AI, network, and physics components (dependent behaviors BEFORE ZNetView).
+            StripComponentType<Container>(visual);
+            StripComponentType<PrivateArea>(visual);
+            StripComponentType<CraftingStation>(visual);
+            StripComponentType<Fermenter>(visual);
+            StripComponentType<Fireplace>(visual);
+            StripComponentType<CinderSpawner>(visual);
+            StripComponentType<SmokeSpawner>(visual);
+            StripComponentType<WearNTear>(visual);
+            StripComponentType<Piece>(visual);
+            StripComponentType<ItemDrop>(visual);
+            StripComponentType<Character>(visual);
+            StripComponentType<MonsterAI>(visual);
+            StripComponentType<AnimalAI>(visual);
+            StripComponentType<BaseAI>(visual);
+            StripComponentType<EffectArea>(visual);
+            StripComponentType<RandomMaterialValues>(visual);
+            StripComponentType<MaterialVariation>(visual);
+            StripComponentType<StaticPhysics>(visual);
+            StripComponentType<TimedDestruction>(visual);
+            StripComponentType<ZSyncTransform>(visual);
+            StripComponentType<ZSyncAnimation>(visual);
+            StripComponentType<ZNetView>(visual);
+            StripComponentType<Rigidbody>(visual);
+            StripComponentType<Collider>(visual);
+        }
+
+        internal static GameObject? TryFindVisualPrefab(string[]? candidates)
+        {
+            if (candidates == null || candidates.Length == 0)
+            {
+                return null;
+            }
+
+            ZNetScene? scene = ZNetScene.instance;
+            ObjectDB? odb = ObjectDB.instance;
+            for (int i = 0; i < candidates.Length; i++)
+            {
+                string prefabName = candidates[i];
+                if (string.IsNullOrEmpty(prefabName))
+                {
+                    continue;
+                }
+
+                GameObject? prefab = scene != null ? scene.GetPrefab(prefabName) : null;
+                if (prefab == null && odb != null)
+                {
+                    prefab = odb.GetItemPrefab(prefabName);
+                }
+
+                if (prefab != null)
+                {
+                    return prefab;
+                }
+            }
+
+            return null;
+        }
+
+        internal static GameObject? CloneZeroZdoVisualPrefab(GameObject sourcePrefab, string visualName, Vector3 scale)
+        {
+            if (sourcePrefab == null)
+            {
+                return null;
+            }
+
+            GameObject staging = GetOrCreateVisualStagingHolder();
+            GameObject? visual;
+            bool prevDisable = ZNetView.m_forceDisableInit;
+            ZNetView.m_forceDisableInit = true;
+            try
+            {
+                visual = UnityEngine.Object.Instantiate(sourcePrefab, staging.transform);
+            }
+            finally
+            {
+                ZNetView.m_forceDisableInit = prevDisable;
+            }
+
+            if (visual == null)
+            {
+                return null;
+            }
+
+            visual.name = visualName;
+            visual.hideFlags = HideFlags.HideAndDontSave;
+            StripVisualCloneComponents(visual);
+
+            visual.transform.SetParent(null, worldPositionStays: false);
+            visual.transform.localPosition = Vector3.zero;
+            visual.transform.localRotation = Quaternion.identity;
+            visual.transform.localScale = scale;
+            visual.SetActive(true);
+            return visual;
+        }
+
         private static GameObject CloneVanillaPropVisual(
             string[] preferredPrefabs,
             Vector3 scale,
             Color fallbackColor,
-            PrimitiveType fallbackPrimitive)
+            PrimitiveType _)
         {
-            GameObject? sourcePrefab = null;
-            ZNetScene? scene = ZNetScene.instance;
-            if (scene != null && preferredPrefabs != null)
-            {
-                for (int i = 0; i < preferredPrefabs.Length; i++)
-                {
-                    string prefabName = preferredPrefabs[i];
-                    if (string.IsNullOrEmpty(prefabName))
-                    {
-                        continue;
-                    }
-
-                    sourcePrefab = scene.GetPrefab(prefabName);
-                    if (sourcePrefab != null)
-                    {
-                        break;
-                    }
-                }
-            }
+            GameObject? sourcePrefab = TryFindVisualPrefab(preferredPrefabs)
+                ?? TryFindVisualPrefab(FallbackVisualPrefabs);
 
             if (sourcePrefab != null)
             {
-                GameObject visual;
-                bool prevForceDisable = ZNetView.m_forceDisableInit;
-                ZNetView.m_forceDisableInit = true;
-                try
+                GameObject? cloned = CloneZeroZdoVisualPrefab(sourcePrefab, $"{sourcePrefab.name}_Visual", scale);
+                if (cloned != null)
                 {
-                    visual = UnityEngine.Object.Instantiate(sourcePrefab);
+                    return cloned;
                 }
-                finally
-                {
-                    ZNetView.m_forceDisableInit = prevForceDisable;
-                }
-
-                visual.name = $"{sourcePrefab.name}_Visual";
-
-                // Strip all gameplay, network, and physics components (dependent behaviors before ZNetView).
-                StripComponentType<Container>(visual);
-                StripComponentType<PrivateArea>(visual);
-                StripComponentType<CraftingStation>(visual);
-                StripComponentType<Fermenter>(visual);
-                StripComponentType<Fireplace>(visual);
-                StripComponentType<SmokeSpawner>(visual);
-                StripComponentType<WearNTear>(visual);
-                StripComponentType<Piece>(visual);
-                StripComponentType<ItemDrop>(visual);
-                StripComponentType<EffectArea>(visual);
-                StripComponentType<RandomMaterialValues>(visual);
-                StripComponentType<ZSyncTransform>(visual);
-                StripComponentType<ZNetView>(visual);
-                StripComponentType<Rigidbody>(visual);
-                StripComponentType<Collider>(visual);
-
-                visual.transform.localScale = scale;
-                return visual;
             }
 
-            // Headless/test fallback only when ZNetScene.instance is unavailable or none of the vanilla prefabs exist.
-            GameObject fallback = GameObject.CreatePrimitive(fallbackPrimitive);
-            fallback.name = "FallbackVisual";
-            StripComponentType<Collider>(fallback);
+            // Headless/unavailable fallback: empty GameObject with subtle Light + tinted ParticleSystem.
+            var fallback = new GameObject("FallbackVisual");
+            fallback.hideFlags = HideFlags.HideAndDontSave;
             fallback.transform.localScale = scale;
 
-            Renderer? renderer = fallback.GetComponent<Renderer>();
-            if (renderer != null)
+            if (!GUIManager.IsHeadless())
             {
+                Light light = fallback.AddComponent<Light>();
+                light.type = LightType.Point;
+                light.color = fallbackColor;
+                light.range = 2.6f;
+                light.intensity = 1.0f;
+
+                ParticleSystem ps = fallback.AddComponent<ParticleSystem>();
+                var main = ps.main;
+                main.loop = true;
+                main.simulationSpace = ParticleSystemSimulationSpace.Local;
+                main.startLifetime = new ParticleSystem.MinMaxCurve(0.8f, 1.4f);
+                main.startSpeed = new ParticleSystem.MinMaxCurve(0.08f, 0.28f);
+                main.startSize = new ParticleSystem.MinMaxCurve(0.08f, 0.16f);
+                main.startColor = new ParticleSystem.MinMaxGradient(fallbackColor);
+                main.maxParticles = 16;
+
+                var emission = ps.emission;
+                emission.enabled = true;
+                emission.rateOverTime = 8f;
+
+                var shape = ps.shape;
+                shape.enabled = true;
+                shape.shapeType = ParticleSystemShapeType.Sphere;
+                shape.radius = 0.22f;
+
+                ParticleSystemRenderer? psRenderer = fallback.GetComponent<ParticleSystemRenderer>();
                 Material? mat = GetOrCreateCachedFallbackMaterial(fallbackColor);
-                if (mat != null)
+                if (psRenderer != null && mat != null)
                 {
-                    renderer.sharedMaterial = mat;
+                    psRenderer.sharedMaterial = mat;
                 }
+
+                ps.Play();
             }
 
             return fallback;
@@ -5315,7 +5432,9 @@ namespace ValheimTTT.Combat
 
             if (cachedMat == null)
             {
-                Shader? shader = Shader.Find("Unlit/Color") ?? Shader.Find("Sprites/Default") ?? Shader.Find("Standard");
+                Shader? shader = Shader.Find("Particles/Standard Unlit")
+                    ?? Shader.Find("Sprites/Default")
+                    ?? Shader.Find("Unlit/Color");
                 if (shader != null)
                 {
                     cachedMat = new Material(shader) { color = color };
@@ -5578,14 +5697,18 @@ namespace ValheimTTT.Combat
         private static readonly Color IdleRuneColor = new Color(0.28f, 0.88f, 1.0f, 1.0f);
         private static readonly Color AlertRuneColor = new Color(1.0f, 0.28f, 0.16f, 1.0f);
 
+        private static readonly string[] WardRunePrefabs = { "Ruby", "SurtlingCore" };
+
         private int _uid;
         private Light? _light;
         private AudioSource? _audioSource;
         private Transform? _floatingRune;
+        private ParticleSystem? _runeParticles;
+        private Light? _runeLight;
         private Material? _runeMaterial;
         private float _flashIntensity = 1.8f;
         private float _alertPulseTimer;
-        private Vector3 _runeBaseScale = Vector3.one * 0.22f;
+        private Vector3 _runeBaseScale = Vector3.one * 0.85f;
 
         public int Uid => _uid;
 
@@ -5606,28 +5729,60 @@ namespace ValheimTTT.Combat
                 _audioSource.playOnAwake = false;
                 _audioSource.loop = false;
 
-                GameObject runeGo = GameObject.CreatePrimitive(PrimitiveType.Cube);
-                runeGo.name = $"TTT_WardRuneCrystal_{uid}";
-                runeGo.hideFlags = HideFlags.HideAndDontSave;
+                GameObject? runePrefab = ShopTransactionService.TryFindVisualPrefab(WardRunePrefabs);
+                GameObject? runeGo = runePrefab != null
+                    ? ShopTransactionService.CloneZeroZdoVisualPrefab(runePrefab, $"TTT_WardRuneCrystal_{uid}", _runeBaseScale)
+                    : null;
+
+                if (runeGo == null)
+                {
+                    runeGo = new GameObject($"TTT_WardRuneCrystal_{uid}");
+                    runeGo.hideFlags = HideFlags.HideAndDontSave;
+                    _runeBaseScale = Vector3.one;
+
+                    _runeLight = runeGo.AddComponent<Light>();
+                    _runeLight.type = LightType.Point;
+                    _runeLight.color = IdleRuneColor;
+                    _runeLight.range = 2.8f;
+                    _runeLight.intensity = 1.4f;
+                }
+
                 runeGo.transform.SetParent(transform, worldPositionStays: false);
                 runeGo.transform.localPosition = new Vector3(0f, 1.38f, 0f);
                 runeGo.transform.localRotation = Quaternion.Euler(45f, 0f, 45f);
                 runeGo.transform.localScale = _runeBaseScale;
 
-                Collider? runeCol = runeGo.GetComponent<Collider>();
-                if (runeCol != null)
+                ParticleSystem ps = runeGo.AddComponent<ParticleSystem>();
+                var main = ps.main;
+                main.loop = true;
+                main.simulationSpace = ParticleSystemSimulationSpace.Local;
+                main.startLifetime = new ParticleSystem.MinMaxCurve(0.65f, 1.15f);
+                main.startSpeed = new ParticleSystem.MinMaxCurve(0.06f, 0.22f);
+                main.startSize = new ParticleSystem.MinMaxCurve(0.06f, 0.13f);
+                main.startColor = new ParticleSystem.MinMaxGradient(IdleRuneColor);
+                main.maxParticles = 18;
+
+                var emission = ps.emission;
+                emission.enabled = true;
+                emission.rateOverTime = 9f;
+
+                var shape = ps.shape;
+                shape.enabled = true;
+                shape.shapeType = ParticleSystemShapeType.Sphere;
+                shape.radius = 0.14f;
+
+                ParticleSystemRenderer? psRend = runeGo.GetComponent<ParticleSystemRenderer>();
+                Shader? shader = Shader.Find("Particles/Standard Unlit")
+                    ?? Shader.Find("Sprites/Default")
+                    ?? Shader.Find("Unlit/Color");
+                if (psRend != null && shader != null)
                 {
-                    Destroy(runeCol);
+                    _runeMaterial = new Material(shader) { color = Color.white };
+                    psRend.sharedMaterial = _runeMaterial;
                 }
 
-                Renderer? rend = runeGo.GetComponent<Renderer>();
-                Shader? shader = Shader.Find("Unlit/Color") ?? Shader.Find("Sprites/Default") ?? Shader.Find("Standard");
-                if (rend != null && shader != null)
-                {
-                    _runeMaterial = new Material(shader) { color = IdleRuneColor };
-                    rend.sharedMaterial = _runeMaterial;
-                }
-
+                ps.Play();
+                _runeParticles = ps;
                 _floatingRune = runeGo.transform;
             }
         }
@@ -5640,6 +5795,12 @@ namespace ValheimTTT.Combat
             {
                 _light.intensity = _flashIntensity;
                 _light.color = AlertRuneColor;
+            }
+
+            if (_runeLight != null)
+            {
+                _runeLight.intensity = 3.2f;
+                _runeLight.color = AlertRuneColor;
             }
 
             if (_audioSource != null)
@@ -5662,6 +5823,8 @@ namespace ValheimTTT.Combat
                 alertT = _alertPulseTimer / 0.50f;
             }
 
+            Color currentRuneColor = Color.Lerp(IdleRuneColor, AlertRuneColor, alertT);
+
             if (_floatingRune != null)
             {
                 float bobY = 1.38f + Mathf.Sin(Time.time * 2.4f) * 0.14f;
@@ -5671,9 +5834,16 @@ namespace ValheimTTT.Combat
                 _floatingRune.localScale = _runeBaseScale * scaleMult;
             }
 
-            if (_runeMaterial != null)
+            if (_runeParticles != null)
             {
-                _runeMaterial.color = Color.Lerp(IdleRuneColor, AlertRuneColor, alertT);
+                var main = _runeParticles.main;
+                main.startColor = new ParticleSystem.MinMaxGradient(currentRuneColor);
+            }
+
+            if (_runeLight != null)
+            {
+                _runeLight.color = currentRuneColor;
+                _runeLight.intensity = Mathf.Lerp(1.35f, 3.2f, alertT);
             }
 
             if (_light != null)
@@ -5689,7 +5859,7 @@ namespace ValheimTTT.Combat
                     _light.intensity = idlePulse;
                 }
 
-                _light.color = Color.Lerp(IdleRuneColor, AlertRuneColor, alertT);
+                _light.color = currentRuneColor;
             }
         }
 
@@ -5853,72 +6023,113 @@ namespace ValheimTTT.Combat
 
     internal sealed class TttSparkBurstBehaviour : MonoBehaviour
     {
-        private Transform[]? _sparks;
-        private Vector3[]? _velocities;
-        private float _lifetime = 0.4f;
+        private static Material? _sharedSparkParticleMat;
+        private float _destroyAtElapsed = 0.55f;
         private float _elapsed;
 
         public void Initialize(int count, float lifetimeSec, float speed, Material? mat)
         {
-            _lifetime = Mathf.Max(0.15f, lifetimeSec);
+            float life = Mathf.Max(0.15f, lifetimeSec);
+            _destroyAtElapsed = life + 0.15f;
             _elapsed = 0f;
-            _sparks = new Transform[count];
-            _velocities = new Vector3[count];
 
-            for (int i = 0; i < count; i++)
+            if (GUIManager.IsHeadless())
             {
-                GameObject spark = GameObject.CreatePrimitive(PrimitiveType.Cube);
-                spark.name = "TTT_Spark";
-                spark.hideFlags = HideFlags.HideAndDontSave;
-                spark.transform.SetParent(transform, worldPositionStays: false);
-                spark.transform.localPosition = Vector3.zero;
-                spark.transform.localScale = Vector3.one * 0.055f;
+                return;
+            }
 
-                Collider? col = spark.GetComponent<Collider>();
-                if (col != null)
+            Color sparkColor = mat != null ? mat.color : new Color(1.0f, 0.78f, 0.28f, 1.0f);
+            short burstCount = (short)Mathf.Clamp(count, 1, 64);
+
+            ParticleSystem ps = gameObject.AddComponent<ParticleSystem>();
+            var main = ps.main;
+            main.loop = false;
+            main.duration = life;
+            main.simulationSpace = ParticleSystemSimulationSpace.World;
+            main.startLifetime = new ParticleSystem.MinMaxCurve(life * 0.55f, life);
+            main.startSpeed = new ParticleSystem.MinMaxCurve(speed * 0.65f, speed * 1.15f);
+            main.startSize = new ParticleSystem.MinMaxCurve(0.04f, 0.085f);
+            main.startColor = new ParticleSystem.MinMaxGradient(sparkColor);
+            main.gravityModifier = 0.78f;
+            main.maxParticles = Mathf.Max(16, count * 2);
+
+            var emission = ps.emission;
+            emission.enabled = true;
+            emission.rateOverTime = 0f;
+            emission.SetBursts(new[] { new ParticleSystem.Burst(0f, burstCount) });
+
+            var shape = ps.shape;
+            shape.enabled = true;
+            shape.shapeType = ParticleSystemShapeType.Sphere;
+            shape.radius = 0.08f;
+
+            ParticleSystemRenderer? psRenderer = gameObject.GetComponent<ParticleSystemRenderer>();
+            if (psRenderer != null)
+            {
+                if (_sharedSparkParticleMat == null)
                 {
-                    Destroy(col);
+                    Shader? shader = Shader.Find("Particles/Standard Unlit")
+                        ?? Shader.Find("Sprites/Default")
+                        ?? Shader.Find("Unlit/Color");
+                    if (shader != null)
+                    {
+                        _sharedSparkParticleMat = new Material(shader) { color = Color.white };
+                    }
                 }
 
-                Renderer? rend = spark.GetComponent<Renderer>();
-                if (rend != null && mat != null)
+                if (_sharedSparkParticleMat != null)
                 {
-                    rend.sharedMaterial = mat;
+                    psRenderer.sharedMaterial = _sharedSparkParticleMat;
                 }
+                else if (mat != null)
+                {
+                    psRenderer.sharedMaterial = mat;
+                }
+            }
 
-                Vector3 vel = new Vector3(
-                    UnityEngine.Random.Range(-1f, 1f),
-                    UnityEngine.Random.Range(0.7f, 1.8f),
-                    UnityEngine.Random.Range(-1f, 1f)).normalized * (speed * UnityEngine.Random.Range(0.65f, 1.15f));
-                _sparks[i] = spark.transform;
-                _velocities[i] = vel;
+            ps.Play();
+
+            // Optional zero-ZDO Valheim despawn puff on heavier short-circuit bursts.
+            if (count >= 10 && ZNetScene.instance != null)
+            {
+                GameObject? vfxPrefab = ZNetScene.instance.GetPrefab("vfx_odin_despawn");
+                if (vfxPrefab != null)
+                {
+                    GameObject? vfx = ShopTransactionService.CloneZeroZdoVisualPrefab(
+                        vfxPrefab,
+                        "TTT_SparkBurst_OdinVfx",
+                        Vector3.one * 0.35f);
+                    if (vfx != null)
+                    {
+                        ZSFX[] sfxs = vfx.GetComponentsInChildren<ZSFX>(includeInactive: true);
+                        for (int i = 0; i < sfxs.Length; i++)
+                        {
+                            if (sfxs[i] != null)
+                            {
+                                DestroyImmediate(sfxs[i]);
+                            }
+                        }
+
+                        AudioSource[] audioSources = vfx.GetComponentsInChildren<AudioSource>(includeInactive: true);
+                        for (int i = 0; i < audioSources.Length; i++)
+                        {
+                            if (audioSources[i] != null)
+                            {
+                                DestroyImmediate(audioSources[i]);
+                            }
+                        }
+
+                        vfx.transform.position = transform.position;
+                        Destroy(vfx, 1.2f);
+                    }
+                }
             }
         }
 
         private void Update()
         {
-            float dt = Time.deltaTime;
-            _elapsed += dt;
-            float t = Mathf.Clamp01(_elapsed / _lifetime);
-
-            if (_sparks != null && _velocities != null)
-            {
-                float scale = Mathf.Lerp(0.055f, 0.008f, t);
-                for (int i = 0; i < _sparks.Length; i++)
-                {
-                    Transform? s = _sparks[i];
-                    if (s == null)
-                    {
-                        continue;
-                    }
-
-                    _velocities[i].y -= 7.5f * dt;
-                    s.localPosition += _velocities[i] * dt;
-                    s.localScale = Vector3.one * scale;
-                }
-            }
-
-            if (t >= 1.0f)
+            _elapsed += Time.deltaTime;
+            if (_elapsed >= _destroyAtElapsed)
             {
                 Destroy(gameObject);
             }

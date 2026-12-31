@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Runtime.CompilerServices;
+using Jotunn.Managers;
 using UnityEngine;
 using ValheimTTT.Arena;
 using ValheimTTT.Combat;
@@ -4253,13 +4254,11 @@ namespace ValheimTTT.Server
         private const float AttackSwingDurationSeconds = 0.32f;
         private const float FlinchDurationSeconds = 0.18f;
 
-        private static Material? _skinMat;
-        private static Material? _ironMat;
-        private static Material? _leatherMat;
         private static Material? _hitFlashMat;
         private static Material? _cryoMat;
         private static Material? _draugrMat;
         private static Material[]? _tunicPalette;
+        private static GameObject? _fallbackStagingHolder;
 
         private ulong _botSteamId;
         private string _botName = "Bot";
@@ -4556,13 +4555,13 @@ namespace ValheimTTT.Server
 
         public void TriggerHitFlash()
         {
+            _flinchTimer = FlinchDurationSeconds;
             if (_hitFlashMat != null)
             {
                 if (_torsoRenderer != null) _torsoRenderer.sharedMaterial = _hitFlashMat;
                 if (_leftArmRenderer != null) _leftArmRenderer.sharedMaterial = _hitFlashMat;
                 if (_rightArmRenderer != null) _rightArmRenderer.sharedMaterial = _hitFlashMat;
                 _hitFlashTimer = 0.16f;
-                _flinchTimer = FlinchDurationSeconds;
             }
         }
 
@@ -4741,73 +4740,128 @@ namespace ValheimTTT.Server
             }
 
             // Graceful fallback when Player prefab is unavailable or running headless.
-            EnsureSharedMaterials();
-            Material tunicMat = _tunicPalette![(botIndex - 1) % _tunicPalette.Length];
-            _baseTunicMat = tunicMat;
+            if (!GUIManager.IsHeadless())
+            {
+                EnsureSharedMaterials();
+            }
 
-            // Torso
-            GameObject torso = CreateVisualPart("Torso", PrimitiveType.Capsule, new Vector3(0f, 1.05f, 0f), new Vector3(0.46f, 0.42f, 0.30f), tunicMat, charLayer);
+            Material? tunicMat = _tunicPalette != null && _tunicPalette.Length > 0
+                ? _tunicPalette[Math.Max(0, botIndex - 1) % _tunicPalette.Length]
+                : null;
+
+            // Torso: prefer a stripped zero-ZDO Valheim marker silhouette when ZNetScene is live.
+            GameObject torso = TrySpawnFallbackTorsoMarker(charLayer)
+                ?? CreatePivotNode("Torso", new Vector3(0f, 1.05f, 0f), charLayer);
             _torsoTransform = torso.transform;
-            _torsoRenderer = torso.GetComponent<Renderer>();
+            _torsoRenderer = torso.GetComponentInChildren<Renderer>(true);
+            _baseTunicMat = _torsoRenderer != null ? _torsoRenderer.sharedMaterial : tunicMat;
 
-            // Head + Viking iron helmet
-            CreateVisualPart("Head", PrimitiveType.Sphere, new Vector3(0f, 1.62f, 0f), new Vector3(0.30f, 0.32f, 0.30f), _skinMat!, charLayer);
-            CreateVisualPart("Helmet", PrimitiveType.Sphere, new Vector3(0f, 1.70f, 0f), new Vector3(0.34f, 0.22f, 0.34f), _ironMat!, charLayer);
-
-            // Legs
-            GameObject leftLeg = CreateVisualPart("LeftLeg", PrimitiveType.Cylinder, new Vector3(-0.14f, 0.36f, 0f), new Vector3(0.15f, 0.36f, 0.15f), _leatherMat!, charLayer);
-            GameObject rightLeg = CreateVisualPart("RightLeg", PrimitiveType.Cylinder, new Vector3(0.14f, 0.36f, 0f), new Vector3(0.15f, 0.36f, 0.15f), _leatherMat!, charLayer);
+            // Clean empty limb pivot nodes (zero GameObject.CreatePrimitive calls).
+            GameObject leftLeg = CreatePivotNode("LeftLeg", new Vector3(-0.14f, 0.36f, 0f), charLayer);
+            GameObject rightLeg = CreatePivotNode("RightLeg", new Vector3(0.14f, 0.36f, 0f), charLayer);
             _leftLeg = leftLeg.transform;
             _rightLeg = rightLeg.transform;
 
-            // Arms
-            GameObject leftArm = CreateVisualPart("LeftArm", PrimitiveType.Cylinder, new Vector3(-0.31f, 1.08f, 0f), new Vector3(0.12f, 0.34f, 0.12f), tunicMat, charLayer);
-            GameObject rightArm = CreateVisualPart("RightArm", PrimitiveType.Cylinder, new Vector3(0.31f, 1.08f, 0f), new Vector3(0.12f, 0.34f, 0.12f), tunicMat, charLayer);
+            GameObject leftArm = CreatePivotNode("LeftArm", new Vector3(-0.31f, 1.08f, 0f), charLayer);
+            GameObject rightArm = CreatePivotNode("RightArm", new Vector3(0.31f, 1.08f, 0f), charLayer);
             _leftArm = leftArm.transform;
             _rightArm = rightArm.transform;
-            _leftArmRenderer = leftArm.GetComponent<Renderer>();
-            _rightArmRenderer = rightArm.GetComponent<Renderer>();
+            _leftArmRenderer = null;
+            _rightArmRenderer = null;
 
-            // Attach visible held TTT weapon prop to right hand (stripped of ZNetView/ItemDrop/physics)
+            // Attach visible held TTT weapon prop to right hand (stripped of ZNetView/ItemDrop/physics).
             AttachHeldWeaponProp(rightArm.transform, weaponPrefabName);
         }
 
-        private GameObject CreateVisualPart(
-            string name,
-            PrimitiveType primitive,
-            Vector3 localPos,
-            Vector3 localScale,
-            Material mat,
-            int layer)
+        private GameObject CreatePivotNode(string name, Vector3 localPos, int layer)
         {
-            GameObject part = GameObject.CreatePrimitive(primitive);
-            part.name = name;
-            part.transform.SetParent(transform, worldPositionStays: false);
-            part.transform.localPosition = localPos;
-            part.transform.localScale = localScale;
+            var node = new GameObject(name);
+            node.transform.SetParent(transform, worldPositionStays: false);
+            node.transform.localPosition = localPos;
+            node.transform.localRotation = Quaternion.identity;
+            node.transform.localScale = Vector3.one;
             if (layer >= 0)
             {
-                part.layer = layer;
+                node.layer = layer;
             }
 
-            Collider? col = part.GetComponent<Collider>();
-            if (col != null)
+            return node;
+        }
+
+        private GameObject? TrySpawnFallbackTorsoMarker(int charLayer)
+        {
+            if (GUIManager.IsHeadless() || ZNetScene.instance == null)
             {
-                DestroyImmediate(col);
+                return null;
             }
 
-            Renderer? r = part.GetComponent<Renderer>();
-            if (r != null)
+            GameObject? prefab = ZNetScene.instance.GetPrefab("guard_stone")
+                ?? ZNetScene.instance.GetPrefab("piece_groundtorch_wood");
+            if (prefab == null)
             {
-                r.sharedMaterial = mat;
+                return null;
             }
 
-            return part;
+            GameObject staging = EnsureFallbackStagingHolder();
+            GameObject? marker;
+            bool prevDisable = ZNetView.m_forceDisableInit;
+            ZNetView.m_forceDisableInit = true;
+            try
+            {
+                marker = Instantiate(prefab, staging.transform);
+            }
+            finally
+            {
+                ZNetView.m_forceDisableInit = prevDisable;
+            }
+
+            if (marker == null)
+            {
+                return null;
+            }
+
+            marker.SetActive(false);
+            marker.name = "Torso";
+            marker.hideFlags = HideFlags.HideAndDontSave;
+            StripZeroZdoPrefabComponents(marker);
+
+            marker.transform.SetParent(transform, worldPositionStays: false);
+            marker.transform.localPosition = Vector3.zero;
+            marker.transform.localRotation = Quaternion.identity;
+            marker.transform.localScale = new Vector3(0.55f, 0.85f, 0.55f);
+
+            if (charLayer >= 0)
+            {
+                Transform[] allTransforms = marker.GetComponentsInChildren<Transform>(true);
+                for (int i = 0; i < allTransforms.Length; i++)
+                {
+                    if (allTransforms[i] != null)
+                    {
+                        allTransforms[i].gameObject.layer = charLayer;
+                    }
+                }
+            }
+
+            marker.SetActive(true);
+            return marker;
+        }
+
+        private static GameObject EnsureFallbackStagingHolder()
+        {
+            if (_fallbackStagingHolder == null)
+            {
+                _fallbackStagingHolder = new GameObject("TTT_BotAvatarZeroZdoStaging");
+                _fallbackStagingHolder.SetActive(false);
+                _fallbackStagingHolder.hideFlags = HideFlags.HideAndDontSave;
+                DontDestroyOnLoad(_fallbackStagingHolder);
+            }
+
+            return _fallbackStagingHolder;
         }
 
         private static void AttachHeldWeaponProp(Transform handParent, string weaponPrefabName)
         {
-            if (handParent == null || ObjectDB.instance == null || string.IsNullOrWhiteSpace(weaponPrefabName))
+            if (handParent == null || GUIManager.IsHeadless() || ObjectDB.instance == null || string.IsNullOrWhiteSpace(weaponPrefabName))
             {
                 return;
             }
@@ -4821,19 +4875,34 @@ namespace ValheimTTT.Server
 
             Transform? attachChild = prefab.transform.Find("attach");
             GameObject sourceObj = attachChild != null ? attachChild.gameObject : prefab;
-            GameObject prop;
-            bool prevForceDisable = ZNetView.m_forceDisableInit;
+            GameObject staging = EnsureFallbackStagingHolder();
+            GameObject? prop;
+            bool prevDisable = ZNetView.m_forceDisableInit;
             ZNetView.m_forceDisableInit = true;
             try
             {
-                prop = Instantiate(sourceObj, handParent);
+                prop = Instantiate(sourceObj, staging.transform);
             }
             finally
             {
-                ZNetView.m_forceDisableInit = prevForceDisable;
+                ZNetView.m_forceDisableInit = prevDisable;
             }
 
+            if (prop == null)
+            {
+                return;
+            }
+
+            prop.SetActive(false);
             prop.name = $"HeldProp_{weaponPrefabName}";
+            prop.hideFlags = HideFlags.HideAndDontSave;
+
+            // Strip all gameplay, network, and physics components BEFORE activating.
+            StripZeroZdoPrefabComponents(prop);
+            StripComponentAll<ParticleSystem>(prop);
+            StripComponentAll<Light>(prop);
+
+            prop.transform.SetParent(handParent, worldPositionStays: false);
             if (attachChild != null)
             {
                 prop.transform.localPosition = new Vector3(0f, -0.34f, 0.14f);
@@ -4847,15 +4916,32 @@ namespace ValheimTTT.Server
                 prop.transform.localScale = Vector3.one * 0.85f;
             }
 
-            // Strip all gameplay, network, and physics components immediately so prop is purely visual.
-            StripComponentAll<ItemDrop>(prop);
-            StripComponentAll<EffectArea>(prop);
-            StripComponentAll<RandomMaterialValues>(prop);
-            StripComponentAll<ZNetView>(prop);
-            StripComponentAll<Rigidbody>(prop);
-            StripComponentAll<Collider>(prop);
-            StripComponentAll<ParticleSystem>(prop);
-            StripComponentAll<Light>(prop);
+            prop.SetActive(true);
+        }
+
+        private static void StripZeroZdoPrefabComponents(GameObject root)
+        {
+            StripComponentAll<PrivateArea>(root);
+            StripComponentAll<RandomMaterialValues>(root);
+            StripComponentAll<MaterialVariation>(root);
+            StripComponentAll<StaticPhysics>(root);
+            StripComponentAll<TimedDestruction>(root);
+            StripComponentAll<EffectArea>(root);
+            StripComponentAll<CinderSpawner>(root);
+            StripComponentAll<Fireplace>(root);
+            StripComponentAll<SmokeSpawner>(root);
+            StripComponentAll<Piece>(root);
+            StripComponentAll<WearNTear>(root);
+            StripComponentAll<ItemDrop>(root);
+            StripComponentAll<BaseAI>(root);
+            StripComponentAll<Character>(root);
+            StripComponentAll<ZSyncTransform>(root);
+            StripComponentAll<ZSyncAnimation>(root);
+            StripComponentAll<ZNetView>(root);
+            StripComponentAll<Rigidbody>(root);
+            StripComponentAll<Collider>(root);
+            StripComponentAll<ZSFX>(root);
+            StripComponentAll<AudioSource>(root);
         }
 
         private static void StripComponentAll<T>(GameObject root) where T : Component
@@ -4872,15 +4958,12 @@ namespace ValheimTTT.Server
 
         private static void EnsureSharedMaterials()
         {
-            if (_skinMat != null)
+            if (_hitFlashMat != null)
             {
                 return;
             }
 
             Shader? shader = Shader.Find("Standard") ?? Shader.Find("Sprites/Default");
-            _skinMat = CreateMat(shader, new Color(0.84f, 0.68f, 0.56f, 1f));
-            _ironMat = CreateMat(shader, new Color(0.55f, 0.58f, 0.62f, 1f));
-            _leatherMat = CreateMat(shader, new Color(0.32f, 0.22f, 0.14f, 1f));
             _hitFlashMat = CreateMat(shader, new Color(0.95f, 0.2f, 0.2f, 1f));
             _cryoMat = CreateMat(shader, new Color(0.32f, 0.85f, 0.98f, 1f));
             _draugrMat = CreateMat(shader, new Color(0.18f, 0.56f, 0.28f, 1f));

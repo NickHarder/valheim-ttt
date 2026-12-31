@@ -43,6 +43,56 @@ namespace ValheimTTT.Arena
         private float _wardRingCenterZ;
         private float _wardRingRadius;
         private const int BoundaryWardTorchCount = 12;
+
+        private readonly struct TesterMonolithLightEntry
+        {
+            public readonly string TesterId;
+            public readonly Light Light;
+            public readonly Color IdleColor;
+
+            public TesterMonolithLightEntry(string testerId, Light light, Color idleColor)
+            {
+                TesterId = testerId;
+                Light = light;
+                IdleColor = idleColor;
+            }
+        }
+
+        private GameObject? _arenaDecorationsRoot;
+        private GameObject? _arenaDecorationsStagingHolder;
+        private readonly List<GameObject> _arenaDecorationObjects = new List<GameObject>();
+        private readonly List<TesterMonolithLightEntry> _testerMonolithLights = new List<TesterMonolithLightEntry>();
+        private string _arenaDecorationsKey = string.Empty;
+        private static Material? _sharedEmberMaterial;
+
+        private static readonly string[] FoliageSuppressionSubstrings =
+        {
+            "Bush",
+            "Shrub",
+            "small",
+            "Beech",
+            "FirTree",
+            "PineTree",
+            "Birch",
+            "Oak",
+            "Rock_"
+        };
+
+        private static readonly (float RelX, float RelZ)[] BrazierWinchCandidateOffsets =
+        {
+            (3.4f, 2.8f),
+            (-3.6f, 2.6f),
+            (4.6f, -2.6f),
+            (0.0f, 3.8f)
+        };
+
+        private static readonly (float RelX, float RelZ)[] MeadCauldronCandidateOffsets =
+        {
+            (-3.4f, -2.6f),
+            (3.6f, -3.2f),
+            (-4.6f, 2.6f),
+            (0.0f, -3.8f)
+        };
         private static readonly Dictionary<GameObject, (bool hasSmoke, bool hasFireplace)> _prefabLightCache = new Dictionary<GameObject, (bool hasSmoke, bool hasFireplace)>();
         private bool _taggedIndexHydrated;
         private static bool _forcedClearSkyEnv;
@@ -150,6 +200,7 @@ namespace ValheimTTT.Arena
             _arenaSyncSubscribed = true;
             UnicastRpcBus.OnArenaSyncReceived += HandleClientArenaSync;
             UnicastRpcBus.OnRoundStateReceived += HandleClientRoundState;
+            UnicastRpcBus.OnTesterResultReceived += HandleClientTesterResult;
         }
 
         public (float x, float y, float z) GetArenaCenter()
@@ -213,6 +264,7 @@ namespace ValheimTTT.Arena
             }
 
             RefreshRunicWardPerimeterRing();
+            RefreshZeroZdoArenaDecorations();
         }
 
         private static void HandleClientRoundState(RoundStatePacket pkt)
@@ -236,6 +288,16 @@ namespace ValheimTTT.Arena
             else if (Instance._isOpenWorldActive)
             {
                 Instance.RefreshRunicWardPerimeterRing();
+            }
+
+            if (pkt.Phase == RoundPhase.Wait || pkt.Phase == RoundPhase.Prep)
+            {
+                Instance.RefreshZeroZdoArenaDecorations();
+                Instance.ResetTesterMonolithLights();
+            }
+            else if (pkt.Phase != RoundPhase.Active)
+            {
+                Instance.DestroyZeroZdoArenaDecorations();
             }
         }
 
@@ -266,6 +328,7 @@ namespace ValheimTTT.Arena
         {
             RestoreSuppressedWorldVisuals();
             DestroyRunicWardPerimeterRing();
+            DestroyZeroZdoArenaDecorations();
             TttValheimTwistsRuntime.RestoreClientRavenFogIfNeeded();
             TttGroundedSiteLocator.ClearCache();
             _activeArena = null;
@@ -325,6 +388,10 @@ namespace ValheimTTT.Arena
                 _activeBoundaryRadius = explicitOpenWorld
                     ? (TttConfig.Instance?.OpenWorldBoundaryRadius.Value ?? TttGroundedSiteLocator.DefaultOpenWorldBoundaryRadius)
                     : 0f;
+                if (!GUIManager.IsHeadless())
+                {
+                    RefreshZeroZdoArenaDecorations();
+                }
                 return;
             }
 
@@ -412,6 +479,10 @@ namespace ValheimTTT.Arena
                 HydrateTaggedArenaZdoIndexIfNeeded();
                 LockArenaPieces();
                 RefreshRunicWardPerimeterRing();
+                if (!GUIManager.IsHeadless())
+                {
+                    RefreshZeroZdoArenaDecorations();
+                }
                 return;
             }
 
@@ -425,12 +496,13 @@ namespace ValheimTTT.Arena
             if (clearedPrevious || !HasExistingArenaPiecesNear(resolvedX, resolvedY, resolvedZ))
             {
                 bool nonPersistent = resolvedY < SkyArenaMinY || useOpenWorld;
-                if (!useOpenWorld && resolvedY < SkyArenaMinY && !isOceanFjord)
+                bool snapOutdoorYardProps = !useOpenWorld && resolvedY < SkyArenaMinY && !isOceanFjord;
+                if (snapOutdoorYardProps)
                 {
                     SuppressOverlappingWorldVisuals(definition, resolvedX, resolvedZ);
                 }
 
-                SpawnArenaPieces(definition, resolvedX, resolvedY, resolvedZ, nonPersistent);
+                SpawnArenaPieces(definition, resolvedX, resolvedY, resolvedZ, nonPersistent, snapOutdoorYardProps);
 
                 if (!useOpenWorld && resolvedY < SkyArenaMinY)
                 {
@@ -483,6 +555,10 @@ namespace ValheimTTT.Arena
             _loadedArenaKey = targetKey;
             LockArenaPieces();
             RefreshRunicWardPerimeterRing();
+            if (!GUIManager.IsHeadless())
+            {
+                RefreshZeroZdoArenaDecorations();
+            }
         }
 
         private void ApplyLoadedArenaDefinition(
@@ -728,12 +804,27 @@ namespace ValheimTTT.Arena
             float worldMinZ = originZ + minZ - 3.0f;
             float worldMaxZ = originZ + maxZ + 3.0f;
 
-            void TrySuppressComponent(Component comp)
+            bool IsProtectedArenaOrPlayerObject(GameObject go)
             {
-                if (comp == null || comp.gameObject == null || !comp.gameObject.activeSelf) return;
-                if (comp.GetComponentInParent<Player>() != null) return;
+                if (go == null) return true;
+                if ((go.hideFlags & HideFlags.HideAndDontSave) != 0) return true;
+                Transform root = go.transform.root;
+                if (root != null && root.gameObject != null && (root.gameObject.hideFlags & HideFlags.HideAndDontSave) != 0)
+                {
+                    return true;
+                }
 
-                ZNetView nv = comp.GetComponentInParent<ZNetView>();
+                if (go.name.StartsWith("ValheimTTT_", StringComparison.Ordinal) ||
+                    go.name.StartsWith("TTT_", StringComparison.Ordinal))
+                {
+                    return true;
+                }
+
+                if (go.GetComponentInParent<Player>() != null) return true;
+                if (go.GetComponentInParent<TttSabotageFixture>() != null) return true;
+                if (go.GetComponentInChildren<TttSabotageFixture>(true) != null) return true;
+
+                ZNetView nv = go.GetComponentInParent<ZNetView>();
                 if (nv != null && nv.IsValid())
                 {
                     ZDO? zdo = nv.GetZDO();
@@ -742,20 +833,33 @@ namespace ValheimTTT.Arena
                          zdo.GetInt(TttZdoKeys.RoundDynamicTag, 0) != 0 ||
                          zdo.GetInt(TttZdoKeys.CorpseUid, 0) != 0))
                     {
-                        return;
+                        return true;
                     }
                 }
 
-                Vector3 p = comp.transform.position;
+                return false;
+            }
+
+            void TrySuppressGameObject(GameObject? go)
+            {
+                if (go == null || !go.activeSelf) return;
+                if (IsProtectedArenaOrPlayerObject(go)) return;
+
+                Vector3 p = go.transform.position;
                 if (p.x >= worldMinX && p.x <= worldMaxX && p.z >= worldMinZ && p.z <= worldMaxZ)
                 {
-                    GameObject go = comp.gameObject;
                     go.SetActive(false);
                     if (_suppressedVisualInstanceIds.Add(go.GetInstanceID()))
                     {
                         _suppressedWorldVisuals.Add(go);
                     }
                 }
+            }
+
+            void TrySuppressComponent(Component? comp)
+            {
+                if (comp == null) return;
+                TrySuppressGameObject(comp.gameObject);
             }
 
             TreeBase[] trees = UnityEngine.Object.FindObjectsByType<TreeBase>(FindObjectsSortMode.None);
@@ -769,6 +873,79 @@ namespace ValheimTTT.Arena
 
             Destructible[] destructibles = UnityEngine.Object.FindObjectsByType<Destructible>(FindObjectsSortMode.None);
             for (int i = 0; i < destructibles.Length; i++) TrySuppressComponent(destructibles[i]);
+
+            Pickable[] pickables = UnityEngine.Object.FindObjectsByType<Pickable>(FindObjectsSortMode.None);
+            for (int i = 0; i < pickables.Length; i++) TrySuppressComponent(pickables[i]);
+
+            TreeLog[] logs = UnityEngine.Object.FindObjectsByType<TreeLog>(FindObjectsSortMode.None);
+            for (int i = 0; i < logs.Length; i++) TrySuppressComponent(logs[i]);
+
+            // Catch static bushes, saplings, shrubs, and decorative rocks that lack Destructible/TreeBase/Pickable.
+            MeshRenderer[] renderers = UnityEngine.Object.FindObjectsByType<MeshRenderer>(FindObjectsSortMode.None);
+            for (int i = 0; i < renderers.Length; i++)
+            {
+                MeshRenderer mr = renderers[i];
+                if (mr == null || !mr.gameObject.activeInHierarchy) continue;
+
+                Vector3 p = mr.transform.position;
+                if (p.x < worldMinX || p.x > worldMaxX || p.z < worldMinZ || p.z > worldMaxZ) continue;
+                if (mr.GetComponentInParent<Heightmap>() != null ||
+                    mr.GetComponentInParent<Piece>() != null ||
+                    mr.GetComponentInParent<WearNTear>() != null)
+                {
+                    continue;
+                }
+
+                GameObject? matchedTarget = ResolveNamedFoliageTarget(mr.transform);
+                if (matchedTarget != null)
+                {
+                    TrySuppressGameObject(matchedTarget);
+                }
+            }
+        }
+
+        private static bool MatchesFoliageSuppressionName(string? name)
+        {
+            if (string.IsNullOrEmpty(name)) return false;
+
+            for (int i = 0; i < FoliageSuppressionSubstrings.Length; i++)
+            {
+                if (name!.IndexOf(FoliageSuppressionSubstrings[i], StringComparison.OrdinalIgnoreCase) >= 0)
+                {
+                    return true;
+                }
+            }
+
+            return false;
+        }
+
+        private static GameObject? ResolveNamedFoliageTarget(Transform leaf)
+        {
+            GameObject? candidate = null;
+            Transform? cur = leaf;
+            int depth = 0;
+            while (cur != null && depth < 6)
+            {
+                GameObject go = cur.gameObject;
+                if (go.GetComponent<Heightmap>() != null ||
+                    go.GetComponent<Player>() != null ||
+                    go.GetComponent<Piece>() != null ||
+                    go.GetComponent<WearNTear>() != null ||
+                    go.GetComponent<TttSabotageFixture>() != null)
+                {
+                    break;
+                }
+
+                if (MatchesFoliageSuppressionName(go.name))
+                {
+                    candidate = go;
+                }
+
+                cur = cur.parent;
+                depth++;
+            }
+
+            return candidate;
         }
 
         private void SweepInteriorFoliageIfDue()
@@ -899,7 +1076,9 @@ namespace ValheimTTT.Arena
             {
                 torchPrefab = ZNetScene.instance.GetPrefab("piece_groundtorch_blue")
                     ?? ZNetScene.instance.GetPrefab("piece_dvergr_pole")
-                    ?? ZNetScene.instance.GetPrefab("piece_groundtorch");
+                    ?? ZNetScene.instance.GetPrefab("piece_groundtorch")
+                    ?? ZNetScene.instance.GetPrefab("piece_groundtorch_wood")
+                    ?? ZNetScene.instance.GetPrefab("guard_stone");
             }
 
             float torchStep = Mathf.PI * 2f / BoundaryWardTorchCount;
@@ -931,21 +1110,8 @@ namespace ValheimTTT.Arena
                         torchGo.name = $"ValheimTTT_BoundaryWardTorch_{i}";
                         torchGo.hideFlags = HideFlags.HideAndDontSave;
 
-                        // Strip all network, physics, wear, smoke, fireplace, and material-variation scripts BEFORE activating.
-                        StripTorchComponentsImmediate<RandomMaterialValues>(torchGo);
-                        StripTorchComponentsImmediate<MaterialVariation>(torchGo);
-                        StripTorchComponentsImmediate<StaticPhysics>(torchGo);
-                        StripTorchComponentsImmediate<EffectArea>(torchGo);
-                        StripTorchComponentsImmediate<CinderSpawner>(torchGo);
-                        StripTorchComponentsImmediate<Fireplace>(torchGo);
-                        StripTorchComponentsImmediate<SmokeSpawner>(torchGo);
-                        StripTorchComponentsImmediate<Piece>(torchGo);
-                        StripTorchComponentsImmediate<WearNTear>(torchGo);
-                        StripTorchComponentsImmediate<ZSyncTransform>(torchGo);
-                        StripTorchComponentsImmediate<ZSyncAnimation>(torchGo);
-                        StripTorchComponentsImmediate<ZNetView>(torchGo);
-                        StripTorchComponentsImmediate<Collider>(torchGo);
-                        StripTorchComponentsImmediate<Rigidbody>(torchGo);
+                        // Strip all network, physics, wear, smoke, fireplace, AI, and material-variation scripts BEFORE activating.
+                        StripZeroZdoDecorationComponents(torchGo, stripColliders: true, stripVanillaInteractions: true);
 
                         torchGo.transform.SetParent(_wardRingObject.transform, worldPositionStays: true);
                         torchGo.SetActive(true);
@@ -954,18 +1120,14 @@ namespace ValheimTTT.Arena
 
                 if (torchGo == null)
                 {
-                    torchGo = GameObject.CreatePrimitive(PrimitiveType.Cylinder);
-                    torchGo.name = $"ValheimTTT_BoundaryWardTorchFallback_{i}";
+                    torchGo = new GameObject($"ValheimTTT_BoundaryWardTorchFallback_{i}");
                     torchGo.hideFlags = HideFlags.HideAndDontSave;
                     torchGo.transform.SetParent(_wardRingObject.transform, worldPositionStays: false);
                     torchGo.transform.position = pos + new Vector3(0f, 1.1f, 0f);
-                    torchGo.transform.localScale = new Vector3(0.22f, 1.1f, 0.22f);
-
-                    Collider? fallbackCol = torchGo.GetComponent<Collider>();
-                    if (fallbackCol != null)
-                    {
-                        UnityEngine.Object.DestroyImmediate(fallbackCol);
-                    }
+                    AddEmberParticles(
+                        torchGo,
+                        new Color(0.28f, 0.85f, 1.0f, 0.92f),
+                        new Color(0.14f, 0.55f, 0.95f, 0.65f));
                 }
 
                 Light wardLight = torchGo.AddComponent<Light>();
@@ -978,6 +1140,100 @@ namespace ValheimTTT.Arena
             }
         }
 
+        private static void StripZeroZdoDecorationComponents(
+            GameObject root,
+            bool stripColliders,
+            bool stripVanillaInteractions)
+        {
+            if (root == null) return;
+
+            StripTorchComponentsImmediate<PrivateArea>(root);
+            StripTorchComponentsImmediate<CraftingStation>(root);
+            StripTorchComponentsImmediate<Container>(root);
+            StripTorchComponentsImmediate<Fermenter>(root);
+            StripTorchComponentsImmediate<RandomMaterialValues>(root);
+            StripTorchComponentsImmediate<MaterialVariation>(root);
+            StripTorchComponentsImmediate<StaticPhysics>(root);
+            StripTorchComponentsImmediate<TimedDestruction>(root);
+            StripTorchComponentsImmediate<EffectArea>(root);
+            StripTorchComponentsImmediate<CinderSpawner>(root);
+            StripTorchComponentsImmediate<Fireplace>(root);
+            StripTorchComponentsImmediate<SmokeSpawner>(root);
+            StripTorchComponentsImmediate<Piece>(root);
+            StripTorchComponentsImmediate<WearNTear>(root);
+            StripTorchComponentsImmediate<ItemDrop>(root);
+            StripTorchComponentsImmediate<Character>(root);
+            StripTorchComponentsImmediate<BaseAI>(root);
+            StripTorchComponentsImmediate<ZSyncTransform>(root);
+            StripTorchComponentsImmediate<ZSyncAnimation>(root);
+
+            if (stripVanillaInteractions)
+            {
+                MonoBehaviour[] behaviours = root.GetComponentsInChildren<MonoBehaviour>(true);
+                for (int i = 0; i < behaviours.Length; i++)
+                {
+                    MonoBehaviour mb = behaviours[i];
+                    if (mb != null && !(mb is TttSabotageFixture) && (mb is Hoverable || mb is Interactable))
+                    {
+                        UnityEngine.Object.DestroyImmediate(mb);
+                    }
+                }
+            }
+
+            StripTorchComponentsImmediate<ZNetView>(root);
+            if (stripColliders)
+            {
+                StripTorchComponentsImmediate<Collider>(root);
+            }
+            StripTorchComponentsImmediate<Rigidbody>(root);
+        }
+
+        private static void AddEmberParticles(GameObject target, Color colorA, Color colorB)
+        {
+            if (target == null) return;
+
+            var embers = target.AddComponent<ParticleSystem>();
+            var main = embers.main;
+            main.duration = 2.0f;
+            main.loop = true;
+            main.startLifetime = new ParticleSystem.MinMaxCurve(0.8f, 1.6f);
+            main.startSpeed = new ParticleSystem.MinMaxCurve(0.25f, 0.75f);
+            main.startSize = new ParticleSystem.MinMaxCurve(0.10f, 0.24f);
+            main.startColor = new ParticleSystem.MinMaxGradient(colorA, colorB);
+            main.gravityModifier = -0.18f;
+            main.maxParticles = 32;
+
+            var emission = embers.emission;
+            emission.enabled = true;
+            emission.rateOverTime = 14f;
+
+            var shape = embers.shape;
+            shape.enabled = true;
+            shape.shapeType = ParticleSystemShapeType.Sphere;
+            shape.radius = 0.25f;
+
+            if (_sharedEmberMaterial == null)
+            {
+                Shader? shader = Shader.Find("Sprites/Default") ?? Shader.Find("Unlit/Color");
+                if (shader != null)
+                {
+                    _sharedEmberMaterial = new Material(shader);
+                    _sharedEmberMaterial.hideFlags = HideFlags.HideAndDontSave;
+                }
+            }
+
+            if (_sharedEmberMaterial != null)
+            {
+                ParticleSystemRenderer? renderer = target.GetComponent<ParticleSystemRenderer>();
+                if (renderer != null)
+                {
+                    renderer.sharedMaterial = _sharedEmberMaterial;
+                }
+            }
+
+            embers.Play();
+        }
+
         private static void StripTorchComponentsImmediate<T>(GameObject root) where T : Component
         {
             T[] comps = root.GetComponentsInChildren<T>(true);
@@ -988,6 +1244,501 @@ namespace ValheimTTT.Arena
                     UnityEngine.Object.DestroyImmediate(comps[i]);
                 }
             }
+        }
+
+        private GameObject? InstantiateZeroZdoArenaVisual(
+            string[] prefabCandidates,
+            Vector3 worldPos,
+            Quaternion worldRot,
+            Transform parent,
+            string instanceName)
+        {
+            if (ZNetScene.instance == null || _arenaDecorationsStagingHolder == null || prefabCandidates == null)
+            {
+                return null;
+            }
+
+            GameObject? chosenPrefab = null;
+            for (int i = 0; i < prefabCandidates.Length; i++)
+            {
+                string candidate = prefabCandidates[i];
+                if (string.IsNullOrEmpty(candidate)) continue;
+                chosenPrefab = ZNetScene.instance.GetPrefab(candidate);
+                if (chosenPrefab != null) break;
+            }
+
+            if (chosenPrefab == null)
+            {
+                return null;
+            }
+
+            GameObject? clone;
+            bool prevDisable = ZNetView.m_forceDisableInit;
+            ZNetView.m_forceDisableInit = true;
+            try
+            {
+                clone = UnityEngine.Object.Instantiate(chosenPrefab, worldPos, worldRot, _arenaDecorationsStagingHolder.transform);
+            }
+            finally
+            {
+                ZNetView.m_forceDisableInit = prevDisable;
+            }
+
+            if (clone == null)
+            {
+                return null;
+            }
+
+            clone.name = instanceName;
+            clone.hideFlags = HideFlags.HideAndDontSave;
+            StripZeroZdoDecorationComponents(clone, stripColliders: true, stripVanillaInteractions: true);
+            clone.transform.SetParent(parent, worldPositionStays: true);
+            clone.SetActive(true);
+            return clone;
+        }
+
+        public void RefreshZeroZdoArenaDecorations()
+        {
+            if (GUIManager.IsHeadless() || (ZNet.instance != null && ZNet.instance.IsDedicated()))
+            {
+                return;
+            }
+
+            if (_activeArena == null || ZNetScene.instance == null)
+            {
+                DestroyZeroZdoArenaDecorations();
+                return;
+            }
+
+            string key = $"{_activeArena.Name}:{_centerX:F1}:{_elevationY:F1}:{_centerZ:F1}:{_isOpenWorldActive}:{_activeArena.Testers.Count}";
+            if (_arenaDecorationsRoot != null && _arenaDecorationsKey == key)
+            {
+                return;
+            }
+
+            DestroyZeroZdoArenaDecorations();
+
+            _arenaDecorationsRoot = new GameObject("ValheimTTT_ZeroZdoArenaDecorations");
+            _arenaDecorationsRoot.hideFlags = HideFlags.HideAndDontSave;
+            UnityEngine.Object.DontDestroyOnLoad(_arenaDecorationsRoot);
+
+            _arenaDecorationsStagingHolder = new GameObject("ValheimTTT_ArenaDecorationsStaging");
+            _arenaDecorationsStagingHolder.SetActive(false);
+            _arenaDecorationsStagingHolder.hideFlags = HideFlags.HideAndDontSave;
+            UnityEngine.Object.DontDestroyOnLoad(_arenaDecorationsStagingHolder);
+
+            SpawnTesterBloodOathMonoliths(_activeArena);
+
+            if (_elevationY < SkyArenaMinY && !TttGroundedSiteLocator.IsOceanFjordArena(_activeArena.Name))
+            {
+                SpawnGroundedSabotageFixtures(_activeArena);
+            }
+
+            _arenaDecorationsKey = key;
+        }
+
+        private void SpawnTesterBloodOathMonoliths(ArenaDefinition arena)
+        {
+            if (_arenaDecorationsRoot == null || arena.Testers.Count == 0)
+            {
+                return;
+            }
+
+            string[] monolithPrefabs = { "guard_stone", "RuneStone" };
+            string[] leftTorchPrefabs = { "piece_groundtorch_blue", "piece_groundtorch_red", "piece_groundtorch_wood", "piece_groundtorch" };
+            string[] rightTorchPrefabs = { "piece_groundtorch_red", "piece_groundtorch_blue", "piece_groundtorch_wood", "piece_groundtorch" };
+
+            Color idleAmber = new Color(1.0f, 0.72f, 0.28f);
+            Color idleCyan = new Color(0.28f, 0.85f, 1.0f);
+
+            for (int i = 0; i < arena.Testers.Count; i++)
+            {
+                TesterEntityDef tester = arena.Testers[i];
+                string testerId = string.IsNullOrWhiteSpace(tester.Id) ? $"tester_{i + 1}" : tester.Id.Trim();
+
+                Vector3 testerPos = new Vector3(_centerX + tester.X, _elevationY + tester.Y, _centerZ + tester.Z);
+                Quaternion testerRot = Quaternion.Euler(0f, tester.Yaw, 0f);
+                Vector3 forward = testerRot * Vector3.forward;
+                Vector3 right = testerRot * Vector3.right;
+
+                Vector3 monolithPos = testerPos + forward * 1.8f;
+                Quaternion monolithRot = Quaternion.LookRotation(-forward, Vector3.up);
+
+                GameObject? monolithGo = InstantiateZeroZdoArenaVisual(
+                    monolithPrefabs,
+                    monolithPos,
+                    monolithRot,
+                    _arenaDecorationsRoot.transform,
+                    $"ValheimTTT_BloodOathMonolith_{testerId}");
+
+                if (monolithGo == null)
+                {
+                    monolithGo = new GameObject($"ValheimTTT_BloodOathMonolith_{testerId}");
+                    monolithGo.hideFlags = HideFlags.HideAndDontSave;
+                    monolithGo.transform.SetParent(_arenaDecorationsRoot.transform, worldPositionStays: false);
+                    monolithGo.transform.position = monolithPos;
+                    monolithGo.transform.rotation = monolithRot;
+                    AddEmberParticles(monolithGo, idleAmber, idleCyan);
+                }
+
+                GameObject monolithLightGo = new GameObject("MonolithRuneGlow");
+                monolithLightGo.hideFlags = HideFlags.HideAndDontSave;
+                monolithLightGo.transform.SetParent(monolithGo.transform, worldPositionStays: false);
+                monolithLightGo.transform.localPosition = new Vector3(0f, 1.35f, 0f);
+                Light monolithLight = monolithLightGo.AddComponent<Light>();
+                monolithLight.type = LightType.Point;
+                monolithLight.color = idleAmber;
+                monolithLight.range = 8.0f;
+                monolithLight.intensity = 2.2f;
+                _testerMonolithLights.Add(new TesterMonolithLightEntry(testerId, monolithLight, idleAmber));
+                _arenaDecorationObjects.Add(monolithGo);
+
+                Vector3 leftPos = monolithPos - right * 0.95f;
+                GameObject? leftTorch = InstantiateZeroZdoArenaVisual(
+                    leftTorchPrefabs,
+                    leftPos,
+                    monolithRot,
+                    _arenaDecorationsRoot.transform,
+                    $"ValheimTTT_MonolithRuneTorchL_{testerId}");
+                if (leftTorch == null)
+                {
+                    leftTorch = new GameObject($"ValheimTTT_MonolithRuneTorchL_{testerId}");
+                    leftTorch.hideFlags = HideFlags.HideAndDontSave;
+                    leftTorch.transform.SetParent(_arenaDecorationsRoot.transform, worldPositionStays: false);
+                    leftTorch.transform.position = leftPos;
+                    AddEmberParticles(leftTorch, idleCyan, idleAmber);
+                }
+
+                GameObject leftLightGo = new GameObject("RuneTorchLightL");
+                leftLightGo.hideFlags = HideFlags.HideAndDontSave;
+                leftLightGo.transform.SetParent(leftTorch.transform, worldPositionStays: false);
+                leftLightGo.transform.localPosition = new Vector3(0f, 1.35f, 0f);
+                Light leftLight = leftLightGo.AddComponent<Light>();
+                leftLight.type = LightType.Point;
+                leftLight.color = idleCyan;
+                leftLight.range = 7.5f;
+                leftLight.intensity = 2.1f;
+                _testerMonolithLights.Add(new TesterMonolithLightEntry(testerId, leftLight, idleCyan));
+                _arenaDecorationObjects.Add(leftTorch);
+
+                Vector3 rightPos = monolithPos + right * 0.95f;
+                GameObject? rightTorch = InstantiateZeroZdoArenaVisual(
+                    rightTorchPrefabs,
+                    rightPos,
+                    monolithRot,
+                    _arenaDecorationsRoot.transform,
+                    $"ValheimTTT_MonolithRuneTorchR_{testerId}");
+                if (rightTorch == null)
+                {
+                    rightTorch = new GameObject($"ValheimTTT_MonolithRuneTorchR_{testerId}");
+                    rightTorch.hideFlags = HideFlags.HideAndDontSave;
+                    rightTorch.transform.SetParent(_arenaDecorationsRoot.transform, worldPositionStays: false);
+                    rightTorch.transform.position = rightPos;
+                    AddEmberParticles(rightTorch, idleAmber, idleCyan);
+                }
+
+                GameObject rightLightGo = new GameObject("RuneTorchLightR");
+                rightLightGo.hideFlags = HideFlags.HideAndDontSave;
+                rightLightGo.transform.SetParent(rightTorch.transform, worldPositionStays: false);
+                rightLightGo.transform.localPosition = new Vector3(0f, 1.35f, 0f);
+                Light rightLight = rightLightGo.AddComponent<Light>();
+                rightLight.type = LightType.Point;
+                rightLight.color = idleAmber;
+                rightLight.range = 7.5f;
+                rightLight.intensity = 2.1f;
+                _testerMonolithLights.Add(new TesterMonolithLightEntry(testerId, rightLight, idleAmber));
+                _arenaDecorationObjects.Add(rightTorch);
+            }
+        }
+
+        private void HandleClientTesterResult(string testerId, bool isTraitor)
+        {
+            if (_testerMonolithLights.Count == 0)
+            {
+                return;
+            }
+
+            // #FF2B22 crimson on Traitor verdict, #3399FF sapphire on Innocent verdict
+            Color verdictColor = isTraitor
+                ? new Color(1.0f, 0.169f, 0.133f)
+                : new Color(0.20f, 0.60f, 1.0f);
+
+            bool matchedSpecific = false;
+            if (!string.IsNullOrWhiteSpace(testerId))
+            {
+                for (int i = _testerMonolithLights.Count - 1; i >= 0; i--)
+                {
+                    TesterMonolithLightEntry entry = _testerMonolithLights[i];
+                    if (entry.Light == null)
+                    {
+                        _testerMonolithLights.RemoveAt(i);
+                        continue;
+                    }
+
+                    if (string.Equals(entry.TesterId, testerId, StringComparison.OrdinalIgnoreCase))
+                    {
+                        entry.Light.color = verdictColor;
+                        entry.Light.intensity = 3.4f;
+                        entry.Light.range = 9.5f;
+                        matchedSpecific = true;
+                    }
+                }
+            }
+
+            if (!matchedSpecific)
+            {
+                for (int i = _testerMonolithLights.Count - 1; i >= 0; i--)
+                {
+                    TesterMonolithLightEntry entry = _testerMonolithLights[i];
+                    if (entry.Light == null)
+                    {
+                        _testerMonolithLights.RemoveAt(i);
+                        continue;
+                    }
+
+                    entry.Light.color = verdictColor;
+                    entry.Light.intensity = 3.4f;
+                    entry.Light.range = 9.5f;
+                }
+            }
+        }
+
+        private void ResetTesterMonolithLights()
+        {
+            for (int i = _testerMonolithLights.Count - 1; i >= 0; i--)
+            {
+                TesterMonolithLightEntry entry = _testerMonolithLights[i];
+                if (entry.Light == null)
+                {
+                    _testerMonolithLights.RemoveAt(i);
+                    continue;
+                }
+
+                entry.Light.color = entry.IdleColor;
+                entry.Light.intensity = 2.15f;
+                entry.Light.range = 7.5f;
+            }
+        }
+
+        private void SpawnGroundedSabotageFixtures(ArenaDefinition arena)
+        {
+            if (_arenaDecorationsRoot == null)
+            {
+                return;
+            }
+
+            Vector3 winchPos = ChooseDryFixtureSpot(arena, BrazierWinchCandidateOffsets, avoidPos: null);
+            GameObject winchRoot = new GameObject("ValheimTTT_Sabotage_BrazierWinch");
+            winchRoot.hideFlags = HideFlags.HideAndDontSave;
+            winchRoot.transform.SetParent(_arenaDecorationsRoot.transform, worldPositionStays: false);
+            winchRoot.transform.position = winchPos;
+            winchRoot.transform.rotation = Quaternion.identity;
+
+            InstantiateZeroZdoArenaVisual(
+                new[] { "piece_walltorch", "piece_groundtorch_wood", "piece_dvergr_pole" },
+                winchPos + new Vector3(0f, 0.90f, -0.35f),
+                Quaternion.identity,
+                winchRoot.transform,
+                "BrazierWinchSupport");
+
+            GameObject? brazierVisual = InstantiateZeroZdoArenaVisual(
+                new[] { "piece_brazier_ceiling01", "piece_groundtorch", "piece_groundtorch_wood" },
+                winchPos + new Vector3(0f, 2.25f, 0f),
+                Quaternion.identity,
+                winchRoot.transform,
+                "BrazierWinchHangingBrazier");
+
+            if (brazierVisual == null)
+            {
+                GameObject emberAnchor = new GameObject("BrazierEmberFallback");
+                emberAnchor.hideFlags = HideFlags.HideAndDontSave;
+                emberAnchor.transform.SetParent(winchRoot.transform, worldPositionStays: false);
+                emberAnchor.transform.localPosition = new Vector3(0f, 1.90f, 0f);
+                AddEmberParticles(
+                    emberAnchor,
+                    new Color(1.0f, 0.56f, 0.16f, 0.92f),
+                    new Color(1.0f, 0.28f, 0.06f, 0.72f));
+            }
+
+            GameObject winchLightGo = new GameObject("BrazierWinchLight");
+            winchLightGo.hideFlags = HideFlags.HideAndDontSave;
+            winchLightGo.transform.SetParent(winchRoot.transform, worldPositionStays: false);
+            winchLightGo.transform.localPosition = new Vector3(0f, 1.90f, 0f);
+            Light winchLight = winchLightGo.AddComponent<Light>();
+            winchLight.type = LightType.Point;
+            winchLight.color = new Color(1.0f, 0.56f, 0.20f);
+            winchLight.range = 7.5f;
+            winchLight.intensity = 1.85f;
+
+            TttSabotageFixture winchFixture = winchRoot.AddComponent<TttSabotageFixture>();
+            winchFixture.Initialize(SabotageFixtureKind.BrazierWinch);
+            _arenaDecorationObjects.Add(winchRoot);
+
+            Vector3 cauldronPos = ChooseDryFixtureSpot(arena, MeadCauldronCandidateOffsets, avoidPos: winchPos);
+            GameObject cauldronRoot = new GameObject("ValheimTTT_Sabotage_MeadCauldron");
+            cauldronRoot.hideFlags = HideFlags.HideAndDontSave;
+            cauldronRoot.transform.SetParent(_arenaDecorationsRoot.transform, worldPositionStays: false);
+            cauldronRoot.transform.position = cauldronPos;
+            cauldronRoot.transform.rotation = Quaternion.identity;
+
+            GameObject? cauldronVisual = InstantiateZeroZdoArenaVisual(
+                new[] { "piece_cauldron", "fermenter", "piece_table" },
+                cauldronPos,
+                Quaternion.identity,
+                cauldronRoot.transform,
+                "MeadCauldronVisual");
+
+            if (cauldronVisual == null)
+            {
+                GameObject steamAnchor = new GameObject("CauldronSteamFallback");
+                steamAnchor.hideFlags = HideFlags.HideAndDontSave;
+                steamAnchor.transform.SetParent(cauldronRoot.transform, worldPositionStays: false);
+                steamAnchor.transform.localPosition = new Vector3(0f, 0.65f, 0f);
+                AddEmberParticles(
+                    steamAnchor,
+                    new Color(1.0f, 0.80f, 0.36f, 0.80f),
+                    new Color(0.88f, 0.62f, 0.20f, 0.55f));
+            }
+
+            GameObject cauldronLightGo = new GameObject("MeadCauldronLight");
+            cauldronLightGo.hideFlags = HideFlags.HideAndDontSave;
+            cauldronLightGo.transform.SetParent(cauldronRoot.transform, worldPositionStays: false);
+            cauldronLightGo.transform.localPosition = new Vector3(0f, 0.65f, 0f);
+            Light cauldronLight = cauldronLightGo.AddComponent<Light>();
+            cauldronLight.type = LightType.Point;
+            cauldronLight.color = new Color(1.0f, 0.68f, 0.28f);
+            cauldronLight.range = 4.5f;
+            cauldronLight.intensity = 1.25f;
+
+            TttSabotageFixture cauldronFixture = cauldronRoot.AddComponent<TttSabotageFixture>();
+            cauldronFixture.Initialize(SabotageFixtureKind.MeadCauldron);
+            _arenaDecorationObjects.Add(cauldronRoot);
+        }
+
+        private Vector3 ChooseDryFixtureSpot(
+            ArenaDefinition arena,
+            (float RelX, float RelZ)[] candidateOffsets,
+            Vector3? avoidPos)
+        {
+            float minDryY = TttGroundedSiteLocator.DefaultWaterLevelY + 0.5f;
+            Vector3 best = new Vector3(
+                _centerX + candidateOffsets[0].RelX,
+                ResolveDryFixtureSurfaceY(_centerX + candidateOffsets[0].RelX, _centerZ + candidateOffsets[0].RelZ, _elevationY),
+                _centerZ + candidateOffsets[0].RelZ);
+
+            for (int i = 0; i < candidateOffsets.Length; i++)
+            {
+                float wx = _centerX + candidateOffsets[i].RelX;
+                float wz = _centerZ + candidateOffsets[i].RelZ;
+                float wy = ResolveDryFixtureSurfaceY(wx, wz, _elevationY);
+                if (wy < minDryY)
+                {
+                    continue;
+                }
+
+                if (avoidPos.HasValue)
+                {
+                    float adx = wx - avoidPos.Value.x;
+                    float adz = wz - avoidPos.Value.z;
+                    if (adx * adx + adz * adz < 3.5f * 3.5f)
+                    {
+                        continue;
+                    }
+                }
+
+                bool tooCloseToTester = false;
+                for (int t = 0; t < arena.Testers.Count; t++)
+                {
+                    float tdx = wx - (_centerX + arena.Testers[t].X);
+                    float tdz = wz - (_centerZ + arena.Testers[t].Z);
+                    if (tdx * tdx + tdz * tdz < 2.5f * 2.5f)
+                    {
+                        tooCloseToTester = true;
+                        break;
+                    }
+                }
+
+                if (tooCloseToTester)
+                {
+                    continue;
+                }
+
+                return new Vector3(wx, wy, wz);
+            }
+
+            if (best.y < minDryY)
+            {
+                best.y = Math.Max(_elevationY, minDryY);
+            }
+
+            return best;
+        }
+
+        private static float ResolveDryFixtureSurfaceY(float worldX, float worldZ, float refY)
+        {
+            RaycastHit[] hits = Physics.RaycastAll(
+                new Vector3(worldX, refY + 4.5f, worldZ),
+                Vector3.down,
+                14f,
+                Physics.DefaultRaycastLayers,
+                QueryTriggerInteraction.Ignore);
+
+            if (hits != null && hits.Length > 0)
+            {
+                float bestY = float.MinValue;
+                bool found = false;
+                for (int i = 0; i < hits.Length; i++)
+                {
+                    Collider? col = hits[i].collider;
+                    if (col == null || col.GetComponentInParent<Player>() != null)
+                    {
+                        continue;
+                    }
+
+                    float hy = hits[i].point.y;
+                    if (hy >= refY - 5.5f && hy <= refY + 3.5f && hy > bestY)
+                    {
+                        bestY = hy;
+                        found = true;
+                    }
+                }
+
+                if (found)
+                {
+                    return bestY;
+                }
+            }
+
+            return TttGroundedSiteLocator.SampleLiveGroundHeight(worldX, worldZ, refY);
+        }
+
+        public void DestroyZeroZdoArenaDecorations()
+        {
+            TttSabotageFixture.ResetRoundState();
+            _testerMonolithLights.Clear();
+
+            for (int i = 0; i < _arenaDecorationObjects.Count; i++)
+            {
+                if (_arenaDecorationObjects[i] != null)
+                {
+                    UnityEngine.Object.Destroy(_arenaDecorationObjects[i]);
+                }
+            }
+            _arenaDecorationObjects.Clear();
+
+            if (_arenaDecorationsStagingHolder != null)
+            {
+                UnityEngine.Object.Destroy(_arenaDecorationsStagingHolder);
+                _arenaDecorationsStagingHolder = null;
+            }
+
+            if (_arenaDecorationsRoot != null)
+            {
+                UnityEngine.Object.Destroy(_arenaDecorationsRoot);
+                _arenaDecorationsRoot = null;
+            }
+
+            _arenaDecorationsKey = string.Empty;
         }
 
         private void DestroyRunicWardPerimeterRing()
@@ -1408,18 +2159,29 @@ namespace ValheimTTT.Arena
             return total;
         }
 
-        private void SpawnArenaPieces(ArenaDefinition definition, float centerX, float elevationY, float centerZ, bool nonPersistent = false)
+        private void SpawnArenaPieces(
+            ArenaDefinition definition,
+            float centerX,
+            float elevationY,
+            float centerZ,
+            bool nonPersistent = false,
+            bool snapOutdoorYardProps = false)
         {
             if (ZNetScene.instance == null) return;
 
             Vector3 origin = new Vector3(centerX, elevationY, centerZ);
             for (int i = 0; i < definition.Pieces.Count; i++)
             {
-                SpawnSinglePiece(definition.Pieces[i], origin, nonPersistent);
+                SpawnSinglePiece(definition.Pieces[i], origin, nonPersistent, snapOutdoorYardProps, definition);
             }
         }
 
-        private bool SpawnSinglePiece(BlueprintPieceDef pieceDef, Vector3 origin, bool nonPersistent = false)
+        private bool SpawnSinglePiece(
+            BlueprintPieceDef pieceDef,
+            Vector3 origin,
+            bool nonPersistent = false,
+            bool snapOutdoorYardProps = false,
+            ArenaDefinition? arenaDefinition = null)
         {
             if (ZNetScene.instance == null || pieceDef == null) return false;
 
@@ -1427,6 +2189,14 @@ namespace ValheimTTT.Arena
             if (prefab == null) return false;
 
             Vector3 worldPos = origin + new Vector3(pieceDef.PosX, pieceDef.PosY, pieceDef.PosZ);
+            if (snapOutdoorYardProps &&
+                arenaDefinition != null &&
+                BlueprintArenaLoader.IsOutdoorNonStructuralGroundedProp(arenaDefinition, pieceDef))
+            {
+                float liveGroundY = TttGroundedSiteLocator.SampleLiveGroundHeight(worldPos.x, worldPos.z, worldPos.y);
+                worldPos.y = liveGroundY + Math.Max(0f, pieceDef.PosY);
+            }
+
             Quaternion worldRot = new Quaternion(pieceDef.RotX, pieceDef.RotY, pieceDef.RotZ, pieceDef.RotW);
             GameObject instance = UnityEngine.Object.Instantiate(prefab, worldPos, worldRot);
             if (instance == null) return false;
@@ -1635,6 +2405,7 @@ namespace ValheimTTT.Arena
         private void ClearExistingArenaPieces()
         {
             RestoreSuppressedWorldVisuals();
+            DestroyZeroZdoArenaDecorations();
             if (ZNet.instance == null || !ZNet.instance.IsServer() || ZDOMan.instance == null) return;
 
             var toRemove = new List<ZDO>();
@@ -1930,6 +2701,7 @@ namespace ValheimTTT.Arena
             {
                 TttValheimTwistsRuntime.RestoreClientRavenFogIfNeeded(__instance);
                 Instance.DestroyRunicWardPerimeterRing();
+                Instance.DestroyZeroZdoArenaDecorations();
 
                 if (_forcedClearSkyEnv)
                 {

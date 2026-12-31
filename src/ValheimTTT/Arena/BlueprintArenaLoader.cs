@@ -130,6 +130,102 @@ namespace ValheimTTT.Arena
             "piece_dvergr_pole"
         };
 
+        private static readonly string[] StructuralPropKeywords =
+        {
+            "wall",
+            "floor",
+            "roof",
+            "beam",
+            "pole",
+            "pillar",
+            "stair",
+            "ladder",
+            "arch",
+            "gate",
+            "door",
+            "grate",
+            "bridge",
+            "foundation",
+            "pier",
+            "stake",
+            "sharpstakes",
+            "marble_2x2",
+            "blackmarble_",
+            "grausten_"
+        };
+
+        private const float OutdoorGroundedPropMaxLocalY = 0.60f;
+        private const float OutdoorGroundedPropFloorClearanceMeters = 2.35f;
+
+        /// <summary>
+        /// Pure-C# classifier identifying outdoor non-structural grounded blueprint props
+        /// (e.g. courtyard barrels, benches, crates, carts, decorative torches) that sit outside
+        /// solid floor footprints and should slope-snap to live terrain height on grounded arenas.
+        /// </summary>
+        public static bool IsOutdoorNonStructuralGroundedProp(ArenaDefinition definition, BlueprintPieceDef piece)
+        {
+            if (definition == null || piece == null)
+            {
+                return false;
+            }
+
+            if (piece.PosY > OutdoorGroundedPropMaxLocalY)
+            {
+                return false;
+            }
+
+            if (!string.IsNullOrWhiteSpace(piece.AdditionalInfo))
+            {
+                return false;
+            }
+
+            string prefab = piece.Prefab;
+            if (string.IsNullOrWhiteSpace(prefab))
+            {
+                return false;
+            }
+
+            if (FloorHalfExtents.ContainsKey(prefab) ||
+                RoofPrefabs.Contains(prefab) ||
+                DoorPrefabs.Contains(prefab))
+            {
+                return false;
+            }
+
+            for (int i = 0; i < StructuralPropKeywords.Length; i++)
+            {
+                if (prefab.IndexOf(StructuralPropKeywords[i], StringComparison.OrdinalIgnoreCase) >= 0)
+                {
+                    return false;
+                }
+            }
+
+            float maxDistSq = OutdoorGroundedPropFloorClearanceMeters * OutdoorGroundedPropFloorClearanceMeters;
+            List<BlueprintPieceDef> pieces = definition.Pieces;
+            for (int i = 0; i < pieces.Count; i++)
+            {
+                BlueprintPieceDef other = pieces[i];
+                if (other == null || ReferenceEquals(other, piece) || string.IsNullOrWhiteSpace(other.Prefab))
+                {
+                    continue;
+                }
+
+                if (!FloorHalfExtents.ContainsKey(other.Prefab))
+                {
+                    continue;
+                }
+
+                float dx = other.PosX - piece.PosX;
+                float dz = other.PosZ - piece.PosZ;
+                if (dx * dx + dz * dz <= maxDistSq)
+                {
+                    return false;
+                }
+            }
+
+            return true;
+        }
+
         public static string GetExternalArenaDirectory()
         {
             string configRoot = TryGetBepInExConfigPath();

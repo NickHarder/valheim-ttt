@@ -825,6 +825,77 @@ namespace ValheimTTT.Tests
             Assert.Equal(constantsVersion, tomlVersion);
         }
 
+        [Fact]
+        public void ZeroCreatePrimitiveAudit_NoGameObjectCreatePrimitiveInValheimTtt()
+        {
+            var (modAssembly, _) = LoadAssemblies();
+            var violations = new List<string>();
+
+            foreach (var type in EnumerateAllTypes(modAssembly.MainModule.Types))
+            {
+                foreach (var method in type.Methods)
+                {
+                    if (!method.HasBody)
+                    {
+                        continue;
+                    }
+
+                    foreach (var instr in method.Body.Instructions)
+                    {
+                        if (instr.Operand is MethodReference mr &&
+                            string.Equals(mr.DeclaringType?.FullName, "UnityEngine.GameObject", StringComparison.Ordinal) &&
+                            string.Equals(mr.Name, "CreatePrimitive", StringComparison.Ordinal))
+                        {
+                            violations.Add($"{type.FullName}::{method.Name} (IL_{instr.Offset:X4}) calls UnityEngine.GameObject::CreatePrimitive");
+                        }
+                    }
+                }
+            }
+
+            Assert.True(
+                violations.Count == 0,
+                "UnityEngine.GameObject.CreatePrimitive calls are forbidden in ValheimTTT.dll:\n" +
+                string.Join("\n", violations));
+        }
+
+        [Fact]
+        public void TttSabotageFixture_ImplementsAllThreeValheim10HoverableMethods()
+        {
+            var (modAssembly, _) = LoadAssemblies();
+            TypeDefinition? fixtureType = modAssembly.MainModule.GetType("ValheimTTT.Combat.TttSabotageFixture");
+            Assert.True(
+                fixtureType != null,
+                "Expected type ValheimTTT.Combat.TttSabotageFixture to exist in ValheimTTT.dll.");
+
+            Assert.True(
+                ImplementsInterface(fixtureType!, "Hoverable"),
+                "ValheimTTT.Combat.TttSabotageFixture must implement Hoverable.");
+            Assert.True(
+                ImplementsInterface(fixtureType!, "Interactable"),
+                "ValheimTTT.Combat.TttSabotageFixture must implement Interactable.");
+
+            var requiredHoverableMethods = new (string Name, string ReturnType)[]
+            {
+                ("GetHoverText", "System.String"),
+                ("GetHoverName", "System.String"),
+                ("GetHoverOffset", "System.Single")
+            };
+
+            foreach (var (methodName, expectedReturnType) in requiredHoverableMethods)
+            {
+                Assert.True(
+                    HasParameterlessInterfaceMethod(fixtureType!, methodName, "Hoverable"),
+                    $"ValheimTTT.Combat.TttSabotageFixture must implement Valheim 1.0 Hoverable method {methodName}().");
+
+                MethodDefinition? methodDef = FindParameterlessInterfaceMethod(fixtureType!, methodName, "Hoverable");
+                Assert.True(
+                    methodDef != null,
+                    $"Could not resolve concrete parameterless Hoverable method {methodName}() on ValheimTTT.Combat.TttSabotageFixture.");
+                Assert.Empty(methodDef!.Parameters);
+                Assert.Equal(expectedReturnType, NormalizeCecilTypeName(methodDef.ReturnType));
+            }
+        }
+
         private static bool MethodInvokesServerPeerAuthGuard(MethodDefinition method, bool isFromServerValid)
         {
             if (MethodInvokesGetServerPeerId(method))
@@ -945,6 +1016,35 @@ namespace ValheimTTT.Tests
             }
 
             return false;
+        }
+
+        private static MethodDefinition? FindParameterlessInterfaceMethod(TypeDefinition type, string methodName, string interfaceFullName)
+        {
+            string explicitName = interfaceFullName + "." + methodName;
+            TypeDefinition? cur = type;
+            while (cur != null)
+            {
+                foreach (var m in cur.Methods)
+                {
+                    if (m.IsAbstract || m.Parameters.Count != 0)
+                    {
+                        continue;
+                    }
+
+                    if (string.Equals(m.Name, methodName, StringComparison.Ordinal) ||
+                        string.Equals(m.Name, explicitName, StringComparison.Ordinal) ||
+                        m.Overrides.Any(ov =>
+                            string.Equals(ov.Name, methodName, StringComparison.Ordinal) &&
+                            string.Equals(ov.DeclaringType.FullName, interfaceFullName, StringComparison.Ordinal)))
+                    {
+                        return m;
+                    }
+                }
+
+                cur = TryResolveTypeSafe(cur.BaseType);
+            }
+
+            return null;
         }
 
         private static bool MethodInvokesGetServerPeerId(MethodDefinition method)

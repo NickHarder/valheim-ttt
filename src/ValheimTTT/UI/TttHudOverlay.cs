@@ -140,7 +140,13 @@ namespace ValheimTTT.UI
         private static float _spiritEchoReceivedTime = -1000f;
         private static readonly List<GameObject> SpiritWispPool = new List<GameObject>(16);
         private static readonly List<Vector3> SpiritWispBasePositions = new List<Vector3>(16);
+        private static GameObject? _spiritWispStagingHolder;
         private static Material? _spiritWispMaterial;
+        private static Material? _spiritWispParticleMaterial;
+
+        // Zero-GC Plain-Text Shadow Cache (for transparent gold drop-shadowed top-center HUD text)
+        private static readonly Dictionary<string, string> _plainShadowTextCache =
+            new Dictionary<string, string>(64, StringComparer.Ordinal);
 
         // Zero-GC World Marker & Banner String Caches
         private static readonly Dictionary<int, string> _c4LabelCache = new Dictionary<int, string>(64);
@@ -195,11 +201,6 @@ namespace ValheimTTT.UI
         private static AudioClip? _wardChime2DClip;
 
         // Cached Bottom-Left & Context Strings (avoid per-frame allocations)
-        private static TttGameMode _lastPillMode = (TttGameMode)255;
-        private static RoundMutator _lastPillMutators = (RoundMutator)ushort.MaxValue;
-        private static string _lastPillPreset = string.Empty;
-        private static string _cachedModePillLine = string.Empty;
-
         private static bool _lastHeaderDead;
         private static TttRole _lastHeaderRole = TttRole.None;
         private static TttGameMode _lastHeaderMode = (TttGameMode)255;
@@ -208,11 +209,17 @@ namespace ValheimTTT.UI
         private static bool _lastHeaderHaste;
         private static int _lastHeaderWaitPlayers = -1;
         private static int _lastHeaderMinPlayers = -1;
-        private static string _cachedHeaderLine = string.Empty;
+        private static string _cachedHeaderRoleLabel = string.Empty;
+        private static string _cachedHeaderTimerLabel = string.Empty;
 
         private static int _lastHpInt = -1;
         private static int _lastStamInt = -1;
-        private static string _cachedVitalsLine = string.Empty;
+        private static string _cachedHpReadout = string.Empty;
+        private static string _cachedStamReadout = string.Empty;
+        private static int _lastCreditsPill = -1;
+        private static string _cachedCreditsPill = string.Empty;
+        private static string _lastVoiceLineRaw = string.Empty;
+        private static string _cachedVoiceLine = string.Empty;
 
         private static TttRole _lastStatusRole = (TttRole)255;
         private static TttGameMode _lastStatusMode = (TttGameMode)255;
@@ -226,7 +233,6 @@ namespace ValheimTTT.UI
         private static bool _lastStatusGlitchWarning;
         private static int _lastStatusKeybindRev = -1;
         private static string _lastStatusVoice = string.Empty;
-        private static string _cachedStatusLine = string.Empty;
         private static string _cachedBadgesLine = string.Empty;
 
         private static TttRole _lastKeybindRole = (TttRole)255;
@@ -259,21 +265,25 @@ namespace ValheimTTT.UI
 
         private GUIStyle? _panelStyle;
         private GUIStyle? _titleStyle;
+        private GUIStyle? _timerStyle;
         private GUIStyle? _bodyStyle;
         private GUIStyle? _smallStyle;
-        private GUIStyle? _pillStyle;
+        private GUIStyle? _footerStyle;
         private GUIStyle? _badgeStripLabelStyle;
         private GUIStyle? _legendLabelStyle;
         private GUIStyle? _bannerTitleStyle;
         private GUIStyle? _bannerSubStyle;
         private GUIStyle? _bannerCueStyle;
         private GUIStyle? _toastStyle;
+        private GUIStyle? _toastShadowStyle;
         private GUIStyle? _markerStyle;
         private GUIStyle? _contextBarStyle;
+        private GUIStyle? _contextBarShadowStyle;
         private GUIStyle? _eclipseBannerStyle;
+        private GUIStyle? _eclipseBannerShadowStyle;
         private Texture2D? _bgTex;
+        private Texture2D? _oakInsetTex;
         private Texture2D? _whiteTex;
-        private Texture2D? _eclipseBannerTex;
         private Texture2D? _eclipseVignetteTex;
 
         private static bool IsEnabled => TttSessionGate.IsActiveOrHeadlessTest;
@@ -371,6 +381,7 @@ namespace ValheimTTT.UI
             _radarBlipLabelCache.Clear();
             _spiritEchoLabelCache.Clear();
             _wardPingLabelCache.Clear();
+            _plainShadowTextCache.Clear();
 
             _lastDnaMarkerDistMeters = -1;
             _lastDnaMarkerRemainingSec = -1;
@@ -395,9 +406,6 @@ namespace ValheimTTT.UI
             _lastPromptHealPoolHp = -1;
             _cachedHealStationPrompt = string.Empty;
 
-            _lastPillMode = (TttGameMode)255;
-            _lastPillMutators = (RoundMutator)ushort.MaxValue;
-            _lastPillPreset = string.Empty;
             _lastHeaderPhase = (RoundPhase)255;
             _lastHeaderMode = (TttGameMode)255;
             _lastHeaderWaitPlayers = -1;
@@ -413,10 +421,14 @@ namespace ValheimTTT.UI
             _lastShardsCollected = -1;
             _lastShardsRequired = -1;
             _lastSpecBracket = (HealthBracket)255;
-            _cachedModePillLine = string.Empty;
-            _cachedHeaderLine = string.Empty;
-            _cachedVitalsLine = string.Empty;
-            _cachedStatusLine = string.Empty;
+            _cachedHeaderRoleLabel = string.Empty;
+            _cachedHeaderTimerLabel = string.Empty;
+            _cachedHpReadout = string.Empty;
+            _cachedStamReadout = string.Empty;
+            _lastCreditsPill = -1;
+            _cachedCreditsPill = string.Empty;
+            _lastVoiceLineRaw = string.Empty;
+            _cachedVoiceLine = string.Empty;
             _cachedBadgesLine = string.Empty;
             _cachedKeybindLine = string.Empty;
             _cachedShardsLine = string.Empty;
@@ -494,7 +506,6 @@ namespace ValheimTTT.UI
         private static void OnEffectiveConfigChanged(TttConfigSnapshotPacket snapshot)
         {
             _lastHeaderMinPlayers = -1;
-            _lastPillPreset = string.Empty;
             _lastKeybindRev = -1;
         }
 
@@ -503,7 +514,6 @@ namespace ValheimTTT.UI
             if (pkt != null && !string.IsNullOrWhiteSpace(pkt.PresetLabel))
             {
                 _arenaPresetLabel = pkt.PresetLabel;
-                _lastPillPreset = string.Empty;
             }
         }
 
@@ -868,6 +878,149 @@ namespace ValheimTTT.UI
             }
         }
 
+        private static GameObject EnsureSpiritWispStagingHolder()
+        {
+            if (_spiritWispStagingHolder == null)
+            {
+                _spiritWispStagingHolder = new GameObject("TTT_SpiritWispStagingHolder")
+                {
+                    hideFlags = HideFlags.HideAndDontSave
+                };
+                _spiritWispStagingHolder.SetActive(false);
+                if (_instance != null)
+                {
+                    _spiritWispStagingHolder.transform.SetParent(_instance.transform, false);
+                }
+            }
+
+            return _spiritWispStagingHolder;
+        }
+
+        private static void StripSpiritWispComponentImmediate<T>(GameObject target) where T : Component
+        {
+            T[] components = target.GetComponentsInChildren<T>(true);
+            for (int i = 0; i < components.Length; i++)
+            {
+                if (components[i] != null)
+                {
+                    DestroyImmediate(components[i]);
+                }
+            }
+        }
+
+        private static GameObject? TryCreateStrippedSpiritCorePrefab(Transform parent)
+        {
+            ZNetScene? scene = ZNetScene.instance;
+            if (scene == null)
+            {
+                return null;
+            }
+
+            string? chosenName = null;
+            GameObject? prefab = scene.GetPrefab("SurtlingCore");
+            if (prefab != null)
+            {
+                chosenName = "SurtlingCore";
+            }
+            else if ((prefab = scene.GetPrefab("Ruby")) != null)
+            {
+                chosenName = "Ruby";
+            }
+            else if ((prefab = scene.GetPrefab("piece_groundtorch_blue")) != null)
+            {
+                chosenName = "piece_groundtorch_blue";
+            }
+
+            if (prefab == null)
+            {
+                return null;
+            }
+
+            GameObject stagingHolder = EnsureSpiritWispStagingHolder();
+            GameObject? clone = null;
+            bool prevDisable = ZNetView.m_forceDisableInit;
+            ZNetView.m_forceDisableInit = true;
+            try
+            {
+                clone = Instantiate(prefab, Vector3.zero, Quaternion.identity, stagingHolder.transform);
+            }
+            finally
+            {
+                ZNetView.m_forceDisableInit = prevDisable;
+            }
+
+            if (clone == null)
+            {
+                return null;
+            }
+
+            clone.name = "WispCore";
+            clone.hideFlags = HideFlags.HideAndDontSave;
+
+            StripSpiritWispComponentImmediate<RandomMaterialValues>(clone);
+            StripSpiritWispComponentImmediate<MaterialVariation>(clone);
+            StripSpiritWispComponentImmediate<StaticPhysics>(clone);
+            StripSpiritWispComponentImmediate<TimedDestruction>(clone);
+            StripSpiritWispComponentImmediate<EffectArea>(clone);
+            StripSpiritWispComponentImmediate<CinderSpawner>(clone);
+            StripSpiritWispComponentImmediate<Fireplace>(clone);
+            StripSpiritWispComponentImmediate<SmokeSpawner>(clone);
+            StripSpiritWispComponentImmediate<Piece>(clone);
+            StripSpiritWispComponentImmediate<WearNTear>(clone);
+            StripSpiritWispComponentImmediate<ItemDrop>(clone);
+            StripSpiritWispComponentImmediate<BaseAI>(clone);
+            StripSpiritWispComponentImmediate<Character>(clone);
+            StripSpiritWispComponentImmediate<ZSyncTransform>(clone);
+            StripSpiritWispComponentImmediate<ZSyncAnimation>(clone);
+            StripSpiritWispComponentImmediate<ZNetView>(clone);
+            StripSpiritWispComponentImmediate<ZSFX>(clone);
+            StripSpiritWispComponentImmediate<AudioSource>(clone);
+            StripSpiritWispComponentImmediate<Rigidbody>(clone);
+            StripSpiritWispComponentImmediate<Collider>(clone);
+
+            if (_spiritWispMaterial == null)
+            {
+                Shader? shader = Shader.Find("Sprites/Default")
+                    ?? Shader.Find("Unlit/Color")
+                    ?? Shader.Find("Standard");
+                if (shader != null)
+                {
+                    _spiritWispMaterial = new Material(shader);
+                    _spiritWispMaterial.color = new Color(0.32f, 0.94f, 1.0f, 0.92f);
+                    if (_spiritWispMaterial.HasProperty("_EmissionColor"))
+                    {
+                        _spiritWispMaterial.EnableKeyword("_EMISSION");
+                        _spiritWispMaterial.SetColor("_EmissionColor", new Color(0.25f, 0.92f, 1.0f) * 1.8f);
+                    }
+                }
+            }
+
+            Renderer[] renderers = clone.GetComponentsInChildren<Renderer>(true);
+            for (int i = 0; i < renderers.Length; i++)
+            {
+                Renderer r = renderers[i];
+                if (r == null || r is ParticleSystemRenderer)
+                {
+                    continue;
+                }
+
+                if (_spiritWispMaterial != null)
+                {
+                    r.sharedMaterial = _spiritWispMaterial;
+                }
+
+                r.shadowCastingMode = UnityEngine.Rendering.ShadowCastingMode.Off;
+                r.receiveShadows = false;
+            }
+
+            clone.transform.SetParent(parent, false);
+            clone.transform.localPosition = Vector3.zero;
+            float coreScale = string.Equals(chosenName, "piece_groundtorch_blue", StringComparison.Ordinal) ? 0.24f : 0.42f;
+            clone.transform.localScale = Vector3.one * coreScale;
+            clone.SetActive(true);
+            return clone;
+        }
+
         private static GameObject GetOrCreateSpiritWispOrb(int index)
         {
             while (SpiritWispPool.Count <= index)
@@ -881,52 +1034,62 @@ namespace ValheimTTT.UI
                 return existing;
             }
 
-            var root = new GameObject($"TTT_SpiritWispOrb_{index}");
+            var root = new GameObject($"TTT_SpiritWispOrb_{index}")
+            {
+                hideFlags = HideFlags.HideAndDontSave
+            };
             if (_instance != null)
             {
                 root.transform.SetParent(_instance.transform, false);
             }
 
-            GameObject sphere = GameObject.CreatePrimitive(PrimitiveType.Sphere);
-            sphere.name = "WispSphere";
-            sphere.transform.SetParent(root.transform, false);
-            sphere.transform.localPosition = Vector3.zero;
-            sphere.transform.localScale = new Vector3(0.24f, 0.24f, 0.24f);
+            TryCreateStrippedSpiritCorePrefab(root.transform);
 
-            Collider? col = sphere.GetComponent<Collider>();
-            if (col != null)
-            {
-                Destroy(col);
-            }
+            var ps = root.AddComponent<ParticleSystem>();
+            var main = ps.main;
+            main.loop = true;
+            main.simulationSpace = ParticleSystemSimulationSpace.World;
+            main.startLifetime = new ParticleSystem.MinMaxCurve(0.8f, 1.4f);
+            main.startSpeed = new ParticleSystem.MinMaxCurve(0.08f, 0.28f);
+            main.startSize = new ParticleSystem.MinMaxCurve(0.10f, 0.22f);
+            main.startColor = new ParticleSystem.MinMaxGradient(new Color(0.32f, 0.94f, 1.0f, 0.85f));
+            main.gravityModifier = -0.10f;
+            main.maxParticles = 24;
 
-            Renderer? r = sphere.GetComponent<Renderer>();
-            if (r != null)
+            var emission = ps.emission;
+            emission.enabled = true;
+            emission.rateOverTime = 12f;
+
+            var shape = ps.shape;
+            shape.enabled = true;
+            shape.shapeType = ParticleSystemShapeType.Sphere;
+            shape.radius = 0.18f;
+
+            ParticleSystemRenderer? psRenderer = root.GetComponent<ParticleSystemRenderer>();
+            if (psRenderer != null)
             {
-                if (_spiritWispMaterial == null)
+                if (_spiritWispParticleMaterial == null)
                 {
-                    Shader? shader = Shader.Find("Sprites/Default")
-                        ?? Shader.Find("Unlit/Color")
-                        ?? Shader.Find("Standard");
-                    if (shader != null)
+                    Shader? particleShader = Shader.Find("Particles/Standard Unlit")
+                        ?? Shader.Find("Legacy Shaders/Particles/Alpha Blended")
+                        ?? Shader.Find("Sprites/Default");
+                    if (particleShader != null)
                     {
-                        _spiritWispMaterial = new Material(shader);
-                        _spiritWispMaterial.color = new Color(0.32f, 0.94f, 1.0f, 0.92f);
-                        if (_spiritWispMaterial.HasProperty("_EmissionColor"))
-                        {
-                            _spiritWispMaterial.EnableKeyword("_EMISSION");
-                            _spiritWispMaterial.SetColor("_EmissionColor", new Color(0.25f, 0.92f, 1.0f) * 1.8f);
-                        }
+                        _spiritWispParticleMaterial = new Material(particleShader);
+                        _spiritWispParticleMaterial.color = new Color(0.32f, 0.94f, 1.0f, 0.88f);
                     }
                 }
 
-                if (_spiritWispMaterial != null)
+                if (_spiritWispParticleMaterial != null)
                 {
-                    r.sharedMaterial = _spiritWispMaterial;
+                    psRenderer.sharedMaterial = _spiritWispParticleMaterial;
                 }
 
-                r.shadowCastingMode = UnityEngine.Rendering.ShadowCastingMode.Off;
-                r.receiveShadows = false;
+                psRenderer.shadowCastingMode = UnityEngine.Rendering.ShadowCastingMode.Off;
+                psRenderer.receiveShadows = false;
             }
+
+            ps.Play();
 
             Light light = root.AddComponent<Light>();
             light.type = LightType.Point;
@@ -1482,10 +1645,22 @@ namespace ValheimTTT.UI
         private void OnDestroy()
         {
             DestroyAllSpiritWispOrbs();
+            if (_spiritWispStagingHolder != null)
+            {
+                Destroy(_spiritWispStagingHolder);
+                _spiritWispStagingHolder = null;
+            }
+
             if (_spiritWispMaterial != null)
             {
                 Destroy(_spiritWispMaterial);
                 _spiritWispMaterial = null;
+            }
+
+            if (_spiritWispParticleMaterial != null)
+            {
+                Destroy(_spiritWispParticleMaterial);
+                _spiritWispParticleMaterial = null;
             }
 
             if (_bgTex != null)
@@ -1494,16 +1669,16 @@ namespace ValheimTTT.UI
                 _bgTex = null;
             }
 
+            if (_oakInsetTex != null)
+            {
+                Destroy(_oakInsetTex);
+                _oakInsetTex = null;
+            }
+
             if (_whiteTex != null)
             {
                 Destroy(_whiteTex);
                 _whiteTex = null;
-            }
-
-            if (_eclipseBannerTex != null)
-            {
-                Destroy(_eclipseBannerTex);
-                _eclipseBannerTex = null;
             }
 
             if (_eclipseVignetteTex != null)
@@ -1548,54 +1723,78 @@ namespace ValheimTTT.UI
                 return;
             }
 
+            // UI Skin B — Weathered Valheim Dark-Oak, Hammered Gold & Parchment palette
             _bgTex = new Texture2D(1, 1);
-            _bgTex.SetPixel(0, 0, new Color(0.07f, 0.08f, 0.10f, 0.84f));
+            _bgTex.SetPixel(0, 0, new Color(0.133f, 0.090f, 0.059f, 0.90f)); // #22170F Dark-Oak
             _bgTex.Apply();
+
+            _oakInsetTex = new Texture2D(1, 1);
+            _oakInsetTex.SetPixel(0, 0, new Color(0.169f, 0.114f, 0.075f, 0.92f)); // #2B1D13 Inner Dark-Oak
+            _oakInsetTex.Apply();
 
             _whiteTex = new Texture2D(1, 1);
             _whiteTex.SetPixel(0, 0, Color.white);
             _whiteTex.Apply();
 
-            _eclipseBannerTex = new Texture2D(1, 1);
-            _eclipseBannerTex.SetPixel(0, 0, new Color(0.24f, 0.03f, 0.06f, 0.92f));
-            _eclipseBannerTex.Apply();
-
             _eclipseVignetteTex = BuildEclipseVignetteTexture();
+
+            Color parchment = new Color(0.949f, 0.894f, 0.776f, 1f);        // #F2E4C6
+            Color mutedParchment = new Color(0.784f, 0.722f, 0.600f, 1f);   // #C8B899
+            Color hammeredGold = new Color(1.0f, 0.851f, 0.490f, 1f);       // #FFD97D
+            Color espressoShadow = new Color(0.078f, 0.051f, 0.031f, 0.95f);// #140D08
 
             _panelStyle = new GUIStyle(GUI.skin.box)
             {
                 normal = { background = _bgTex },
-                padding = new RectOffset(12, 12, 10, 10)
+                padding = new RectOffset(10, 10, 8, 8)
             };
 
             _titleStyle = new GUIStyle(GUI.skin.label)
             {
-                fontSize = 17,
+                fontSize = 16,
                 fontStyle = FontStyle.Bold,
                 richText = true,
-                normal = { textColor = Color.white }
+                normal = { textColor = parchment },
+                padding = new RectOffset(0, 0, 0, 0),
+                margin = new RectOffset(0, 0, 0, 0)
+            };
+
+            _timerStyle = new GUIStyle(GUI.skin.label)
+            {
+                fontSize = 14,
+                fontStyle = FontStyle.Bold,
+                richText = true,
+                alignment = TextAnchor.MiddleRight,
+                normal = { textColor = hammeredGold },
+                padding = new RectOffset(0, 0, 0, 0),
+                margin = new RectOffset(0, 0, 0, 0)
             };
 
             _bodyStyle = new GUIStyle(GUI.skin.label)
             {
-                fontSize = 13,
+                fontSize = 12,
                 richText = true,
-                normal = { textColor = new Color(0.92f, 0.92f, 0.92f, 1f) }
+                normal = { textColor = parchment },
+                padding = new RectOffset(0, 0, 0, 0),
+                margin = new RectOffset(0, 0, 0, 0)
             };
 
             _smallStyle = new GUIStyle(GUI.skin.label)
             {
                 fontSize = 11,
                 richText = true,
-                normal = { textColor = new Color(0.76f, 0.78f, 0.82f, 1f) }
+                normal = { textColor = parchment },
+                padding = new RectOffset(0, 0, 0, 0),
+                margin = new RectOffset(0, 0, 0, 0)
             };
 
-            _pillStyle = new GUIStyle(GUI.skin.label)
+            _footerStyle = new GUIStyle(GUI.skin.label)
             {
-                fontSize = 11,
-                fontStyle = FontStyle.Bold,
+                fontSize = 10,
                 richText = true,
-                normal = { textColor = new Color(0.84f, 0.90f, 1f, 1f) }
+                normal = { textColor = mutedParchment },
+                padding = new RectOffset(0, 0, 0, 0),
+                margin = new RectOffset(0, 0, 0, 0)
             };
 
             _badgeStripLabelStyle = new GUIStyle(GUI.skin.label)
@@ -1604,7 +1803,7 @@ namespace ValheimTTT.UI
                 fontStyle = FontStyle.Bold,
                 richText = true,
                 alignment = TextAnchor.MiddleLeft,
-                normal = { textColor = Color.white },
+                normal = { textColor = parchment },
                 padding = new RectOffset(0, 0, 0, 0)
             };
 
@@ -1614,7 +1813,7 @@ namespace ValheimTTT.UI
                 fontStyle = FontStyle.Bold,
                 richText = false,
                 alignment = TextAnchor.MiddleLeft,
-                normal = { textColor = new Color(0.88f, 0.92f, 0.97f, 1f) },
+                normal = { textColor = parchment },
                 padding = new RectOffset(0, 0, 0, 0)
             };
 
@@ -1624,7 +1823,7 @@ namespace ValheimTTT.UI
                 fontStyle = FontStyle.Bold,
                 richText = true,
                 alignment = TextAnchor.MiddleCenter,
-                normal = { textColor = Color.white }
+                normal = { textColor = hammeredGold }
             };
 
             _bannerSubStyle = new GUIStyle(GUI.skin.label)
@@ -1632,7 +1831,7 @@ namespace ValheimTTT.UI
                 fontSize = 16,
                 richText = true,
                 alignment = TextAnchor.MiddleCenter,
-                normal = { textColor = new Color(0.95f, 0.95f, 0.95f, 1f) }
+                normal = { textColor = parchment }
             };
 
             _bannerCueStyle = new GUIStyle(GUI.skin.label)
@@ -1642,17 +1841,24 @@ namespace ValheimTTT.UI
                 richText = false,
                 wordWrap = true,
                 alignment = TextAnchor.MiddleCenter,
-                normal = { textColor = new Color(1.0f, 0.90f, 0.56f, 1f) }
+                normal = { textColor = hammeredGold }
             };
 
-            _toastStyle = new GUIStyle(GUI.skin.box)
+            // Transparent gold drop-shadowed styles (no opaque grey boxes — 90%+ unobstructed Valheim!)
+            _toastStyle = new GUIStyle(GUI.skin.label)
             {
                 fontSize = 15,
                 fontStyle = FontStyle.Bold,
                 richText = true,
                 alignment = TextAnchor.MiddleCenter,
-                normal = { background = _bgTex, textColor = new Color(1f, 0.86f, 0.35f, 1f) },
-                padding = new RectOffset(14, 14, 8, 8)
+                normal = { background = null, textColor = hammeredGold },
+                padding = new RectOffset(6, 6, 4, 4)
+            };
+
+            _toastShadowStyle = new GUIStyle(_toastStyle)
+            {
+                richText = false,
+                normal = { background = null, textColor = espressoShadow }
             };
 
             _markerStyle = new GUIStyle(GUI.skin.label)
@@ -1661,28 +1867,177 @@ namespace ValheimTTT.UI
                 fontStyle = FontStyle.Bold,
                 richText = true,
                 alignment = TextAnchor.MiddleCenter,
-                normal = { textColor = Color.white }
+                normal = { textColor = parchment }
             };
 
-            _contextBarStyle = new GUIStyle(GUI.skin.box)
+            _contextBarStyle = new GUIStyle(GUI.skin.label)
             {
                 fontSize = 13,
                 fontStyle = FontStyle.Bold,
                 richText = true,
                 alignment = TextAnchor.MiddleCenter,
-                normal = { background = _bgTex, textColor = new Color(0.94f, 0.95f, 0.98f, 1f) },
-                padding = new RectOffset(12, 12, 5, 5)
+                normal = { background = null, textColor = hammeredGold },
+                padding = new RectOffset(6, 6, 4, 4)
             };
 
-            _eclipseBannerStyle = new GUIStyle(GUI.skin.box)
+            _contextBarShadowStyle = new GUIStyle(_contextBarStyle)
+            {
+                richText = false,
+                normal = { background = null, textColor = espressoShadow }
+            };
+
+            _eclipseBannerStyle = new GUIStyle(GUI.skin.label)
             {
                 fontSize = 15,
                 fontStyle = FontStyle.Bold,
                 richText = true,
                 alignment = TextAnchor.MiddleCenter,
-                normal = { background = _eclipseBannerTex, textColor = new Color(1f, 0.86f, 0.35f, 1f) },
-                padding = new RectOffset(14, 14, 7, 7)
+                normal = { background = null, textColor = hammeredGold },
+                padding = new RectOffset(8, 8, 5, 5)
             };
+
+            _eclipseBannerShadowStyle = new GUIStyle(_eclipseBannerStyle)
+            {
+                richText = false,
+                normal = { background = null, textColor = espressoShadow }
+            };
+        }
+
+        private static string GetCachedPlainShadowText(string richText)
+        {
+            if (string.IsNullOrEmpty(richText))
+            {
+                return string.Empty;
+            }
+
+            if (_plainShadowTextCache.TryGetValue(richText, out string? cached))
+            {
+                return cached;
+            }
+
+            if (_plainShadowTextCache.Count >= 128)
+            {
+                _plainShadowTextCache.Clear();
+            }
+
+            var sb = new System.Text.StringBuilder(richText.Length);
+            bool inTag = false;
+            for (int i = 0; i < richText.Length; i++)
+            {
+                char c = richText[i];
+                if (c == '<')
+                {
+                    inTag = true;
+                    continue;
+                }
+
+                if (inTag)
+                {
+                    if (c == '>')
+                    {
+                        inTag = false;
+                    }
+                    continue;
+                }
+
+                sb.Append(c);
+            }
+
+            string plain = sb.ToString();
+            _plainShadowTextCache[richText] = plain;
+            return plain;
+        }
+
+        private void DrawDropShadowedBannerText(
+            Rect rect,
+            string richText,
+            GUIStyle? mainStyle,
+            GUIStyle? shadowStyle,
+            bool drawGoldRule = false,
+            Color? ruleColor = null)
+        {
+            if (string.IsNullOrEmpty(richText) || mainStyle == null)
+            {
+                return;
+            }
+
+            Color prev = GUI.color;
+            float alpha = prev.a;
+
+            if (shadowStyle != null)
+            {
+                string plain = GetCachedPlainShadowText(richText);
+                GUI.color = new Color(1f, 1f, 1f, alpha);
+                GUI.Label(new Rect(rect.x + 1f, rect.y + 1f, rect.width, rect.height), plain, shadowStyle);
+                GUI.Label(new Rect(rect.x + 1f, rect.y + 2f, rect.width, rect.height), plain, shadowStyle);
+            }
+
+            GUI.color = prev;
+            GUI.Label(rect, richText, mainStyle);
+
+            if (drawGoldRule && _whiteTex != null)
+            {
+                Color accent = ruleColor ?? new Color(0.784f, 0.608f, 0.235f, 0.85f); // #C89B3C hammered gold
+                float ruleW = Mathf.Min(rect.width * 0.64f, 380f);
+                float ruleX = rect.x + (rect.width - ruleW) * 0.5f;
+                GUI.color = new Color(accent.r, accent.g, accent.b, accent.a * alpha);
+                GUI.DrawTexture(new Rect(ruleX, rect.yMax - 2f, ruleW, 1.5f), _whiteTex);
+                GUI.color = prev;
+            }
+        }
+
+        private void DrawBorderRect(Rect rect, float thickness, Color borderColor)
+        {
+            if (_whiteTex == null)
+            {
+                return;
+            }
+
+            Color prev = GUI.color;
+            GUI.color = borderColor;
+            GUI.DrawTexture(new Rect(rect.x, rect.y, rect.width, thickness), _whiteTex);
+            GUI.DrawTexture(new Rect(rect.x, rect.yMax - thickness, rect.width, thickness), _whiteTex);
+            GUI.DrawTexture(new Rect(rect.x, rect.y, thickness, rect.height), _whiteTex);
+            GUI.DrawTexture(new Rect(rect.xMax - thickness, rect.y, thickness, rect.height), _whiteTex);
+            GUI.color = prev;
+        }
+
+        private static Color ResolveRoleTrimColor(bool isDead, TttRole role)
+        {
+            if (isDead)
+            {
+                return new Color(0.784f, 0.608f, 0.235f, 0.92f); // #C89B3C hammered gold
+            }
+
+            if (role == TttRole.Traitor)
+            {
+                return new Color(0.784f, 0.243f, 0.196f, 0.98f); // #C83E32 hammered crimson
+            }
+
+            if (role == TttRole.Detective || role == TttRole.Deputy)
+            {
+                return new Color(0.231f, 0.549f, 0.910f, 0.98f); // #3B8CE8 hammered sapphire
+            }
+
+            return new Color(0.784f, 0.608f, 0.235f, 0.96f); // #C89B3C hammered gold
+        }
+
+        private static bool ShouldShowVoiceStatusInHud()
+        {
+            if (TttHostMenuModal.IsOpen)
+            {
+                return true;
+            }
+
+            KeyCode proxKey = TttConfig.Instance?.ProximityPttKeyCode ?? KeyCode.V;
+            KeyCode radioKey = TttConfig.Instance?.TraitorRadioPttKeyCode ?? KeyCode.Y;
+            if (Input.GetKey(proxKey) || Input.GetKey(radioKey))
+            {
+                return true;
+            }
+
+            return !string.IsNullOrEmpty(_voiceStatus) &&
+                   _voiceStatus.IndexOf("TRANSMIT", StringComparison.OrdinalIgnoreCase) >= 0;
         }
 
         private void OnGUI()
@@ -1789,13 +2144,13 @@ namespace ValheimTTT.UI
                 _lastDormantHintKeybindRev = _keybindRevision;
                 string hostKey = TttConfig.Instance?.HostMenuKeyLabel ?? "F6";
                 _cachedDormantHintText =
-                    $"<color=#CFD8E3>ValheimTTT dormant — Press <color=#FFD24C><b>[{hostKey}]</b></color> or type <color=#66D2FF><b>/ttt enable</b></color> to start TTT</color>";
+                    $"<color=#F2E4C6>ValheimTTT dormant — Press <color=#FFD97D><b>[{hostKey}]</b></color> or type <color=#FFD97D><b>/ttt enable</b></color> to start TTT</color>";
             }
 
-            float w = Mathf.Min(560f, virtualWidth - 40f);
-            const float h = 32f;
+            float w = Mathf.Min(580f, virtualWidth - 40f);
+            const float h = 30f;
             Rect rect = new Rect((virtualWidth - w) * 0.5f, 18f, w, h);
-            GUI.Box(rect, _cachedDormantHintText, _contextBarStyle);
+            DrawDropShadowedBannerText(rect, _cachedDormantHintText, _contextBarStyle, _contextBarShadowStyle);
             GUI.color = prev;
         }
 
@@ -1819,13 +2174,13 @@ namespace ValheimTTT.UI
                 _lastWaitBannerKeybindRev = _keybindRevision;
                 string hostKey = TttConfig.Instance?.HostMenuKeyLabel ?? "F6";
                 _cachedWaitBannerText =
-                    $"<color=#FFD24C><b>WAITING IN SKY LOBBY ({players} / {minPlayers})</b></color> — Press <color=#66D2FF><b>[{hostKey}] Host Setup</b></color> to Add Bots, Pick Mode, or Start";
+                    $"<color=#FFD97D><b>WAITING IN SKY LOBBY ({players} / {minPlayers})</b></color> <color=#F2E4C6>— Press</color> <color=#FFD97D><b>[{hostKey}] Host Setup</b></color> <color=#F2E4C6>to Add Bots, Pick Mode, or Start</color>";
             }
 
-            float w = Mathf.Min(780f, virtualWidth - 36f);
-            const float h = 34f;
+            float w = Mathf.Min(820f, virtualWidth - 36f);
+            const float h = 32f;
             Rect rect = new Rect((virtualWidth - w) * 0.5f, 16f, w, h);
-            GUI.Box(rect, _cachedWaitBannerText, _contextBarStyle);
+            DrawDropShadowedBannerText(rect, _cachedWaitBannerText, _contextBarStyle, _contextBarShadowStyle);
         }
 
         private void DrawSpectatorRespawnRoleBanner(float virtualWidth)
@@ -1838,7 +2193,7 @@ namespace ValheimTTT.UI
             string? banner = null;
             if (_role == TttRole.Phantom)
             {
-                banner = "<color=#C5A3FF><b>HAUNTING YOUR KILLER</b> — You will <b>REVIVE at 50 HP</b> if they die before your corpse is burned!</color>";
+                banner = "<color=#C5A3FF><b>HAUNTING YOUR KILLER</b></color> <color=#F2E4C6>— You will <b>REVIVE at 50 HP</b> if they die before your corpse is burned!</color>";
             }
             else if (_roundState.ActiveMode == TttGameMode.Infection && _role == TttRole.Innocent)
             {
@@ -1851,9 +2206,9 @@ namespace ValheimTTT.UI
             }
 
             float w = Mathf.Min(780f, virtualWidth - 36f);
-            const float h = 32f;
-            float y = SilentDeathPatches.IsLocalPlayerSpectating ? 52f : 16f;
-            GUI.Box(new Rect((virtualWidth - w) * 0.5f, y, w, h), banner, _contextBarStyle);
+            const float h = 30f;
+            float y = SilentDeathPatches.IsLocalPlayerSpectating ? 50f : 16f;
+            DrawDropShadowedBannerText(new Rect((virtualWidth - w) * 0.5f, y, w, h), banner!, _contextBarStyle, _contextBarShadowStyle);
         }
 
         private void DrawEclipseBlackoutOverlay(float virtualWidth, float virtualHeight)
@@ -1892,9 +2247,9 @@ namespace ValheimTTT.UI
                 GUI.DrawTexture(new Rect(0f, 0f, virtualWidth, virtualHeight), _eclipseVignetteTex);
             }
 
-            float w = Mathf.Min(560f, virtualWidth - 40f);
-            const float h = 38f;
-            float y = SilentDeathPatches.IsLocalPlayerSpectating ? 54f : 18f;
+            float w = Mathf.Min(580f, virtualWidth - 40f);
+            const float h = 34f;
+            float y = SilentDeathPatches.IsLocalPlayerSpectating ? 52f : 18f;
             Rect rect = new Rect((virtualWidth - w) * 0.5f, y, w, h);
 
             GUI.color = new Color(1f, 1f, 1f, fade * pulse);
@@ -1907,17 +2262,16 @@ namespace ValheimTTT.UI
                 _lastEclipseBannerTrigger = _eclipseTriggeredBy;
                 string triggerSuffix = string.IsNullOrEmpty(_eclipseTriggeredBy)
                     ? string.Empty
-                    : $"  <color=#FF9988>({_eclipseTriggeredBy})</color>";
-                _cachedEclipseBannerText = $"<color=#FFD24C><b>[FENRIR ECLIPSE BLACKOUT — {secCeil}s]</b></color>{triggerSuffix}";
+                    : $"  <color=#F2E4C6>({_eclipseTriggeredBy})</color>";
+                _cachedEclipseBannerText = $"<color=#FFD97D><b>FENRIR ECLIPSE BLACKOUT — {secCeil}s</b></color>{triggerSuffix}";
             }
-            GUI.Box(rect, _cachedEclipseBannerText, _eclipseBannerStyle ?? _contextBarStyle);
-
-            if (_whiteTex != null)
-            {
-                GUI.color = new Color(0.95f, 0.76f, 0.24f, 0.90f * fade * pulse);
-                GUI.DrawTexture(new Rect(rect.x, rect.y, rect.width, 2f), _whiteTex);
-                GUI.DrawTexture(new Rect(rect.x, rect.yMax - 2f, rect.width, 2f), _whiteTex);
-            }
+            DrawDropShadowedBannerText(
+                rect,
+                _cachedEclipseBannerText,
+                _eclipseBannerStyle ?? _contextBarStyle,
+                _eclipseBannerShadowStyle ?? _contextBarShadowStyle,
+                drawGoldRule: true,
+                ruleColor: new Color(0.784f, 0.608f, 0.235f, 0.90f));
 
             GUI.color = prev;
         }
@@ -1944,28 +2298,27 @@ namespace ValheimTTT.UI
             {
                 _lastCinderStormBannerSec = secCeil;
                 _cachedCinderStormBannerText =
-                    $"<color=#FF6633><b>[ASHLANDS CINDER STORM — {secCeil}s | SEEK ROOF COVER!]</b></color>";
+                    $"<color=#FFD97D><b>ASHLANDS CINDER STORM — {secCeil}s</b></color> <color=#FF8855>| SEEK ROOF COVER</color>";
             }
 
             float w = Mathf.Min(600f, virtualWidth - 40f);
-            const float h = 36f;
-            float y = SilentDeathPatches.IsLocalPlayerSpectating ? 54f : 18f;
+            const float h = 34f;
+            float y = SilentDeathPatches.IsLocalPlayerSpectating ? 52f : 18f;
             if (_eclipseActive)
             {
-                y += 44f;
+                y += 40f;
             }
 
             Rect rect = new Rect((virtualWidth - w) * 0.5f, y, w, h);
             Color prev = GUI.color;
             GUI.color = new Color(1f, 1f, 1f, fade * pulse);
-            GUI.Box(rect, _cachedCinderStormBannerText, _eclipseBannerStyle ?? _contextBarStyle);
-
-            if (_whiteTex != null)
-            {
-                GUI.color = new Color(1.0f, 0.42f, 0.16f, 0.92f * fade * pulse);
-                GUI.DrawTexture(new Rect(rect.x, rect.y, rect.width, 2f), _whiteTex);
-                GUI.DrawTexture(new Rect(rect.x, rect.yMax - 2f, rect.width, 2f), _whiteTex);
-            }
+            DrawDropShadowedBannerText(
+                rect,
+                _cachedCinderStormBannerText,
+                _eclipseBannerStyle ?? _contextBarStyle,
+                _eclipseBannerShadowStyle ?? _contextBarShadowStyle,
+                drawGoldRule: true,
+                ruleColor: new Color(0.95f, 0.45f, 0.20f, 0.90f));
 
             GUI.color = prev;
         }
@@ -1992,32 +2345,31 @@ namespace ValheimTTT.UI
             {
                 _lastRavenFogBannerSec = secCeil;
                 _cachedRavenFogBannerText =
-                    $"<color=#B6D8FF><b>[ODIN'S RAVEN FOG — {secCeil}s | VISIBILITY DROPS — WATCH YOUR BACK!]</b></color>";
+                    $"<color=#FFD97D><b>ODIN'S RAVEN FOG — {secCeil}s</b></color> <color=#F2E4C6>| VISIBILITY DROPS</color>";
             }
 
             float w = Mathf.Min(640f, virtualWidth - 40f);
-            const float h = 36f;
-            float y = SilentDeathPatches.IsLocalPlayerSpectating ? 54f : 18f;
+            const float h = 34f;
+            float y = SilentDeathPatches.IsLocalPlayerSpectating ? 52f : 18f;
             if (_eclipseActive)
             {
-                y += 44f;
+                y += 40f;
             }
             if (_cinderStormActive)
             {
-                y += 42f;
+                y += 38f;
             }
 
             Rect rect = new Rect((virtualWidth - w) * 0.5f, y, w, h);
             Color prev = GUI.color;
             GUI.color = new Color(1f, 1f, 1f, fade * pulse);
-            GUI.Box(rect, _cachedRavenFogBannerText, _eclipseBannerStyle ?? _contextBarStyle);
-
-            if (_whiteTex != null)
-            {
-                GUI.color = new Color(0.62f, 0.76f, 0.96f, 0.88f * fade * pulse);
-                GUI.DrawTexture(new Rect(rect.x, rect.y, rect.width, 2f), _whiteTex);
-                GUI.DrawTexture(new Rect(rect.x, rect.yMax - 2f, rect.width, 2f), _whiteTex);
-            }
+            DrawDropShadowedBannerText(
+                rect,
+                _cachedRavenFogBannerText,
+                _eclipseBannerStyle ?? _contextBarStyle,
+                _eclipseBannerShadowStyle ?? _contextBarShadowStyle,
+                drawGoldRule: true,
+                ruleColor: new Color(0.784f, 0.608f, 0.235f, 0.85f));
 
             GUI.color = prev;
         }
@@ -2034,27 +2386,27 @@ namespace ValheimTTT.UI
             {
                 _lastRavenScoutBannerSec = secCeil;
                 _cachedRavenScoutBannerText =
-                    $"<color=#66D2FF><b>[ODIN'S RAVEN SCOUT — {secCeil}s | RMB / ESC Return]</b></color>";
+                    $"<color=#FFD97D><b>ODIN'S RAVEN SCOUT — {secCeil}s</b></color> <color=#F2E4C6>| RMB / ESC Return</color>";
             }
 
             float w = Mathf.Min(560f, virtualWidth - 40f);
-            const float h = 34f;
+            const float h = 32f;
             float y = 18f;
             if (_eclipseActive)
             {
-                y += 44f;
+                y += 40f;
             }
             if (_cinderStormActive)
             {
-                y += 42f;
+                y += 38f;
             }
             if (_ravenFogActive)
             {
-                y += 42f;
+                y += 38f;
             }
 
             Rect rect = new Rect((virtualWidth - w) * 0.5f, y, w, h);
-            GUI.Box(rect, _cachedRavenScoutBannerText, _contextBarStyle);
+            DrawDropShadowedBannerText(rect, _cachedRavenScoutBannerText, _contextBarStyle, _contextBarShadowStyle);
         }
 
         private void DrawMurderBlindOverlay(float virtualWidth, float virtualHeight)
@@ -2081,44 +2433,43 @@ namespace ValheimTTT.UI
             if (_lastBlindTenths != tenths || string.IsNullOrEmpty(_cachedBlindBannerText))
             {
                 _lastBlindTenths = tenths;
-                _cachedBlindBannerText = $"<color=#FF4444><b>BLINDED — Friendly Fire Penalty ({tenths * 0.1f:0.0}s)</b></color>";
+                _cachedBlindBannerText = $"<color=#E85548><b>BLINDED — Friendly Fire Penalty ({tenths * 0.1f:0.0}s)</b></color>";
             }
 
             const float w = 480f;
-            const float h = 42f;
+            const float h = 40f;
             Rect rect = new Rect((virtualWidth - w) * 0.5f, virtualHeight * 0.42f, w, h);
-            GUI.Box(rect, _cachedBlindBannerText, _contextBarStyle);
+            DrawDropShadowedBannerText(rect, _cachedBlindBannerText, _eclipseBannerStyle ?? _contextBarStyle, _eclipseBannerShadowStyle ?? _contextBarShadowStyle);
             GUI.color = prev;
         }
 
-        private void DrawBottomLeftHudPanel(float virtualHeight)
+        private float ComputeBottomLeftCrestHeight(bool showVoiceLine, bool hasContextLine)
         {
-            const float width = 376f;
-            const float height = 192f;
-            float x = 18f;
-            float y = virtualHeight - height - 18f;
-
-            GUILayout.BeginArea(new Rect(x, y, width, height), _panelStyle);
-
-            string presetLabel = !string.IsNullOrWhiteSpace(TttEffectiveConfig.Current.PresetLabel)
-                ? TttEffectiveConfig.Current.PresetLabel
-                : _arenaPresetLabel;
-            if (_lastPillMode != _roundState.ActiveMode ||
-                _lastPillMutators != _roundState.ActiveMutators ||
-                !string.Equals(_lastPillPreset, presetLabel, StringComparison.Ordinal))
+            float height = 112f;
+            if (hasContextLine)
             {
-                _lastPillMode = _roundState.ActiveMode;
-                _lastPillMutators = _roundState.ActiveMutators;
-                _lastPillPreset = presetLabel ?? string.Empty;
-                _cachedModePillLine = BuildModeMutatorPresetPill(_roundState.ActiveMode, _roundState.ActiveMutators, _lastPillPreset);
+                height += 16f;
             }
-            GUILayout.Label(_cachedModePillLine, _pillStyle);
+            if (showVoiceLine)
+            {
+                height += 16f;
+            }
+            return height;
+        }
 
+        private void RefreshBottomLeftCrestCaches(
+            out bool showMurderShards,
+            out bool showDnaLine,
+            out bool showShopCredits,
+            out bool showVoiceLine,
+            out bool hasContextLine)
+        {
             int waitCount = _roundState.Phase == RoundPhase.Wait
                 ? ResolveConnectedPlayerCount() + Math.Max(0, TttEffectiveConfig.Current.BotCount)
                 : 0;
             int minPlayers = Mathf.Max(1, TttEffectiveConfig.Current.MinPlayers);
             int secCeil = Mathf.Max(0, Mathf.CeilToInt(_roundState.RemainingSeconds));
+
             if (_lastHeaderDead != _roundState.LocalIsDead ||
                 _lastHeaderRole != _role ||
                 _lastHeaderMode != _roundState.ActiveMode ||
@@ -2137,22 +2488,9 @@ namespace ValheimTTT.UI
                 _lastHeaderWaitPlayers = waitCount;
                 _lastHeaderMinPlayers = minPlayers;
 
-                string roleBadge = FormatRoleBadge(_roundState.LocalIsDead, _role, _roundState.ActiveMode);
-                string timerText = FormatPhaseTimer(_roundState, waitCount, minPlayers);
-                _cachedHeaderLine = $"{roleBadge}   <color=#D9D9D9>{timerText}</color>";
+                _cachedHeaderRoleLabel = FormatRoleBadge(_roundState.LocalIsDead, _role, _roundState.ActiveMode);
+                _cachedHeaderTimerLabel = FormatPhaseTimer(_roundState, waitCount, minPlayers);
             }
-            GUILayout.Label(_cachedHeaderLine, _titleStyle);
-
-            Player local = Player.m_localPlayer;
-            int hpInt = Mathf.RoundToInt(Mathf.Clamp(local.GetHealth(), 0f, CombatMath.NormalizedHp));
-            int stamInt = Mathf.RoundToInt(Mathf.Clamp(local.GetStamina(), 0f, CombatMath.NormalizedStamina));
-            if (_lastHpInt != hpInt || _lastStamInt != stamInt)
-            {
-                _lastHpInt = hpInt;
-                _lastStamInt = stamInt;
-                _cachedVitalsLine = $"HP: <b>{hpInt}/100</b>   Stamina: <b>{stamInt}/100</b>";
-            }
-            GUILayout.Label(_cachedVitalsLine, _bodyStyle);
 
             bool hasArmor = VitalsNormalizationPatches.LocalHasBodyArmor;
             bool ownsDisg = ShopTransactionService.LocalOwnsDisguiser;
@@ -2186,62 +2524,174 @@ namespace ValheimTTT.UI
                 _lastStatusKeybindRev = _keybindRevision;
                 _lastStatusVoice = _voiceStatus;
 
-                bool shopMode = _roundState.ActiveMode == TttGameMode.ClassicTtt ||
-                                _roundState.ActiveMode == TttGameMode.JackalHunt;
-                string creditPart = (shopMode &&
-                                     (_role == TttRole.Traitor || _role == TttRole.Detective || _role == TttRole.Jackal))
-                    ? $"Credits: <color=#FFD24C><b>{_credits}</b></color>   "
-                    : string.Empty;
-                string coloredVoice = FormatVoiceStatusColored(_voiceStatus);
-                _cachedStatusLine = $"{creditPart}Voice: {coloredVoice}";
-
-                string disgKey = TttConfig.Instance?.DisguiserKeyLabel ?? "B";
                 string bagKey = TttConfig.Instance?.CorpseBagKeyLabel ?? "J";
                 string badges = string.Empty;
-                if (_role == TttRole.Traitor && _hasGlitchWarning) badges += "<color=#FFA64D>[GLITCH MOLE WARNING]</color> ";
-                if (_role == TttRole.Jester) badges += "<color=#FF66CC>[0 DMG — BAIT INNOCENTS]</color> ";
+                if (_role == TttRole.Traitor && _hasGlitchWarning) badges += "<color=#FFA64D>[GLITCH MOLE]</color> ";
+                if (_role == TttRole.Jester) badges += "<color=#FF66CC>[0 DMG — BAIT]</color> ";
                 if (_role == TttRole.Glitch) badges += "<color=#FFA64D>[DISGUISED AS T]</color> ";
                 if (_role == TttRole.Phantom) badges += "<color=#9B7BFF>[HAUNT ON DEATH]</color> ";
-                if (_role == TttRole.Swapper) badges += "<color=#E066FF>[0 DMG — SWAP ON DEATH]</color> ";
+                if (_role == TttRole.Swapper) badges += "<color=#E066FF>[SWAP ON DEATH]</color> ";
                 if (_role == TttRole.Deputy) badges += "<color=#55B8FF>[BACKUP DETECTIVE]</color> ";
                 if (_role == TttRole.Jackal) badges += "<color=#1CE8B5>[SOLO 3RD FACTION]</color> ";
                 if (_role == TttRole.Medium) badges += "<color=#8A7CFF>[SPIRIT SENSE]</color> ";
                 if (_role == TttRole.Infected) badges += "<color=#55FF66>[DRAUGR HIVE]</color> ";
                 if (_role == TttRole.Hunter) badges += "<color=#CC66FF>[SHADOW CLOAK]</color> ";
-                if (hasArmor) badges += "<color=#66CCFF>[ARMOR]</color> ";
-                if (ownsDisg)
-                {
-                    badges += disgActive
-                        ? $"<color=#CC77FF>[{disgKey}: DISG ON]</color> "
-                        : $"<color=#888888>[{disgKey}: DISG OFF]</color> ";
-                }
-                if (ownsRadar) badges += "<color=#66FF88>[RADAR]</color> ";
-                if (ownsDefuser) badges += "<color=#4DA6FF>[DEFUSER]</color> ";
-                if (carryingBag) badges += $"<color=#FF9966>[BODY BAGGED — {bagKey} to Dump]</color> ";
+                if (carryingBag) badges += $"<color=#FF9966>[BODY BAGGED — {bagKey}]</color> ";
                 _cachedBadgesLine = badges.TrimEnd();
             }
 
-            GUILayout.Label(_cachedStatusLine, _bodyStyle);
-
-            if (_roundState.ActiveMode == TttGameMode.Murder && _roundState.Phase == RoundPhase.Active && !_roundState.LocalIsDead)
+            bool shopMode = _roundState.ActiveMode == TttGameMode.ClassicTtt ||
+                            _roundState.ActiveMode == TttGameMode.JackalHunt;
+            showShopCredits = shopMode &&
+                              !_roundState.LocalIsDead &&
+                              (_role == TttRole.Traitor || _role == TttRole.Detective || _role == TttRole.Jackal);
+            if (showShopCredits && (_lastCreditsPill != _credits || string.IsNullOrEmpty(_cachedCreditsPill)))
             {
-                if (_lastShardsCollected != _shardsCollected || _lastShardsRequired != _shardsRequired)
-                {
-                    _lastShardsCollected = _shardsCollected;
-                    _lastShardsRequired = _shardsRequired;
-                    _cachedShardsLine = $"<color=#4CE0FF><b>Rune Shards: {_shardsCollected} / {_shardsRequired}</b></color>";
-                }
-                GUILayout.Label(_cachedShardsLine, _bodyStyle);
+                _lastCreditsPill = _credits;
+                _cachedCreditsPill = $"<color=#FFD97D><b>{_credits} CR</b></color>";
             }
-            else if (!string.IsNullOrEmpty(_dnaStatus) && Time.unscaledTime <= _dnaStatusUntilTime)
+
+            showMurderShards = _roundState.ActiveMode == TttGameMode.Murder &&
+                               _roundState.Phase == RoundPhase.Active &&
+                               !_roundState.LocalIsDead;
+            if (showMurderShards && (_lastShardsCollected != _shardsCollected || _lastShardsRequired != _shardsRequired))
             {
-                GUILayout.Label(_dnaStatus, _bodyStyle);
+                _lastShardsCollected = _shardsCollected;
+                _lastShardsRequired = _shardsRequired;
+                _cachedShardsLine = $"<color=#FFD97D><b>Rune Shards: {_shardsCollected} / {_shardsRequired}</b></color>";
+            }
+
+            showDnaLine = !showMurderShards && !string.IsNullOrEmpty(_dnaStatus) && Time.unscaledTime <= _dnaStatusUntilTime;
+            hasContextLine = showMurderShards || showDnaLine || !string.IsNullOrEmpty(_cachedBadgesLine);
+
+            showVoiceLine = ShouldShowVoiceStatusInHud();
+            if (showVoiceLine && (!string.Equals(_lastVoiceLineRaw, _voiceStatus, StringComparison.Ordinal) || string.IsNullOrEmpty(_cachedVoiceLine)))
+            {
+                _lastVoiceLineRaw = _voiceStatus;
+                _cachedVoiceLine = $"<color=#C8B899>Voice:</color> {FormatVoiceStatusColored(_voiceStatus)}";
+            }
+        }
+
+        private void DrawBottomLeftHudPanel(float virtualHeight)
+        {
+            RefreshBottomLeftCrestCaches(
+                out bool showMurderShards,
+                out bool showDnaLine,
+                out bool showShopCredits,
+                out bool showVoiceLine,
+                out bool hasContextLine);
+
+            const float width = 310f;
+            float height = ComputeBottomLeftCrestHeight(showVoiceLine, hasContextLine);
+
+            float x = 18f;
+            float y = virtualHeight - height - 18f;
+            Rect outerRect = new Rect(x, y, width, height);
+            Color trimColor = ResolveRoleTrimColor(_roundState.LocalIsDead, _role);
+
+            // Outer weathered Dark-Oak fill (#22170F) + inner subtle dark wood inset (#2B1D13) + 2px hammered metallic trim border
+            if (_bgTex != null)
+            {
+                GUI.DrawTexture(outerRect, _bgTex);
+            }
+            if (_oakInsetTex != null)
+            {
+                GUI.DrawTexture(new Rect(x + 4f, y + 4f, width - 8f, height - 8f), _oakInsetTex);
+            }
+            DrawBorderRect(outerRect, 2f, trimColor);
+
+            GUILayout.BeginArea(new Rect(x + 11f, y + 8f, width - 22f, height - 16f));
+
+            // Row 1: Crisp Role Crest Title + Warm Gold Round Timer
+            GUILayout.BeginHorizontal();
+            GUILayout.Label(_cachedHeaderRoleLabel, _titleStyle, GUILayout.Height(21f));
+            GUILayout.FlexibleSpace();
+            GUILayout.Label(_cachedHeaderTimerLabel, _timerStyle, GUILayout.Height(21f));
+            GUILayout.EndHorizontal();
+
+            // Thin hammered metallic rule separating crest title from vitals
+            GUILayout.Space(4f);
+            Rect sepRect = GUILayoutUtility.GetRect(width - 22f, 1f);
+            if (_whiteTex != null)
+            {
+                Color prevSep = GUI.color;
+                GUI.color = new Color(trimColor.r, trimColor.g, trimColor.b, 0.55f);
+                GUI.DrawTexture(sepRect, _whiteTex);
+                GUI.color = prevSep;
+            }
+            GUILayout.Space(6f);
+
+            // Row 2: Compact HP Bar + Parchment HP/Stamina readout (+ Credits when relevant)
+            Player local = Player.m_localPlayer;
+            float hpClamped = Mathf.Clamp(local.GetHealth(), 0f, CombatMath.NormalizedHp);
+            float stamClamped = Mathf.Clamp(local.GetStamina(), 0f, CombatMath.NormalizedStamina);
+            int hpInt = Mathf.RoundToInt(hpClamped);
+            int stamInt = Mathf.RoundToInt(stamClamped);
+            if (_lastHpInt != hpInt || _lastStamInt != stamInt)
+            {
+                _lastHpInt = hpInt;
+                _lastStamInt = stamInt;
+                _cachedHpReadout = $"<b>{hpInt}</b> <color=#C8B899>HP</color>";
+                _cachedStamReadout = $"<color=#C8B899>STM</color> <b>{stamInt}</b>";
+            }
+
+            GUILayout.BeginHorizontal();
+            Rect barRect = GUILayoutUtility.GetRect(112f, 10f, GUILayout.Width(112f), GUILayout.Height(10f));
+            barRect.y += 4f;
+            if (_whiteTex != null)
+            {
+                Color prevBar = GUI.color;
+                GUI.color = new Color(0.078f, 0.051f, 0.031f, 0.94f); // #140D08 trough
+                GUI.DrawTexture(barRect, _whiteTex);
+
+                float hpFrac = Mathf.Clamp01(hpClamped / CombatMath.NormalizedHp);
+                float fillW = Mathf.Max(0f, (barRect.width - 2f) * hpFrac);
+                if (fillW > 0.5f)
+                {
+                    GUI.color = hpFrac <= 0.30f
+                        ? new Color(0.86f, 0.24f, 0.18f, 0.98f)
+                        : new Color(0.76f, 0.27f, 0.21f, 0.96f);
+                    GUI.DrawTexture(new Rect(barRect.x + 1f, barRect.y + 1f, fillW, barRect.height - 2f), _whiteTex);
+                }
+
+                GUI.color = prevBar;
+                DrawBorderRect(barRect, 1f, new Color(0.784f, 0.608f, 0.235f, 0.62f));
+            }
+            GUILayout.Space(8f);
+            GUILayout.Label(_cachedHpReadout, _bodyStyle, GUILayout.Width(56f), GUILayout.Height(18f));
+            GUILayout.Label(_cachedStamReadout, _smallStyle, GUILayout.Width(58f), GUILayout.Height(18f));
+            if (showShopCredits)
+            {
+                GUILayout.FlexibleSpace();
+                GUILayout.Label(_cachedCreditsPill, _bodyStyle, GUILayout.Height(18f));
+            }
+            GUILayout.EndHorizontal();
+
+            // Row 3 (Optional): Murder Shards / Active DNA Trace / Role Badge
+            if (showMurderShards)
+            {
+                GUILayout.Space(3f);
+                GUILayout.Label(_cachedShardsLine, _smallStyle, GUILayout.Height(16f));
+            }
+            else if (showDnaLine)
+            {
+                GUILayout.Space(3f);
+                GUILayout.Label(_dnaStatus, _smallStyle, GUILayout.Height(16f));
             }
             else if (!string.IsNullOrEmpty(_cachedBadgesLine))
             {
-                GUILayout.Label(_cachedBadgesLine, _smallStyle);
+                GUILayout.Space(3f);
+                GUILayout.Label(_cachedBadgesLine, _smallStyle, GUILayout.Height(16f));
             }
 
+            // Row 4 (Optional): Voice status ONLY while PTT held, transmitting, or [F1]/[F6] menu is open
+            if (showVoiceLine)
+            {
+                GUILayout.Space(2f);
+                GUILayout.Label(_cachedVoiceLine, _smallStyle, GUILayout.Height(15f));
+            }
+
+            // Row 5: Compact Single-Line Keybind Footer in Muted Parchment (#C8B899)
             bool radioEnabled = TttEffectiveConfig.Current.TraitorRadioEnabled;
             if (_lastKeybindRole != _role ||
                 _lastKeybindMode != _roundState.ActiveMode ||
@@ -2264,26 +2714,27 @@ namespace ValheimTTT.UI
 
                 if (_role == TttRole.Traitor)
                 {
-                    string radioPart = radioEnabled ? $" | [{radioKey}] Radio" : string.Empty;
-                    string shopPart = allowShop ? $" | [{buyKey}] Shop" : string.Empty;
-                    _cachedKeybindLine = $"[{voiceKey}] Mic{radioPart}{shopPart} | [{calloutKey}] Call | [{helpKey}] Guide";
+                    string radioPart = radioEnabled ? $" · [{radioKey}] Radio" : string.Empty;
+                    string shopPart = allowShop ? $" · [{buyKey}] Shop" : string.Empty;
+                    _cachedKeybindLine = $"[{voiceKey}] Mic{radioPart}{shopPart} · [{calloutKey}] Call · [{helpKey}] Guide";
                 }
                 else if (_role == TttRole.Infected)
                 {
-                    string radioPart = radioEnabled ? $" | [{radioKey}] Hive" : string.Empty;
-                    _cachedKeybindLine = $"[{voiceKey}] Mic{radioPart} | [{calloutKey}] Call | [{helpKey}] Guide";
+                    string radioPart = radioEnabled ? $" · [{radioKey}] Hive" : string.Empty;
+                    _cachedKeybindLine = $"[{voiceKey}] Mic{radioPart} · [{calloutKey}] Call · [{helpKey}] Guide";
                 }
                 else if ((_role == TttRole.Detective || _role == TttRole.Jackal) && allowShop)
                 {
-                    _cachedKeybindLine = $"[{voiceKey}] Mic | [{buyKey}] Shop | [{calloutKey}] Call | [{helpKey}] Guide";
+                    _cachedKeybindLine = $"[{voiceKey}] Mic · [{buyKey}] Shop · [{calloutKey}] Call · [{helpKey}] Guide";
                 }
                 else
                 {
-                    _cachedKeybindLine = $"[{voiceKey}] Mic | [{calloutKey}] Call | [{invKey}] Inv | [{helpKey}] Guide";
+                    _cachedKeybindLine = $"[{voiceKey}] Mic · [{calloutKey}] Call · [{invKey}] Inv · [{helpKey}] Guide";
                 }
             }
 
-            GUILayout.Label(_cachedKeybindLine, _smallStyle);
+            GUILayout.FlexibleSpace();
+            GUILayout.Label(_cachedKeybindLine, _footerStyle, GUILayout.Height(15f));
 
             GUILayout.EndArea();
         }
@@ -2306,7 +2757,7 @@ namespace ValheimTTT.UI
                 bool active = ShopTransactionService.LocalDisguiserActive;
                 _passiveBadgeScratch.Add((
                     active ? TttHudBadgeKind.DisguiserOn : TttHudBadgeKind.DisguiserOff,
-                    active ? "<color=#CC77FF>DISG</color>" : "<color=#888888>OFF</color>"));
+                    active ? "<color=#CC77FF>DISG</color>" : "<color=#9E8F78>OFF</color>"));
             }
 
             if (ShopTransactionService.LocalOwnsRadar)
@@ -2316,7 +2767,7 @@ namespace ValheimTTT.UI
 
             if (ShopTransactionService.LocalOwnsDefuser)
             {
-                _passiveBadgeScratch.Add((TttHudBadgeKind.Defuser, "<color=#4DA6FF>DEF</color>"));
+                _passiveBadgeScratch.Add((TttHudBadgeKind.Defuser, "<color=#5AA8FF>DEF</color>"));
             }
 
             if (TttCorpseComponent.LocalCarryingBaggedCorpse)
@@ -2329,15 +2780,20 @@ namespace ValheimTTT.UI
                 return;
             }
 
+            RefreshBottomLeftCrestCaches(out _, out _, out _, out bool showVoiceLine, out bool hasContextLine);
+            float crestHeight = ComputeBottomLeftCrestHeight(showVoiceLine, hasContextLine);
+
             const float iconSize = 18f;
-            const float chipW = 68f;
+            const float chipW = 64f;
             const float chipGap = 4f;
             const float stripH = 24f;
             float stripW = 8f + (_passiveBadgeScratch.Count * chipW) + ((_passiveBadgeScratch.Count - 1) * chipGap);
             float x = 18f;
-            float y = virtualHeight - 192f - 18f - stripH - 4f;
+            float y = virtualHeight - crestHeight - 18f - stripH - 6f;
 
-            GUI.DrawTexture(new Rect(x, y, stripW, stripH), _bgTex);
+            Rect stripRect = new Rect(x, y, stripW, stripH);
+            GUI.DrawTexture(stripRect, _bgTex);
+            DrawBorderRect(stripRect, 1f, new Color(0.784f, 0.608f, 0.235f, 0.72f));
 
             float cursorX = x + 6f;
             float iconY = y + (stripH - iconSize) * 0.5f;
@@ -2379,7 +2835,9 @@ namespace ValheimTTT.UI
             float x = Mathf.Max(16f, virtualWidth - stripW - 18f);
             const float y = 228f;
 
-            GUI.DrawTexture(new Rect(x, y, stripW, stripH), _bgTex);
+            Rect legendRect = new Rect(x, y, stripW, stripH);
+            GUI.DrawTexture(legendRect, _bgTex);
+            DrawBorderRect(legendRect, 1f, new Color(0.784f, 0.608f, 0.235f, 0.65f));
 
             float cursorX = x + 6f;
             float iconY = y + (stripH - iconSize) * 0.5f;
@@ -2462,19 +2920,19 @@ namespace ValheimTTT.UI
                         _ => string.Empty
                     };
                     _cachedSpecLine =
-                        $"<color=#FFD24C>SPECTATING</color> [ORBIT: <b>{safeName}</b>{roleSuffix} (<color={hex}>{bracketLabel}</color>)] — WASD/Space/Ctrl Fly | Shift Boost | LMB/RMB Orbit | E Inspect Corpse";
+                        $"<color=#FFD97D><b>SPECTATING</b></color> <color=#F2E4C6>[ORBIT: <b>{safeName}</b>{roleSuffix} (<color={hex}>{bracketLabel}</color>)] — WASD/Space/Ctrl Fly | Shift Boost | LMB/RMB Orbit | E Inspect</color>";
                 }
                 else
                 {
                     _cachedSpecLine =
-                        "<color=#FFD24C>SPECTATING</color> [FREE CAM] — WASD/Space/Ctrl Fly | Shift Boost | LMB/RMB Orbit | E Inspect Corpse";
+                        "<color=#FFD97D><b>SPECTATING</b></color> <color=#F2E4C6>[FREE CAM] — WASD/Space/Ctrl Fly | Shift Boost | LMB/RMB Orbit | E Inspect Corpse</color>";
                 }
             }
 
-            float w = Mathf.Min(860f, virtualWidth - 36f);
-            const float h = 32f;
+            float w = Mathf.Min(880f, virtualWidth - 36f);
+            const float h = 30f;
             Rect rect = new Rect((virtualWidth - w) * 0.5f, 14f, w, h);
-            GUI.Box(rect, _cachedSpecLine, _contextBarStyle);
+            DrawDropShadowedBannerText(rect, _cachedSpecLine, _contextBarStyle, _contextBarShadowStyle);
         }
 
         private void DrawActiveGadgetPrompt(float virtualWidth, float virtualHeight)
@@ -2497,10 +2955,10 @@ namespace ValheimTTT.UI
                 return;
             }
 
-            float w = Mathf.Min(560f, virtualWidth - 40f);
-            const float h = 30f;
+            float w = Mathf.Min(580f, virtualWidth - 40f);
+            const float h = 28f;
             Rect rect = new Rect((virtualWidth - w) * 0.5f, virtualHeight - 64f, w, h);
-            GUI.Box(rect, prompt, _contextBarStyle);
+            DrawDropShadowedBannerText(rect, prompt!, _contextBarStyle, _contextBarShadowStyle);
         }
 
         private static string? ResolveHeldGadgetPrompt(ItemDrop.ItemData? weapon)
@@ -2643,7 +3101,18 @@ namespace ValheimTTT.UI
             bool hasCue = !string.IsNullOrEmpty(_bannerNewcomerCue);
             float h = hasCue ? 158f : 132f;
             Rect rect = new Rect((virtualWidth - w) * 0.5f, virtualHeight * 0.22f, w, h);
-            GUILayout.BeginArea(rect, _panelStyle);
+            if (_bgTex != null)
+            {
+                GUI.DrawTexture(rect, _bgTex);
+            }
+            if (_oakInsetTex != null)
+            {
+                GUI.DrawTexture(new Rect(rect.x + 4f, rect.y + 4f, rect.width - 8f, rect.height - 8f), _oakInsetTex);
+            }
+            Color trimColor = ResolveRoleTrimColor(isDead: false, _bannerRole);
+            DrawBorderRect(rect, 2f, new Color(trimColor.r, trimColor.g, trimColor.b, trimColor.a * alpha));
+
+            GUILayout.BeginArea(new Rect(rect.x + 12f, rect.y + 10f, rect.width - 24f, rect.height - 20f));
 
             string title = FormatRoleBannerTitle(_bannerRole, _roundState.ActiveMode);
 
@@ -2735,10 +3204,10 @@ namespace ValheimTTT.UI
             Color prev = GUI.color;
             GUI.color = new Color(1f, 1f, 1f, alpha);
 
-            const float w = 360f;
-            const float h = 38f;
+            float w = Mathf.Min(520f, virtualWidth - 40f);
+            const float h = 34f;
             Rect rect = new Rect((virtualWidth - w) * 0.5f, virtualHeight * 0.14f, w, h);
-            GUI.Box(rect, _toastMessage, _toastStyle);
+            DrawDropShadowedBannerText(rect, _toastMessage, _toastStyle, _toastShadowStyle);
             GUI.color = prev;
         }
 

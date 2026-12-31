@@ -20,6 +20,8 @@ namespace ValheimTTT.UI
         private const float DenseMistNameplateMaxDistanceMeters = 4.0f;
         private const float RavenScoutNameplateMaxDistanceMeters = 6.0f;
         private const int MaxSanitizedNameCacheEntries = 128;
+        private const int DetectiveHaloSegments = 24;
+        private const float DetectiveHaloRadiusMeters = 0.24f;
 
         private sealed class CachedRoleNameplates
         {
@@ -72,6 +74,7 @@ namespace ValheimTTT.UI
         private static bool _eventsWired;
         private static TttRole _localRole = TttRole.None;
         private static Material? _detectiveHaloMaterial;
+        private static Material? _detectiveMotesMaterial;
         private static Material? _phantomSmokeMaterial;
         private static Material? _infectedMiasmaMaterial;
         private static int _solidLosMask;
@@ -573,38 +576,98 @@ namespace ValheimTTT.UI
             light.range = 4.0f;
             light.intensity = 1.6f;
 
-            // Subtle glowing blue Odin ring/orb recognizable up to 30m.
-            GameObject orb = GameObject.CreatePrimitive(PrimitiveType.Sphere);
-            orb.name = "TTT_DetectiveOdinOrb";
-            orb.transform.SetParent(root.transform, false);
-            orb.transform.localPosition = Vector3.zero;
-            orb.transform.localScale = new Vector3(0.22f, 0.08f, 0.22f);
+            // Glowing sapphire circular Odin halo ring (LineRenderer, zero GameObject.CreatePrimitive).
+            var ringObj = new GameObject("TTT_DetectiveOdinRing");
+            ringObj.transform.SetParent(root.transform, false);
+            ringObj.transform.localPosition = Vector3.zero;
 
-            Collider? col = orb.GetComponent<Collider>();
-            if (col != null)
+            LineRenderer lr = ringObj.AddComponent<LineRenderer>();
+            lr.loop = true;
+            lr.useWorldSpace = false;
+            lr.positionCount = DetectiveHaloSegments;
+            lr.startWidth = 0.045f;
+            lr.endWidth = 0.045f;
+            lr.shadowCastingMode = ShadowCastingMode.Off;
+            lr.receiveShadows = false;
+
+            Color haloColor = new Color(0.25f, 0.68f, 1.0f, 0.92f);
+            lr.startColor = haloColor;
+            lr.endColor = haloColor;
+
+            if (_detectiveHaloMaterial == null)
             {
-                UnityEngine.Object.Destroy(col);
+                Shader? shader = Shader.Find("Sprites/Default") ?? Shader.Find("Unlit/Color");
+                if (shader != null)
+                {
+                    _detectiveHaloMaterial = new Material(shader);
+                    _detectiveHaloMaterial.color = haloColor;
+                }
             }
 
-            Renderer? r = orb.GetComponent<Renderer>();
-            if (r != null)
+            if (_detectiveHaloMaterial != null)
             {
-                if (_detectiveHaloMaterial == null)
+                lr.sharedMaterial = _detectiveHaloMaterial;
+            }
+
+            float step = Mathf.PI * 2f / DetectiveHaloSegments;
+            for (int i = 0; i < DetectiveHaloSegments; i++)
+            {
+                float ang = i * step;
+                lr.SetPosition(
+                    i,
+                    new Vector3(
+                        Mathf.Cos(ang) * DetectiveHaloRadiusMeters,
+                        0f,
+                        Mathf.Sin(ang) * DetectiveHaloRadiusMeters));
+            }
+
+            // Subtle sapphire Odin rune motes orbiting the Detective halo.
+            var motesObj = new GameObject("TTT_DetectiveOdinMotes");
+            motesObj.transform.SetParent(root.transform, false);
+            motesObj.transform.localPosition = Vector3.zero;
+
+            var ps = motesObj.AddComponent<ParticleSystem>();
+            var main = ps.main;
+            main.loop = true;
+            main.simulationSpace = ParticleSystemSimulationSpace.World;
+            main.startLifetime = new ParticleSystem.MinMaxCurve(0.8f, 1.4f);
+            main.startSpeed = new ParticleSystem.MinMaxCurve(0.08f, 0.22f);
+            main.startSize = new ParticleSystem.MinMaxCurve(0.05f, 0.10f);
+            main.startColor = new ParticleSystem.MinMaxGradient(new Color(0.32f, 0.78f, 1.0f, 0.85f));
+            main.gravityModifier = -0.04f;
+            main.maxParticles = 18;
+
+            var emission = ps.emission;
+            emission.enabled = true;
+            emission.rateOverTime = 8f;
+
+            var shape = ps.shape;
+            shape.enabled = true;
+            shape.shapeType = ParticleSystemShapeType.Sphere;
+            shape.radius = DetectiveHaloRadiusMeters;
+
+            ParticleSystemRenderer? psRenderer = motesObj.GetComponent<ParticleSystemRenderer>();
+            if (psRenderer != null)
+            {
+                if (_detectiveMotesMaterial == null)
                 {
-                    Shader? shader = Shader.Find("Sprites/Default") ?? Shader.Find("Unlit/Color");
-                    if (shader != null)
+                    Shader? moteShader = Shader.Find("Particles/Standard Unlit")
+                        ?? Shader.Find("Legacy Shaders/Particles/Alpha Blended")
+                        ?? Shader.Find("Sprites/Default");
+                    if (moteShader != null)
                     {
-                        _detectiveHaloMaterial = new Material(shader);
-                        _detectiveHaloMaterial.color = new Color(0.25f, 0.68f, 1.0f, 0.92f);
+                        _detectiveMotesMaterial = new Material(moteShader);
+                        _detectiveMotesMaterial.color = new Color(0.32f, 0.78f, 1.0f, 0.85f);
                     }
                 }
 
-                if (_detectiveHaloMaterial != null)
+                if (_detectiveMotesMaterial != null)
                 {
-                    r.sharedMaterial = _detectiveHaloMaterial;
+                    psRenderer.sharedMaterial = _detectiveMotesMaterial;
                 }
             }
 
+            ps.Play();
             return root;
         }
 
@@ -618,6 +681,18 @@ namespace ValheimTTT.UI
                 }
             }
             DetectiveHalos.Clear();
+
+            if (_detectiveHaloMaterial != null)
+            {
+                UnityEngine.Object.Destroy(_detectiveHaloMaterial);
+                _detectiveHaloMaterial = null;
+            }
+
+            if (_detectiveMotesMaterial != null)
+            {
+                UnityEngine.Object.Destroy(_detectiveMotesMaterial);
+                _detectiveMotesMaterial = null;
+            }
         }
 
         private static void UpdatePhantomSmokeEffects()
