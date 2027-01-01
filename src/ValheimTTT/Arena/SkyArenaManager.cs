@@ -10,6 +10,191 @@ using ValheimTTT.Network;
 
 namespace ValheimTTT.Arena
 {
+    /// <summary>
+    /// Pure-C# open-world Blood-Oath Shrine clearing and sightline selection helpers
+    /// (zero Unity/Valheim type references so net8.0 unit tests can invoke directly without loading assembly_valheim).
+    /// </summary>
+    public static class OpenWorldBloodOathClearingMath
+    {
+        public const float MinPreferredClearanceMeters = 4.2f;
+        public const int ScanAnglesPerRing = 8;
+        public static readonly float[] ScanRadii = { 0f, 2.5f, 4.5f, 6.5f, 8.5f };
+
+        public readonly struct ClearingCandidate
+        {
+            public readonly float X;
+            public readonly float Y;
+            public readonly float Z;
+            public readonly float HorizontalClearance;
+            public readonly float SlopeDelta;
+            public readonly float DistanceFromAnchor;
+            public readonly bool IsAboveWater;
+
+            public ClearingCandidate(
+                float x,
+                float y,
+                float z,
+                float horizontalClearance,
+                float slopeDelta,
+                float distanceFromAnchor,
+                bool isAboveWater)
+            {
+                X = x;
+                Y = y;
+                Z = z;
+                HorizontalClearance = horizontalClearance;
+                SlopeDelta = slopeDelta;
+                DistanceFromAnchor = distanceFromAnchor;
+                IsAboveWater = isAboveWater;
+            }
+        }
+
+        public static (float OffsetX, float OffsetZ)[] BuildScanOffsets()
+        {
+            var offsets = new List<(float OffsetX, float OffsetZ)>(1 + (ScanRadii.Length - 1) * ScanAnglesPerRing);
+            for (int r = 0; r < ScanRadii.Length; r++)
+            {
+                float radius = ScanRadii[r];
+                if (radius <= 0.001f)
+                {
+                    offsets.Add((0f, 0f));
+                    continue;
+                }
+
+                for (int a = 0; a < ScanAnglesPerRing; a++)
+                {
+                    double rad = a * (2.0 * Math.PI / ScanAnglesPerRing);
+                    float ox = (float)(Math.Sin(rad) * radius);
+                    float oz = (float)(Math.Cos(rad) * radius);
+                    offsets.Add((ox, oz));
+                }
+            }
+
+            return offsets.ToArray();
+        }
+
+        public static int SelectBestCandidate(IReadOnlyList<ClearingCandidate> candidates)
+        {
+            if (candidates == null || candidates.Count == 0)
+            {
+                return -1;
+            }
+
+            bool anyDry = false;
+            bool anyWideDry = false;
+            for (int i = 0; i < candidates.Count; i++)
+            {
+                ClearingCandidate c = candidates[i];
+                if (c.IsAboveWater)
+                {
+                    anyDry = true;
+                    if (c.HorizontalClearance >= MinPreferredClearanceMeters)
+                    {
+                        anyWideDry = true;
+                    }
+                }
+            }
+
+            int bestIndex = -1;
+            float bestScore = float.NegativeInfinity;
+
+            for (int i = 0; i < candidates.Count; i++)
+            {
+                ClearingCandidate c = candidates[i];
+                if (anyDry && !c.IsAboveWater)
+                {
+                    continue;
+                }
+
+                if (anyWideDry && c.HorizontalClearance < MinPreferredClearanceMeters)
+                {
+                    continue;
+                }
+
+                float clearance = Math.Max(0f, c.HorizontalClearance);
+                float slope = Math.Max(0f, c.SlopeDelta);
+                float dist = Math.Max(0f, c.DistanceFromAnchor);
+
+                float score = anyWideDry
+                    ? (Math.Min(clearance, 8.5f) * 1.15f - slope * 6.5f - dist * 0.14f)
+                    : (clearance * 4.5f - slope * 3.5f - dist * 0.10f);
+
+                if (bestIndex < 0 || score > bestScore + 1e-4f)
+                {
+                    bestIndex = i;
+                    bestScore = score;
+                }
+            }
+
+            return bestIndex >= 0 ? bestIndex : 0;
+        }
+
+        public static float SelectWidestOpenSightlineYawDeg(IReadOnlyList<float> rayClearancesByAngle, float fallbackYawDeg)
+        {
+            float normalizedFallback = NormalizeAngleDeg(fallbackYawDeg);
+            if (rayClearancesByAngle == null || rayClearancesByAngle.Count == 0)
+            {
+                return normalizedFallback;
+            }
+
+            int n = rayClearancesByAngle.Count;
+            float stepDeg = 360f / n;
+            int bestIndex = 0;
+            float bestScore = float.NegativeInfinity;
+            float bestFallbackDelta = 360f;
+
+            for (int i = 0; i < n; i++)
+            {
+                int prev = (i - 1 + n) % n;
+                int next = (i + 1) % n;
+                float fwd = Math.Max(0f, rayClearancesByAngle[i]);
+                float fwdPrev = Math.Max(0f, rayClearancesByAngle[prev]);
+                float fwdNext = Math.Max(0f, rayClearancesByAngle[next]);
+
+                float coneScore = fwd * 0.50f + fwdPrev * 0.25f + fwdNext * 0.25f;
+
+                int opp = (i + n / 2) % n;
+                int oppPrev = (opp - 1 + n) % n;
+                int oppNext = (opp + 1) % n;
+                float rearMin = Math.Min(
+                    Math.Max(0f, rayClearancesByAngle[opp]),
+                    Math.Min(Math.Max(0f, rayClearancesByAngle[oppPrev]), Math.Max(0f, rayClearancesByAngle[oppNext])));
+                float framingBonus = (rearMin >= MinPreferredClearanceMeters && rearMin <= 13.5f) ? 0.18f : 0f;
+
+                float totalScore = coneScore + framingBonus;
+                float yawDeg = NormalizeAngleDeg(i * stepDeg);
+                float fallbackDelta = Math.Abs(ShortestAngleDeltaDeg(yawDeg, normalizedFallback));
+
+                if (totalScore > bestScore + 0.05f ||
+                    (Math.Abs(totalScore - bestScore) <= 0.05f && fallbackDelta < bestFallbackDelta - 0.1f))
+                {
+                    bestScore = totalScore;
+                    bestIndex = i;
+                    bestFallbackDelta = fallbackDelta;
+                }
+            }
+
+            return NormalizeAngleDeg(bestIndex * stepDeg);
+        }
+
+        public static bool ShouldSpawnDetectiveAstrolabeAtTester(bool isOpenWorldActive)
+        {
+            return !isOpenWorldActive;
+        }
+
+        private static float NormalizeAngleDeg(float deg)
+        {
+            float m = deg % 360f;
+            return m < 0f ? m + 360f : m;
+        }
+
+        private static float ShortestAngleDeltaDeg(float a, float b)
+        {
+            float delta = (a - b + 540f) % 360f - 180f;
+            return delta < -180f ? delta + 360f : delta;
+        }
+    }
+
     [HarmonyPatch]
     public sealed class SkyArenaManager
     {
@@ -95,6 +280,40 @@ namespace ValheimTTT.Arena
         private readonly List<TesterMonolithLightEntry> _testerMonolithLights = new List<TesterMonolithLightEntry>();
         private string _arenaDecorationsKey = string.Empty;
         private static Material? _sharedEmberMaterial;
+        private static Texture2D? _sharedEmberTexture;
+
+        public const float OpenWorldShrineMinPreferredClearanceMeters = 4.2f;
+        public const int OpenWorldShrineScanAnglesPerRing = 8;
+        public static readonly float[] OpenWorldShrineScanRadii = { 0f, 2.5f, 4.5f, 6.5f, 8.5f };
+
+        public readonly struct OpenWorldShrineClearingCandidate
+        {
+            public readonly float X;
+            public readonly float Y;
+            public readonly float Z;
+            public readonly float HorizontalClearance;
+            public readonly float SlopeDelta;
+            public readonly float DistanceFromAnchor;
+            public readonly bool IsAboveWater;
+
+            public OpenWorldShrineClearingCandidate(
+                float x,
+                float y,
+                float z,
+                float horizontalClearance,
+                float slopeDelta,
+                float distanceFromAnchor,
+                bool isAboveWater)
+            {
+                X = x;
+                Y = y;
+                Z = z;
+                HorizontalClearance = horizontalClearance;
+                SlopeDelta = slopeDelta;
+                DistanceFromAnchor = distanceFromAnchor;
+                IsAboveWater = isAboveWater;
+            }
+        }
 
         private static readonly string[] FoliageSuppressionSubstrings =
         {
@@ -1267,50 +1486,552 @@ namespace ValheimTTT.Arena
             StripTorchComponentsImmediate<Rigidbody>(root);
         }
 
-        private static void AddEmberParticles(GameObject target, Color colorA, Color colorB)
+        private static Material? GetOrCreateSharedEmberMaterial()
         {
-            if (target == null) return;
+            if (GUIManager.IsHeadless())
+            {
+                return null;
+            }
 
-            var embers = target.AddComponent<ParticleSystem>();
-            var main = embers.main;
-            main.duration = 2.0f;
-            main.loop = true;
-            main.startLifetime = new ParticleSystem.MinMaxCurve(0.8f, 1.6f);
-            main.startSpeed = new ParticleSystem.MinMaxCurve(0.25f, 0.75f);
-            main.startSize = new ParticleSystem.MinMaxCurve(0.10f, 0.24f);
-            main.startColor = new ParticleSystem.MinMaxGradient(colorA, colorB);
-            main.gravityModifier = -0.18f;
-            main.maxParticles = 32;
+            if (_sharedEmberTexture == null)
+            {
+                const int size = 32;
+                var tex = new Texture2D(size, size, TextureFormat.RGBA32, mipChain: false)
+                {
+                    name = "ValheimTTT_SoftEmberGlowTex",
+                    hideFlags = HideFlags.HideAndDontSave,
+                    filterMode = FilterMode.Bilinear,
+                    wrapMode = TextureWrapMode.Clamp
+                };
 
-            var emission = embers.emission;
-            emission.enabled = true;
-            emission.rateOverTime = 14f;
+                var pixels = new Color32[size * size];
+                float half = (size - 1) * 0.5f;
+                for (int y = 0; y < size; y++)
+                {
+                    float dy = (y - half) / half;
+                    for (int x = 0; x < size; x++)
+                    {
+                        float dx = (x - half) / half;
+                        float r = Mathf.Sqrt(dx * dx + dy * dy);
+                        float falloff = Mathf.Clamp01(1f - r);
+                        // Smooth radial glow core without square edges
+                        float alpha = falloff * falloff * (0.35f + 0.65f * falloff);
+                        byte a = (byte)Mathf.Clamp(Mathf.RoundToInt(alpha * 255f), 0, 255);
+                        pixels[y * size + x] = new Color32(255, 255, 255, a);
+                    }
+                }
 
-            var shape = embers.shape;
-            shape.enabled = true;
-            shape.shapeType = ParticleSystemShapeType.Sphere;
-            shape.radius = 0.25f;
+                tex.SetPixels32(pixels);
+                tex.Apply(updateMipmaps: false, makeNoLongerReadable: true);
+                _sharedEmberTexture = tex;
+            }
 
             if (_sharedEmberMaterial == null)
             {
                 Shader? shader = Shader.Find("Sprites/Default") ?? Shader.Find("Unlit/Color");
                 if (shader != null)
                 {
-                    _sharedEmberMaterial = new Material(shader);
-                    _sharedEmberMaterial.hideFlags = HideFlags.HideAndDontSave;
+                    var mat = new Material(shader)
+                    {
+                        name = "ValheimTTT_SoftEmberMat",
+                        hideFlags = HideFlags.HideAndDontSave
+                    };
+                    if (_sharedEmberTexture != null)
+                    {
+                        mat.mainTexture = _sharedEmberTexture;
+                        if (mat.HasProperty("_MainTex"))
+                        {
+                            mat.SetTexture("_MainTex", _sharedEmberTexture);
+                        }
+                    }
+
+                    _sharedEmberMaterial = mat;
                 }
             }
 
-            if (_sharedEmberMaterial != null)
+            return _sharedEmberMaterial;
+        }
+
+        private static void ApplySoftEmberFadeAndRenderer(ParticleSystem ps, GameObject target, float endSizeScale)
+        {
+            var sizeOverLifetime = ps.sizeOverLifetime;
+            sizeOverLifetime.enabled = true;
+            sizeOverLifetime.size = new ParticleSystem.MinMaxCurve(1f, AnimationCurve.Linear(0f, 1f, 1f, endSizeScale));
+
+            var colorOverLifetime = ps.colorOverLifetime;
+            colorOverLifetime.enabled = true;
+            var grad = new Gradient();
+            grad.SetKeys(
+                new[]
+                {
+                    new GradientColorKey(Color.white, 0f),
+                    new GradientColorKey(Color.white, 1f)
+                },
+                new[]
+                {
+                    new GradientAlphaKey(0f, 0f),
+                    new GradientAlphaKey(1f, 0.14f),
+                    new GradientAlphaKey(0.85f, 0.65f),
+                    new GradientAlphaKey(0f, 1f)
+                });
+            colorOverLifetime.color = new ParticleSystem.MinMaxGradient(grad);
+
+            Material? mat = GetOrCreateSharedEmberMaterial();
+            if (mat != null)
             {
                 ParticleSystemRenderer? renderer = target.GetComponent<ParticleSystemRenderer>();
                 if (renderer != null)
                 {
-                    renderer.sharedMaterial = _sharedEmberMaterial;
+                    renderer.sharedMaterial = mat;
+                }
+            }
+        }
+
+        private static void AddEmberParticles(GameObject target, Color colorA, Color colorB)
+        {
+            if (target == null || GUIManager.IsHeadless()) return;
+
+            var embers = target.AddComponent<ParticleSystem>();
+            var main = embers.main;
+            main.duration = 2.0f;
+            main.loop = true;
+            main.startLifetime = new ParticleSystem.MinMaxCurve(0.8f, 1.5f);
+            main.startSpeed = new ParticleSystem.MinMaxCurve(0.22f, 0.62f);
+            main.startSize = new ParticleSystem.MinMaxCurve(0.08f, 0.18f);
+            main.startColor = new ParticleSystem.MinMaxGradient(colorA, colorB);
+            main.gravityModifier = -0.18f;
+            main.maxParticles = 24;
+
+            var emission = embers.emission;
+            emission.enabled = true;
+            emission.rateOverTime = 12f;
+
+            var shape = embers.shape;
+            shape.enabled = true;
+            shape.shapeType = ParticleSystemShapeType.Sphere;
+            shape.radius = 0.20f;
+
+            ApplySoftEmberFadeAndRenderer(embers, target, endSizeScale: 0.20f);
+            embers.Play();
+        }
+
+        private static void AddMonolithEmberSparks(GameObject target, Color colorA, Color colorB)
+        {
+            if (target == null || GUIManager.IsHeadless()) return;
+
+            var sparks = target.AddComponent<ParticleSystem>();
+            var main = sparks.main;
+            main.duration = 2.4f;
+            main.loop = true;
+            main.startLifetime = new ParticleSystem.MinMaxCurve(0.95f, 1.85f);
+            main.startSpeed = new ParticleSystem.MinMaxCurve(0.10f, 0.28f);
+            main.startSize = new ParticleSystem.MinMaxCurve(0.035f, 0.065f);
+            main.startColor = new ParticleSystem.MinMaxGradient(colorA, colorB);
+            main.gravityModifier = -0.09f;
+            main.maxParticles = 18;
+
+            var emission = sparks.emission;
+            emission.enabled = true;
+            emission.rateOverTime = 7.5f;
+
+            var shape = sparks.shape;
+            shape.enabled = true;
+            shape.shapeType = ParticleSystemShapeType.Sphere;
+            shape.radius = 0.14f;
+
+            ApplySoftEmberFadeAndRenderer(sparks, target, endSizeScale: 0.15f);
+            sparks.Play();
+        }
+
+        private static void AddTorchFlameParticles(GameObject target, Color colorA, Color colorB)
+        {
+            if (target == null || GUIManager.IsHeadless()) return;
+
+            var flames = target.AddComponent<ParticleSystem>();
+            var main = flames.main;
+            main.duration = 1.5f;
+            main.loop = true;
+            main.startLifetime = new ParticleSystem.MinMaxCurve(0.32f, 0.62f);
+            main.startSpeed = new ParticleSystem.MinMaxCurve(0.34f, 0.68f);
+            main.startSize = new ParticleSystem.MinMaxCurve(0.14f, 0.22f);
+            main.startColor = new ParticleSystem.MinMaxGradient(colorA, colorB);
+            main.gravityModifier = -0.32f;
+            main.maxParticles = 24;
+
+            var emission = flames.emission;
+            emission.enabled = true;
+            emission.rateOverTime = 20f;
+
+            var shape = flames.shape;
+            shape.enabled = true;
+            shape.shapeType = ParticleSystemShapeType.Cone;
+            shape.angle = 12f;
+            shape.radius = 0.06f;
+            shape.rotation = new Vector3(-90f, 0f, 0f);
+
+            ApplySoftEmberFadeAndRenderer(flames, target, endSizeScale: 0.18f);
+            flames.Play();
+        }
+
+        public static (float OffsetX, float OffsetZ)[] BuildOpenWorldShrineScanOffsets()
+        {
+            var offsets = new List<(float OffsetX, float OffsetZ)>(1 + (OpenWorldShrineScanRadii.Length - 1) * OpenWorldShrineScanAnglesPerRing);
+            for (int r = 0; r < OpenWorldShrineScanRadii.Length; r++)
+            {
+                float radius = OpenWorldShrineScanRadii[r];
+                if (radius <= 0.001f)
+                {
+                    offsets.Add((0f, 0f));
+                    continue;
+                }
+
+                for (int a = 0; a < OpenWorldShrineScanAnglesPerRing; a++)
+                {
+                    double rad = a * (2.0 * Math.PI / OpenWorldShrineScanAnglesPerRing);
+                    float ox = (float)(Math.Sin(rad) * radius);
+                    float oz = (float)(Math.Cos(rad) * radius);
+                    offsets.Add((ox, oz));
                 }
             }
 
-            embers.Play();
+            return offsets.ToArray();
+        }
+
+        public static int SelectBestOpenWorldShrineCandidateCore(IReadOnlyList<OpenWorldShrineClearingCandidate> candidates)
+        {
+            if (candidates == null || candidates.Count == 0)
+            {
+                return -1;
+            }
+
+            bool anyDry = false;
+            bool anyWideDry = false;
+            for (int i = 0; i < candidates.Count; i++)
+            {
+                OpenWorldShrineClearingCandidate c = candidates[i];
+                if (c.IsAboveWater)
+                {
+                    anyDry = true;
+                    if (c.HorizontalClearance >= OpenWorldShrineMinPreferredClearanceMeters)
+                    {
+                        anyWideDry = true;
+                    }
+                }
+            }
+
+            int bestIndex = -1;
+            float bestScore = float.NegativeInfinity;
+
+            for (int i = 0; i < candidates.Count; i++)
+            {
+                OpenWorldShrineClearingCandidate c = candidates[i];
+                if (anyDry && !c.IsAboveWater)
+                {
+                    continue;
+                }
+
+                if (anyWideDry && c.HorizontalClearance < OpenWorldShrineMinPreferredClearanceMeters)
+                {
+                    continue;
+                }
+
+                float clearance = Math.Max(0f, c.HorizontalClearance);
+                float slope = Math.Max(0f, c.SlopeDelta);
+                float dist = Math.Max(0f, c.DistanceFromAnchor);
+
+                float score = anyWideDry
+                    ? (Math.Min(clearance, 8.5f) * 1.15f - slope * 6.5f - dist * 0.14f)
+                    : (clearance * 4.5f - slope * 3.5f - dist * 0.10f);
+
+                if (bestIndex < 0 || score > bestScore + 1e-4f)
+                {
+                    bestIndex = i;
+                    bestScore = score;
+                }
+            }
+
+            return bestIndex >= 0 ? bestIndex : 0;
+        }
+
+        public static float SelectWidestOpenSightlineYawDegCore(IReadOnlyList<float> rayClearancesByAngle, float fallbackYawDeg)
+        {
+            float normalizedFallback = NormalizeAngleDeg(fallbackYawDeg);
+            if (rayClearancesByAngle == null || rayClearancesByAngle.Count == 0)
+            {
+                return normalizedFallback;
+            }
+
+            int n = rayClearancesByAngle.Count;
+            float stepDeg = 360f / n;
+            int bestIndex = 0;
+            float bestScore = float.NegativeInfinity;
+            float bestFallbackDelta = 360f;
+
+            for (int i = 0; i < n; i++)
+            {
+                int prev = (i - 1 + n) % n;
+                int next = (i + 1) % n;
+                float fwd = Math.Max(0f, rayClearancesByAngle[i]);
+                float fwdPrev = Math.Max(0f, rayClearancesByAngle[prev]);
+                float fwdNext = Math.Max(0f, rayClearancesByAngle[next]);
+
+                float coneScore = fwd * 0.50f + fwdPrev * 0.25f + fwdNext * 0.25f;
+
+                // Subtle tie-breaking preference for placing village huts framing the rear background
+                // (4.2m..13.5m behind the monolith) while facing the open clearing foreground.
+                int opp = (i + n / 2) % n;
+                int oppPrev = (opp - 1 + n) % n;
+                int oppNext = (opp + 1) % n;
+                float rearMin = Math.Min(
+                    Math.Max(0f, rayClearancesByAngle[opp]),
+                    Math.Min(Math.Max(0f, rayClearancesByAngle[oppPrev]), Math.Max(0f, rayClearancesByAngle[oppNext])));
+                float framingBonus = (rearMin >= OpenWorldShrineMinPreferredClearanceMeters && rearMin <= 13.5f) ? 0.18f : 0f;
+
+                float totalScore = coneScore + framingBonus;
+                float yawDeg = NormalizeAngleDeg(i * stepDeg);
+                float fallbackDelta = Math.Abs(ShortestAngleDeltaDeg(yawDeg, normalizedFallback));
+
+                if (totalScore > bestScore + 0.05f ||
+                    (Math.Abs(totalScore - bestScore) <= 0.05f && fallbackDelta < bestFallbackDelta - 0.1f))
+                {
+                    bestScore = totalScore;
+                    bestIndex = i;
+                    bestFallbackDelta = fallbackDelta;
+                }
+            }
+
+            return NormalizeAngleDeg(bestIndex * stepDeg);
+        }
+
+        public static bool ShouldSpawnDetectiveAstrolabeAtTesterCore(bool isOpenWorldActive)
+        {
+            return !isOpenWorldActive;
+        }
+
+        private static float NormalizeAngleDeg(float deg)
+        {
+            float m = deg % 360f;
+            return m < 0f ? m + 360f : m;
+        }
+
+        private static float ShortestAngleDeltaDeg(float a, float b)
+        {
+            float delta = (a - b + 540f) % 360f - 180f;
+            return delta < -180f ? delta + 360f : delta;
+        }
+
+        private bool IsShrineClearingObstacleCollider(Collider? col, float groundY, int terrainLayer)
+        {
+            if (col == null || !col.enabled || col.isTrigger)
+            {
+                return false;
+            }
+
+            if (terrainLayer >= 0 && col.gameObject.layer == terrainLayer)
+            {
+                return false;
+            }
+
+            if (col.GetComponentInParent<Heightmap>() != null ||
+                col.GetComponentInParent<Player>() != null ||
+                col.GetComponentInParent<Character>() != null)
+            {
+                return false;
+            }
+
+            if (_arenaDecorationsRoot != null && col.transform.IsChildOf(_arenaDecorationsRoot.transform))
+            {
+                return false;
+            }
+
+            Bounds b = col.bounds;
+            if (b.max.y <= groundY + 0.35f || b.min.y >= groundY + 6.0f)
+            {
+                return false;
+            }
+
+            return true;
+        }
+
+        private static Vector3 SafeClosestPointOnCollider(Collider col, Vector3 point)
+        {
+            if (col is BoxCollider || col is SphereCollider || col is CapsuleCollider ||
+                (col is MeshCollider meshCol && meshCol.convex))
+            {
+                return col.ClosestPoint(point);
+            }
+
+            return col.ClosestPointOnBounds(point);
+        }
+
+        private void ResolveOpenWorldBloodOathClearing(
+            Vector3 testerPos,
+            float fallbackFloorY,
+            float fallbackYawDeg,
+            out Vector3 resolvedPos,
+            out Quaternion resolvedRot)
+        {
+            int obstacleMask = LayerMask.GetMask("piece", "Default", "static_solid", "Default_small");
+            if (obstacleMask == 0)
+            {
+                obstacleMask = Physics.DefaultRaycastLayers;
+            }
+
+            int terrainLayer = LayerMask.NameToLayer("terrain");
+            if (terrainLayer >= 0)
+            {
+                obstacleMask &= ~(1 << terrainLayer);
+            }
+
+            const float maxMeasuredClearance = 8.5f;
+            const float slopeSampleRadius = 1.85f;
+            const float minDryY = TttGroundedSiteLocator.DefaultWaterLevelY + 0.45f;
+
+            (float OffsetX, float OffsetZ)[] scanOffsets = BuildOpenWorldShrineScanOffsets();
+            var candidates = new List<OpenWorldShrineClearingCandidate>(scanOffsets.Length);
+
+            for (int i = 0; i < scanOffsets.Length; i++)
+            {
+                float ox = scanOffsets[i].OffsetX;
+                float oz = scanOffsets[i].OffsetZ;
+                float cx = testerPos.x + ox;
+                float cz = testerPos.z + oz;
+                float cy = TttGroundedSiteLocator.SampleLiveGroundHeight(cx, cz, fallbackFloorY);
+                bool isAboveWater = cy >= minDryY;
+
+                float hPosX = TttGroundedSiteLocator.SampleLiveGroundHeight(cx + slopeSampleRadius, cz, cy);
+                float hNegX = TttGroundedSiteLocator.SampleLiveGroundHeight(cx - slopeSampleRadius, cz, cy);
+                float hPosZ = TttGroundedSiteLocator.SampleLiveGroundHeight(cx, cz + slopeSampleRadius, cy);
+                float hNegZ = TttGroundedSiteLocator.SampleLiveGroundHeight(cx, cz - slopeSampleRadius, cy);
+                float slopeDelta = Mathf.Max(
+                    Mathf.Max(Mathf.Abs(hPosX - cy), Mathf.Abs(hNegX - cy)),
+                    Mathf.Max(Mathf.Abs(hPosZ - cy), Mathf.Abs(hNegZ - cy)));
+
+                float horizontalClearance = maxMeasuredClearance;
+
+                // Reject spots directly beneath a roof overhang, porch beam, or canopy.
+                RaycastHit[] roofHits = Physics.RaycastAll(
+                    new Vector3(cx, cy + 0.55f, cz),
+                    Vector3.up,
+                    7.5f,
+                    obstacleMask,
+                    QueryTriggerInteraction.Ignore);
+                if (roofHits != null)
+                {
+                    for (int h = 0; h < roofHits.Length; h++)
+                    {
+                        if (IsShrineClearingObstacleCollider(roofHits[h].collider, cy, terrainLayer))
+                        {
+                            horizontalClearance = 0f;
+                            break;
+                        }
+                    }
+                }
+
+                if (horizontalClearance > 0f)
+                {
+                    Collider[] hits = Physics.OverlapCapsule(
+                        new Vector3(cx, cy + 1.15f, cz),
+                        new Vector3(cx, cy + 3.65f, cz),
+                        maxMeasuredClearance,
+                        obstacleMask,
+                        QueryTriggerInteraction.Ignore);
+
+                    if (hits != null)
+                    {
+                        for (int h = 0; h < hits.Length; h++)
+                        {
+                            Collider? col = hits[h];
+                            if (!IsShrineClearingObstacleCollider(col, cy, terrainLayer))
+                            {
+                                continue;
+                            }
+
+                            Bounds b = col!.bounds;
+                            float lowY = Mathf.Clamp(cy + 1.45f, b.min.y, b.max.y);
+                            float highY = Mathf.Clamp(cy + 2.85f, b.min.y, b.max.y);
+
+                            Vector3 cpLow = SafeClosestPointOnCollider(col, new Vector3(cx, lowY, cz));
+                            float dLow = Mathf.Sqrt((cpLow.x - cx) * (cpLow.x - cx) + (cpLow.z - cz) * (cpLow.z - cz));
+
+                            Vector3 cpHigh = SafeClosestPointOnCollider(col, new Vector3(cx, highY, cz));
+                            float dHigh = Mathf.Sqrt((cpHigh.x - cx) * (cpHigh.x - cx) + (cpHigh.z - cz) * (cpHigh.z - cz));
+
+                            float d = Mathf.Min(dLow, dHigh);
+                            if (d < horizontalClearance)
+                            {
+                                horizontalClearance = d;
+                            }
+                        }
+                    }
+                }
+
+                float distFromAnchor = Mathf.Sqrt(ox * ox + oz * oz);
+                candidates.Add(new OpenWorldShrineClearingCandidate(
+                    cx,
+                    cy,
+                    cz,
+                    horizontalClearance,
+                    slopeDelta,
+                    distFromAnchor,
+                    isAboveWater));
+            }
+
+            int bestIndex = SelectBestOpenWorldShrineCandidateCore(candidates);
+            OpenWorldShrineClearingCandidate chosen = bestIndex >= 0
+                ? candidates[bestIndex]
+                : new OpenWorldShrineClearingCandidate(
+                    testerPos.x,
+                    TttGroundedSiteLocator.SampleLiveGroundHeight(testerPos.x, testerPos.z, fallbackFloorY),
+                    testerPos.z,
+                    0f,
+                    0f,
+                    0f,
+                    true);
+
+            resolvedPos = new Vector3(chosen.X, chosen.Y, chosen.Z);
+
+            // Orient the monolith's +Z crimson rune face toward the widest open sightline in the clearing.
+            const int sightlineDirections = 16;
+            const float sightlineMaxDist = 14.0f;
+            var rayClearances = new float[sightlineDirections];
+            Vector3 rayOrigin = new Vector3(resolvedPos.x, resolvedPos.y + 1.45f, resolvedPos.z);
+
+            for (int d = 0; d < sightlineDirections; d++)
+            {
+                float yawDeg = d * (360f / sightlineDirections);
+                Vector3 dir = Quaternion.Euler(0f, yawDeg, 0f) * Vector3.forward;
+                float nearest = sightlineMaxDist;
+
+                RaycastHit[] hits = Physics.SphereCastAll(
+                    rayOrigin,
+                    0.45f,
+                    dir,
+                    sightlineMaxDist,
+                    obstacleMask,
+                    QueryTriggerInteraction.Ignore);
+
+                if (hits != null)
+                {
+                    for (int h = 0; h < hits.Length; h++)
+                    {
+                        if (!IsShrineClearingObstacleCollider(hits[h].collider, resolvedPos.y, terrainLayer))
+                        {
+                            continue;
+                        }
+
+                        if (hits[h].distance < nearest)
+                        {
+                            nearest = hits[h].distance;
+                        }
+                    }
+                }
+
+                rayClearances[d] = nearest;
+            }
+
+            float chosenYawDeg = SelectWidestOpenSightlineYawDegCore(rayClearances, fallbackYawDeg);
+            resolvedRot = Quaternion.Euler(0f, chosenYawDeg, 0f);
         }
 
         private static void StripTorchComponentsImmediate<T>(GameObject root) where T : Component
@@ -1474,10 +2195,12 @@ namespace ValheimTTT.Arena
             string[] monolithPrefabs = { "guard_stone", "RuneStone" };
             string[] warmTorchPrefabs = { "piece_groundtorch_wood", "piece_groundtorch", "piece_groundtorch_red", "piece_groundtorch_blue" };
 
-            Color crimsonAmberGlow = new Color(1.0f, 0.36f, 0.18f);
+            Color crimsonAmberGlow = new Color(1.0f, 0.24f, 0.12f);
             Color warmFlameAmber = new Color(1.0f, 0.62f, 0.22f);
-            Color warmEmberA = new Color(1.0f, 0.56f, 0.16f, 0.92f);
-            Color warmEmberB = new Color(0.95f, 0.24f, 0.08f, 0.72f);
+            Color monolithSparkA = new Color(1.0f, 0.28f, 0.12f, 0.90f);
+            Color monolithSparkB = new Color(1.0f, 0.58f, 0.16f, 0.74f);
+            Color torchFlameA = new Color(1.0f, 0.78f, 0.28f, 0.92f);
+            Color torchFlameB = new Color(1.0f, 0.42f, 0.10f, 0.76f);
             Color azureDivinationGlow = new Color(0.26f, 0.84f, 1.0f);
 
             for (int i = 0; i < arena.Testers.Count; i++)
@@ -1490,18 +2213,32 @@ namespace ValheimTTT.Arena
                 Vector3 forward = testerRot * Vector3.forward;
                 Vector3 right = testerRot * Vector3.right;
 
-                // OpenWorld shrines have yaw=180 pointing toward the open back altar (-Z) so the runestone
-                // stands on natural dirt/grass facing +Z out through the gate; blueprint arenas have yaw
-                // pointing toward tester_gate so the runestone anchors cleanly against the back altar wall.
-                Vector3 monolithOffsetDir = _isOpenWorldActive ? forward : -forward;
-                float monolithDist = _isOpenWorldActive ? 1.85f : 1.65f;
                 float fallbackFloorY = _isOpenWorldActive
                     ? (_elevationY + tester.Y - 0.5f)
                     : (_elevationY + tester.Y - 1.0f);
 
-                Vector3 monolithPos = testerPos + monolithOffsetDir * monolithDist;
-                monolithPos.y = ResolveShrineVisualGroundY(monolithPos, fallbackFloorY);
-                Quaternion monolithRot = Quaternion.LookRotation(-monolithOffsetDir, Vector3.up);
+                Vector3 monolithPos;
+                Quaternion monolithRot;
+                if (_isOpenWorldActive)
+                {
+                    float fallbackYawDeg = Quaternion.LookRotation(-forward, Vector3.up).eulerAngles.y;
+                    ResolveOpenWorldBloodOathClearing(
+                        testerPos,
+                        fallbackFloorY,
+                        fallbackYawDeg,
+                        out monolithPos,
+                        out monolithRot);
+                }
+                else
+                {
+                    // Blueprint arenas have yaw pointing toward tester_gate so the runestone anchors cleanly against the back altar wall.
+                    monolithPos = testerPos - forward * 1.65f;
+                    monolithPos.y = ResolveShrineVisualGroundY(monolithPos, fallbackFloorY);
+                    monolithRot = Quaternion.LookRotation(forward, Vector3.up);
+                }
+
+                Vector3 monolithForward = monolithRot * Vector3.forward;
+                Vector3 monolithRight = monolithRot * Vector3.right;
 
                 if (!PrimaryBloodOathShrinePos.HasValue)
                 {
@@ -1532,28 +2269,35 @@ namespace ValheimTTT.Arena
                     monolithGo.transform.SetParent(_arenaDecorationsRoot.transform, worldPositionStays: false);
                     monolithGo.transform.position = monolithPos;
                     monolithGo.transform.rotation = monolithRot;
-                    AddEmberParticles(monolithGo, crimsonAmberGlow, warmFlameAmber);
                 }
+
+                // Delicate tiny rising crimson/amber ember sparks hovering gently above the cantilevered ember bowl
+                // so the carved Elder Futhark runes and twin-serpent interlace remain 100% unobstructed.
+                GameObject bowlEmbersGo = new GameObject("MonolithBowlEmbers");
+                bowlEmbersGo.hideFlags = HideFlags.HideAndDontSave;
+                bowlEmbersGo.transform.SetParent(monolithGo.transform, worldPositionStays: false);
+                bowlEmbersGo.transform.localPosition = new Vector3(0f, 0.78f, 0.45f);
+                AddMonolithEmberSparks(bowlEmbersGo, monolithSparkA, monolithSparkB);
 
                 GameObject monolithLightGo = new GameObject("MonolithRuneGlow");
                 monolithLightGo.hideFlags = HideFlags.HideAndDontSave;
                 monolithLightGo.transform.SetParent(monolithGo.transform, worldPositionStays: false);
-                monolithLightGo.transform.localPosition = new Vector3(0f, 1.45f, 0.42f);
+                monolithLightGo.transform.localPosition = new Vector3(0f, 1.35f, 0.55f);
                 Light monolithLight = monolithLightGo.AddComponent<Light>();
                 monolithLight.type = LightType.Point;
                 monolithLight.color = crimsonAmberGlow;
                 monolithLight.range = 8.5f;
-                monolithLight.intensity = 2.45f;
+                monolithLight.intensity = 2.1f;
                 TttShrineLightFlicker monolithFlicker = monolithLightGo.AddComponent<TttShrineLightFlicker>();
                 monolithFlicker.TargetLight = monolithLight;
-                monolithFlicker.BaseIntensity = 2.45f;
-                monolithFlicker.Amplitude = 0.20f;
-                monolithFlicker.Speed = 3.2f;
+                monolithFlicker.BaseIntensity = 2.1f;
+                monolithFlicker.Amplitude = 0.16f;
+                monolithFlicker.Speed = 3.0f;
                 monolithFlicker.PhaseOffset = i * 1.37f;
-                _testerMonolithLights.Add(new TesterMonolithLightEntry(testerId, monolithLight, crimsonAmberGlow, 2.45f, monolithFlicker));
+                _testerMonolithLights.Add(new TesterMonolithLightEntry(testerId, monolithLight, crimsonAmberGlow, 2.1f, monolithFlicker));
                 _arenaDecorationObjects.Add(monolithGo);
 
-                Vector3 leftPos = monolithPos - right * 1.35f;
+                Vector3 leftPos = monolithPos - monolithRight * 1.65f + monolithForward * 0.10f;
                 leftPos.y = ResolveShrineVisualGroundY(leftPos, fallbackFloorY);
                 bool leftUsedCustomBrazier = false;
                 GameObject? leftTorch = TttCustomModelBuilder.CreateIronTorchBrazierInstance(
@@ -1585,23 +2329,23 @@ namespace ValheimTTT.Arena
                 GameObject leftLightGo = new GameObject("RuneTorchLightL");
                 leftLightGo.hideFlags = HideFlags.HideAndDontSave;
                 leftLightGo.transform.SetParent(leftTorch.transform, worldPositionStays: false);
-                leftLightGo.transform.localPosition = new Vector3(0f, leftUsedCustomBrazier ? 1.68f : 1.35f, 0f);
-                AddEmberParticles(leftLightGo, warmEmberA, warmEmberB);
+                leftLightGo.transform.localPosition = new Vector3(0f, leftUsedCustomBrazier ? 1.92f : 1.35f, 0f);
+                AddTorchFlameParticles(leftLightGo, torchFlameA, torchFlameB);
                 Light leftLight = leftLightGo.AddComponent<Light>();
                 leftLight.type = LightType.Point;
                 leftLight.color = warmFlameAmber;
-                leftLight.range = 7.5f;
-                leftLight.intensity = 2.05f;
+                leftLight.range = 9.5f;
+                leftLight.intensity = 2.2f;
                 TttShrineLightFlicker leftFlicker = leftLightGo.AddComponent<TttShrineLightFlicker>();
                 leftFlicker.TargetLight = leftLight;
-                leftFlicker.BaseIntensity = 2.05f;
-                leftFlicker.Amplitude = 0.28f;
+                leftFlicker.BaseIntensity = 2.2f;
+                leftFlicker.Amplitude = 0.24f;
                 leftFlicker.Speed = 6.2f;
                 leftFlicker.PhaseOffset = i * 2.11f + 0.5f;
-                _testerMonolithLights.Add(new TesterMonolithLightEntry(testerId, leftLight, warmFlameAmber, 2.05f, leftFlicker));
+                _testerMonolithLights.Add(new TesterMonolithLightEntry(testerId, leftLight, warmFlameAmber, 2.2f, leftFlicker));
                 _arenaDecorationObjects.Add(leftTorch);
 
-                Vector3 rightPos = monolithPos + right * 1.35f;
+                Vector3 rightPos = monolithPos + monolithRight * 1.65f + monolithForward * 0.10f;
                 rightPos.y = ResolveShrineVisualGroundY(rightPos, fallbackFloorY);
                 bool rightUsedCustomBrazier = false;
                 GameObject? rightTorch = TttCustomModelBuilder.CreateIronTorchBrazierInstance(
@@ -1633,48 +2377,52 @@ namespace ValheimTTT.Arena
                 GameObject rightLightGo = new GameObject("RuneTorchLightR");
                 rightLightGo.hideFlags = HideFlags.HideAndDontSave;
                 rightLightGo.transform.SetParent(rightTorch.transform, worldPositionStays: false);
-                rightLightGo.transform.localPosition = new Vector3(0f, rightUsedCustomBrazier ? 1.68f : 1.35f, 0f);
-                AddEmberParticles(rightLightGo, warmEmberA, warmEmberB);
+                rightLightGo.transform.localPosition = new Vector3(0f, rightUsedCustomBrazier ? 1.92f : 1.35f, 0f);
+                AddTorchFlameParticles(rightLightGo, torchFlameA, torchFlameB);
                 Light rightLight = rightLightGo.AddComponent<Light>();
                 rightLight.type = LightType.Point;
                 rightLight.color = warmFlameAmber;
-                rightLight.range = 7.5f;
-                rightLight.intensity = 2.05f;
+                rightLight.range = 9.5f;
+                rightLight.intensity = 2.2f;
                 TttShrineLightFlicker rightFlicker = rightLightGo.AddComponent<TttShrineLightFlicker>();
                 rightFlicker.TargetLight = rightLight;
-                rightFlicker.BaseIntensity = 2.05f;
-                rightFlicker.Amplitude = 0.28f;
+                rightFlicker.BaseIntensity = 2.2f;
+                rightFlicker.Amplitude = 0.24f;
                 rightFlicker.Speed = 5.8f;
                 rightFlicker.PhaseOffset = i * 2.11f + 2.7f;
-                _testerMonolithLights.Add(new TesterMonolithLightEntry(testerId, rightLight, warmFlameAmber, 2.05f, rightFlicker));
+                _testerMonolithLights.Add(new TesterMonolithLightEntry(testerId, rightLight, warmFlameAmber, 2.2f, rightFlicker));
                 _arenaDecorationObjects.Add(rightTorch);
 
-                // Mount custom 3D Detective Brass Astrolabe beside the tester control pedestal.
-                Vector3 astrolabePos = testerPos + right * 2.25f;
-                astrolabePos.y = ResolveShrineVisualGroundY(astrolabePos, fallbackFloorY);
-                GameObject? astrolabeGo = TttCustomModelBuilder.CreateDetectiveAstrolabeInstance(
-                    $"ValheimTTT_DetectiveAstrolabe_{testerId}",
-                    astrolabePos,
-                    monolithRot,
-                    _arenaDecorationsRoot.transform);
-                if (astrolabeGo != null)
+                // Mount custom 3D Detective Brass Astrolabe strictly for interior Detective Stations / blueprint arenas
+                // (never cluttering the dirt grass foreground of the outdoor OpenWorld Blood-Oath Shrine).
+                if (ShouldSpawnDetectiveAstrolabeAtTesterCore(_isOpenWorldActive))
                 {
-                    GameObject astrolabeLightGo = new GameObject("DetectiveAstrolabeGlow");
-                    astrolabeLightGo.hideFlags = HideFlags.HideAndDontSave;
-                    astrolabeLightGo.transform.SetParent(astrolabeGo.transform, worldPositionStays: false);
-                    astrolabeLightGo.transform.localPosition = new Vector3(0f, 0.88f, 0f);
-                    Light astrolabeLight = astrolabeLightGo.AddComponent<Light>();
-                    astrolabeLight.type = LightType.Point;
-                    astrolabeLight.color = azureDivinationGlow;
-                    astrolabeLight.range = 4.5f;
-                    astrolabeLight.intensity = 1.35f;
-                    TttShrineLightFlicker astrolabeFlicker = astrolabeLightGo.AddComponent<TttShrineLightFlicker>();
-                    astrolabeFlicker.TargetLight = astrolabeLight;
-                    astrolabeFlicker.BaseIntensity = 1.35f;
-                    astrolabeFlicker.Amplitude = 0.14f;
-                    astrolabeFlicker.Speed = 2.6f;
-                    astrolabeFlicker.PhaseOffset = i * 1.73f + 0.9f;
-                    _arenaDecorationObjects.Add(astrolabeGo);
+                    Vector3 astrolabePos = testerPos + right * 2.25f;
+                    astrolabePos.y = ResolveShrineVisualGroundY(astrolabePos, fallbackFloorY);
+                    GameObject? astrolabeGo = TttCustomModelBuilder.CreateDetectiveAstrolabeInstance(
+                        $"ValheimTTT_DetectiveAstrolabe_{testerId}",
+                        astrolabePos,
+                        monolithRot,
+                        _arenaDecorationsRoot.transform);
+                    if (astrolabeGo != null)
+                    {
+                        GameObject astrolabeLightGo = new GameObject("DetectiveAstrolabeGlow");
+                        astrolabeLightGo.hideFlags = HideFlags.HideAndDontSave;
+                        astrolabeLightGo.transform.SetParent(astrolabeGo.transform, worldPositionStays: false);
+                        astrolabeLightGo.transform.localPosition = new Vector3(0f, 0.88f, 0f);
+                        Light astrolabeLight = astrolabeLightGo.AddComponent<Light>();
+                        astrolabeLight.type = LightType.Point;
+                        astrolabeLight.color = azureDivinationGlow;
+                        astrolabeLight.range = 4.5f;
+                        astrolabeLight.intensity = 1.35f;
+                        TttShrineLightFlicker astrolabeFlicker = astrolabeLightGo.AddComponent<TttShrineLightFlicker>();
+                        astrolabeFlicker.TargetLight = astrolabeLight;
+                        astrolabeFlicker.BaseIntensity = 1.35f;
+                        astrolabeFlicker.Amplitude = 0.14f;
+                        astrolabeFlicker.Speed = 2.6f;
+                        astrolabeFlicker.PhaseOffset = i * 1.73f + 0.9f;
+                        _arenaDecorationObjects.Add(astrolabeGo);
+                    }
                 }
             }
         }

@@ -402,9 +402,9 @@ namespace ValheimTTT.Tests
                     TttCustomModelBuilder.BloodOathStoneAlbedoFile,
                     TttCustomModelBuilder.BloodOathStoneNormalFile,
                     TttCustomModelBuilder.BloodOathStoneEmissionFile,
-                    806,
+                    840,
                     -0.36f, -0.34f,
-                    2.59f, 2.61f
+                    2.70f, 2.75f
                 ),
                 (
                     "ttt_iron_torch_brazier",
@@ -412,9 +412,9 @@ namespace ValheimTTT.Tests
                     TttCustomModelBuilder.IronTorchBrazierAlbedoFile,
                     TttCustomModelBuilder.IronTorchBrazierNormalFile,
                     TttCustomModelBuilder.IronTorchBrazierEmissionFile,
-                    676,
+                    744,
                     -0.26f, -0.24f,
-                    1.79f, 1.82f
+                    1.93f, 1.97f
                 ),
                 (
                     "ttt_traitor_rune_bomb",
@@ -633,6 +633,52 @@ namespace ValheimTTT.Tests
             Assert.True(MethodCalls(spawnMonoliths!, "TttCustomModelBuilder", "CreateBloodOathStoneInstance"));
             Assert.True(MethodCalls(spawnMonoliths!, "TttCustomModelBuilder", "CreateIronTorchBrazierInstance"));
             Assert.True(MethodCalls(spawnMonoliths!, "TttCustomModelBuilder", "CreateDetectiveAstrolabeInstance"));
+            Assert.True(MethodCalls(spawnMonoliths!, "SkyArenaManager", "ResolveOpenWorldBloodOathClearing"));
+            Assert.True(MethodCalls(spawnMonoliths!, "SkyArenaManager", "ShouldSpawnDetectiveAstrolabeAtTesterCore"));
+            Assert.True(MethodCalls(spawnMonoliths!, "SkyArenaManager", "AddMonolithEmberSparks"));
+            Assert.True(MethodCalls(spawnMonoliths!, "SkyArenaManager", "AddTorchFlameParticles"));
+
+            // Verify TttCustomModelBuilder material polish: _MetalTex/_MetallicGlossMap cleared, _MainTex_ST reset, active-only Piece donor lookup
+            MethodDefinition? buildMat = builderType.Methods.FirstOrDefault(m => m.Name == "GetOrBuildMaterial");
+            Assert.NotNull(buildMat);
+            var buildMatStrings = CollectMethodStringLiterals(buildMat!);
+            Assert.Contains("_MetalTex", buildMatStrings);
+            Assert.Contains("_MetallicGlossMap", buildMatStrings);
+            Assert.Contains("_MainTex_ST", buildMatStrings);
+
+            MethodDefinition? findDonor = builderType.Methods.FirstOrDefault(m => m.Name == "TryFindPieceMaterialFromPrefab");
+            Assert.NotNull(findDonor);
+            var findDonorStrings = CollectMethodStringLiterals(findDonor!);
+            Assert.Contains("Piece", findDonorStrings);
+
+            // Verify SkyArenaManager ember material/texture creation is headless-guarded and zero-ZDO
+            MethodDefinition? emberMat = skyArenaType.Methods.FirstOrDefault(m => m.Name == "GetOrCreateSharedEmberMaterial");
+            Assert.NotNull(emberMat);
+            Assert.True(MethodCalls(emberMat!, "GUIManager", "IsHeadless"),
+                "SkyArenaManager.GetOrCreateSharedEmberMaterial must guard Texture2D/Material creation with GUIManager.IsHeadless().");
+
+            string[] zeroZdoShrineMethods =
+            {
+                "GetOrCreateSharedEmberMaterial",
+                "AddMonolithEmberSparks",
+                "AddTorchFlameParticles",
+                "ResolveOpenWorldBloodOathClearing",
+                "SpawnTesterBloodOathMonoliths"
+            };
+            foreach (string mName in zeroZdoShrineMethods)
+            {
+                MethodDefinition? m = skyArenaType.Methods.FirstOrDefault(x => x.Name == mName);
+                Assert.NotNull(m);
+                foreach (Instruction instr in m!.Body.Instructions)
+                {
+                    if (instr.Operand is MethodReference mr &&
+                        string.Equals(mr.DeclaringType?.Name, "ZDO", StringComparison.Ordinal) &&
+                        mr.Name.StartsWith("Set", StringComparison.Ordinal))
+                    {
+                        Assert.Fail($"Forbidden ZDO.Set call in SkyArenaManager.{mName}: {mr.FullName}");
+                    }
+                }
+            }
 
             // Verify ShopTransactionService wires TraitorRuneBomb onto planted Runic C4
             TypeDefinition? shopType = CollectAllTypes(modAssembly.MainModule)
@@ -685,6 +731,60 @@ namespace ValheimTTT.Tests
             Assert.False(GroundedWorldProtectionPatches.ShouldSuppressUnlockPopupsCore(isTttSessionActive: true, isRestoringSurvivalSnapshot: true));
         }
 
+        [Fact]
+        public void OpenWorldBloodOathShrine_ClearingScanner_PicksWidestFlatClearingAndSightline_AndSuppressesAstrolabeOutdoors()
+        {
+            // 1. Deterministic radial scan pattern: 0m center + 4 concentric rings (2.5m, 4.5m, 6.5m, 8.5m) x 8 angles = 33 points
+            (float OffsetX, float OffsetZ)[] offsets = OpenWorldBloodOathClearingMath.BuildScanOffsets();
+            Assert.Equal(33, offsets.Length);
+            Assert.Equal(0f, offsets[0].OffsetX, 3);
+            Assert.Equal(0f, offsets[0].OffsetZ, 3);
+
+            float[] expectedRadii = { 2.5f, 4.5f, 6.5f, 8.5f };
+            for (int r = 0; r < expectedRadii.Length; r++)
+            {
+                for (int a = 0; a < 8; a++)
+                {
+                    int idx = 1 + r * 8 + a;
+                    float dist = MathF.Sqrt(offsets[idx].OffsetX * offsets[idx].OffsetX + offsets[idx].OffsetZ * offsets[idx].OffsetZ);
+                    Assert.InRange(dist, expectedRadii[r] - 0.01f, expectedRadii[r] + 0.01f);
+                }
+            }
+
+            // 2. Rejects cramped hut-wall candidates (< 4.2m clearance) and picks flattest wide clearing (>= 4.2m)
+            var candidates = new[]
+            {
+                new OpenWorldBloodOathClearingMath.ClearingCandidate(0f, 34f, 0f, horizontalClearance: 1.4f, slopeDelta: 0.05f, distanceFromAnchor: 0f, isAboveWater: true),
+                new OpenWorldBloodOathClearingMath.ClearingCandidate(2.5f, 34f, 0f, horizontalClearance: 3.8f, slopeDelta: 0.02f, distanceFromAnchor: 2.5f, isAboveWater: true),
+                new OpenWorldBloodOathClearingMath.ClearingCandidate(4.5f, 35f, 0f, horizontalClearance: 6.2f, slopeDelta: 0.95f, distanceFromAnchor: 4.5f, isAboveWater: true),
+                new OpenWorldBloodOathClearingMath.ClearingCandidate(-4.5f, 34f, 2.0f, horizontalClearance: 5.8f, slopeDelta: 0.08f, distanceFromAnchor: 4.9f, isAboveWater: true),
+                new OpenWorldBloodOathClearingMath.ClearingCandidate(6.5f, 29f, 0f, horizontalClearance: 8.5f, slopeDelta: 0.01f, distanceFromAnchor: 6.5f, isAboveWater: false)
+            };
+            Assert.Equal(3, OpenWorldBloodOathClearingMath.SelectBestCandidate(candidates));
+
+            // 3. Fallback when all spots are tight still maximizes clearance
+            var tightCandidates = new[]
+            {
+                new OpenWorldBloodOathClearingMath.ClearingCandidate(0f, 34f, 0f, horizontalClearance: 1.2f, slopeDelta: 0.05f, distanceFromAnchor: 0f, isAboveWater: true),
+                new OpenWorldBloodOathClearingMath.ClearingCandidate(2.5f, 34f, 0f, horizontalClearance: 3.4f, slopeDelta: 0.10f, distanceFromAnchor: 2.5f, isAboveWater: true),
+                new OpenWorldBloodOathClearingMath.ClearingCandidate(4.5f, 34f, 0f, horizontalClearance: 2.1f, slopeDelta: 0.02f, distanceFromAnchor: 4.5f, isAboveWater: true)
+            };
+            Assert.Equal(1, OpenWorldBloodOathClearingMath.SelectBestCandidate(tightCandidates));
+
+            // 4. Sightline selector picks widest open cone (90 deg) over a narrow 1-ray slit (270 deg)
+            float[] sightlines =
+            {
+                4.0f, 5.0f, 12.0f, 14.0f, 14.0f, 13.5f, 6.0f, 4.5f,
+                5.0f, 4.5f, 4.0f, 2.0f, 14.0f, 2.0f, 4.5f, 4.0f
+            };
+            float chosenYaw = OpenWorldBloodOathClearingMath.SelectWidestOpenSightlineYawDeg(sightlines, fallbackYawDeg: 0f);
+            Assert.InRange(chosenYaw, 89f, 91f);
+
+            // 5. Detective Astrolabe is suppressed outdoors in OpenWorld villages and enabled in interior/blueprint arenas
+            Assert.False(OpenWorldBloodOathClearingMath.ShouldSpawnDetectiveAstrolabeAtTester(isOpenWorldActive: true));
+            Assert.True(OpenWorldBloodOathClearingMath.ShouldSpawnDetectiveAstrolabeAtTester(isOpenWorldActive: false));
+        }
+
         // ------------------------------------------------------------------
         // Pure Helpers (Zero System.Reflection of Game Assemblies)
         // ------------------------------------------------------------------
@@ -708,6 +808,25 @@ namespace ValheimTTT.Tests
             using var sha = SHA256.Create();
             byte[] hash = sha.ComputeHash(data);
             return BitConverter.ToString(hash).Replace("-", string.Empty);
+        }
+
+        private static HashSet<string> CollectMethodStringLiterals(MethodDefinition method)
+        {
+            var result = new HashSet<string>(StringComparer.Ordinal);
+            if (!method.HasBody)
+            {
+                return result;
+            }
+
+            foreach (Instruction instr in method.Body.Instructions)
+            {
+                if (instr.OpCode == OpCodes.Ldstr && instr.Operand is string s)
+                {
+                    result.Add(s);
+                }
+            }
+
+            return result;
         }
 
         private static bool MethodCalls(MethodDefinition method, string declaringTypeName, string methodName)

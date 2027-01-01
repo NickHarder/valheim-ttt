@@ -157,9 +157,9 @@ namespace ValheimTTT.Arena
             emissionFile: BloodOathStoneEmissionFile,
             donorPrefabs: new[] { "stone_wall_2x1", "guard_stone" },
             emissionR: 1.0f,
-            emissionG: 0.22f,
-            emissionB: 0.16f,
-            emissionIntensity: 1.85f);
+            emissionG: 0.18f,
+            emissionB: 0.10f,
+            emissionIntensity: 2.2f);
 
         private static readonly CustomModelSpec IronTorchBrazierSpec = new CustomModelSpec(
             key: "ttt_iron_torch_brazier",
@@ -727,6 +727,21 @@ namespace ValheimTTT.Arena
                 mat.SetTextureOffset("_MainTex", Vector2.zero);
             }
 
+            if (mat.HasProperty("_MainTex_ST"))
+            {
+                mat.SetVector("_MainTex_ST", new Vector4(1f, 1f, 0f, 0f));
+            }
+
+            if (mat.HasProperty("_MetalTex"))
+            {
+                mat.SetTexture("_MetalTex", null);
+            }
+
+            if (mat.HasProperty("_MetallicGlossMap"))
+            {
+                mat.SetTexture("_MetallicGlossMap", null);
+            }
+
             if (mat.HasProperty("_Color"))
             {
                 mat.SetColor("_Color", Color.white);
@@ -737,6 +752,10 @@ namespace ValheimTTT.Arena
                 mat.SetTexture("_BumpMap", cache.Normal);
                 mat.SetTextureScale("_BumpMap", Vector2.one);
                 mat.SetTextureOffset("_BumpMap", Vector2.zero);
+                if (mat.HasProperty("_BumpMap_ST"))
+                {
+                    mat.SetVector("_BumpMap_ST", new Vector4(1f, 1f, 0f, 0f));
+                }
                 mat.EnableKeyword("_NORMALMAP");
             }
 
@@ -760,6 +779,10 @@ namespace ValheimTTT.Arena
                 mat.SetTexture("_EmissionMap", cache.Emission);
                 mat.SetTextureScale("_EmissionMap", Vector2.one);
                 mat.SetTextureOffset("_EmissionMap", Vector2.zero);
+                if (mat.HasProperty("_EmissionMap_ST"))
+                {
+                    mat.SetVector("_EmissionMap_ST", new Vector4(1f, 1f, 0f, 0f));
+                }
             }
 
             if (mat.HasProperty("_EmissionColor"))
@@ -824,7 +847,8 @@ namespace ValheimTTT.Arena
                 return null;
             }
 
-            MeshRenderer[] renderers = prefab.GetComponentsInChildren<MeshRenderer>(true);
+            MeshRenderer[] renderers = prefab.GetComponentsInChildren<MeshRenderer>(false);
+            Material? pieceFallback = null;
             Material? fallback = null;
             for (int i = 0; i < renderers.Length; i++)
             {
@@ -843,9 +867,16 @@ namespace ValheimTTT.Arena
                         continue;
                     }
 
-                    if (string.Equals(candidate.shader.name, "Custom/Piece", StringComparison.Ordinal))
+                    string shaderName = candidate.shader.name ?? string.Empty;
+                    if (string.Equals(shaderName, "Custom/Piece", StringComparison.Ordinal))
                     {
                         return candidate;
+                    }
+
+                    if (pieceFallback == null &&
+                        shaderName.IndexOf("Piece", StringComparison.OrdinalIgnoreCase) >= 0)
+                    {
+                        pieceFallback = candidate;
                     }
 
                     if (fallback == null)
@@ -855,7 +886,7 @@ namespace ValheimTTT.Arena
                 }
             }
 
-            return fallback;
+            return pieceFallback ?? fallback;
         }
 
         private static string[] SplitWhitespace(string line)
