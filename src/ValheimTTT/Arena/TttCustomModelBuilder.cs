@@ -65,23 +65,146 @@ namespace ValheimTTT.Arena
     }
 
     /// <summary>
-    /// Zero-ZDO custom 3D model loader for embedded ValheimTTT assets (e.g. ttt_blood_oath_stone).
+    /// Zero-ZDO custom 3D model loader for embedded ValheimTTT assets:
+    /// ttt_blood_oath_stone, ttt_iron_torch_brazier, ttt_traitor_rune_bomb, and ttt_detective_astrolabe.
     /// All GPU/Unity asset creation is strictly gated behind <see cref="GUIManager.IsHeadless"/> and
     /// marked <see cref="HideFlags.HideAndDontSave"/> so nothing ever leaks into world saves.
     /// </summary>
     public static class TttCustomModelBuilder
     {
         public const string EmbeddedResourcePrefix = "ValheimTTT.Assets.CustomModels.";
+
         public const string BloodOathStoneObjFile = "ttt_blood_oath_stone.obj";
         public const string BloodOathStoneAlbedoFile = "ttt_blood_oath_stone_albedo.png";
         public const string BloodOathStoneNormalFile = "ttt_blood_oath_stone_normal.png";
         public const string BloodOathStoneEmissionFile = "ttt_blood_oath_stone_emission.png";
 
-        private static Mesh? _cachedBloodOathMesh;
-        private static Texture2D? _cachedBloodOathAlbedo;
-        private static Texture2D? _cachedBloodOathNormal;
-        private static Texture2D? _cachedBloodOathEmission;
-        private static Material? _cachedBloodOathMaterial;
+        public const string IronTorchBrazierObjFile = "ttt_iron_torch_brazier.obj";
+        public const string IronTorchBrazierAlbedoFile = "ttt_iron_torch_brazier_albedo.png";
+        public const string IronTorchBrazierNormalFile = "ttt_iron_torch_brazier_normal.png";
+        public const string IronTorchBrazierEmissionFile = "ttt_iron_torch_brazier_emission.png";
+
+        public const string TraitorRuneBombObjFile = "ttt_traitor_rune_bomb.obj";
+        public const string TraitorRuneBombAlbedoFile = "ttt_traitor_rune_bomb_albedo.png";
+        public const string TraitorRuneBombNormalFile = "ttt_traitor_rune_bomb_normal.png";
+        public const string TraitorRuneBombEmissionFile = "ttt_traitor_rune_bomb_emission.png";
+
+        public const string DetectiveAstrolabeObjFile = "ttt_detective_astrolabe.obj";
+        public const string DetectiveAstrolabeAlbedoFile = "ttt_detective_astrolabe_albedo.png";
+        public const string DetectiveAstrolabeNormalFile = "ttt_detective_astrolabe_normal.png";
+        public const string DetectiveAstrolabeEmissionFile = "ttt_detective_astrolabe_emission.png";
+
+        private sealed class CustomModelSpec
+        {
+            public readonly string Key;
+            public readonly string DefaultInstanceName;
+            public readonly string AssetPrefix;
+            public readonly string ObjFile;
+            public readonly string AlbedoFile;
+            public readonly string NormalFile;
+            public readonly string EmissionFile;
+            public readonly string[] DonorPrefabs;
+            public readonly float EmissionR;
+            public readonly float EmissionG;
+            public readonly float EmissionB;
+            public readonly float EmissionIntensity;
+
+            public CustomModelSpec(
+                string key,
+                string defaultInstanceName,
+                string assetPrefix,
+                string objFile,
+                string albedoFile,
+                string normalFile,
+                string emissionFile,
+                string[] donorPrefabs,
+                float emissionR,
+                float emissionG,
+                float emissionB,
+                float emissionIntensity)
+            {
+                Key = key;
+                DefaultInstanceName = defaultInstanceName;
+                AssetPrefix = assetPrefix;
+                ObjFile = objFile;
+                AlbedoFile = albedoFile;
+                NormalFile = normalFile;
+                EmissionFile = emissionFile;
+                DonorPrefabs = donorPrefabs;
+                EmissionR = emissionR;
+                EmissionG = emissionG;
+                EmissionB = emissionB;
+                EmissionIntensity = emissionIntensity;
+            }
+        }
+
+        private sealed class CachedModelAssets
+        {
+            public Mesh? Mesh;
+            public Texture2D? Albedo;
+            public Texture2D? Normal;
+            public Texture2D? Emission;
+            public Material? Material;
+        }
+
+        private static readonly CustomModelSpec BloodOathStoneSpec = new CustomModelSpec(
+            key: "ttt_blood_oath_stone",
+            defaultInstanceName: "ValheimTTT_BloodOathStone",
+            assetPrefix: "ValheimTTT_BloodOathStone",
+            objFile: BloodOathStoneObjFile,
+            albedoFile: BloodOathStoneAlbedoFile,
+            normalFile: BloodOathStoneNormalFile,
+            emissionFile: BloodOathStoneEmissionFile,
+            donorPrefabs: new[] { "stone_wall_2x1", "guard_stone" },
+            emissionR: 1.0f,
+            emissionG: 0.22f,
+            emissionB: 0.16f,
+            emissionIntensity: 1.85f);
+
+        private static readonly CustomModelSpec IronTorchBrazierSpec = new CustomModelSpec(
+            key: "ttt_iron_torch_brazier",
+            defaultInstanceName: "ValheimTTT_IronTorchBrazier",
+            assetPrefix: "ValheimTTT_IronTorchBrazier",
+            objFile: IronTorchBrazierObjFile,
+            albedoFile: IronTorchBrazierAlbedoFile,
+            normalFile: IronTorchBrazierNormalFile,
+            emissionFile: IronTorchBrazierEmissionFile,
+            donorPrefabs: new[] { "stone_wall_2x1", "wood_pole_log_4", "guard_stone" },
+            emissionR: 1.0f,
+            emissionG: 0.56f,
+            emissionB: 0.16f,
+            emissionIntensity: 2.0f);
+
+        private static readonly CustomModelSpec TraitorRuneBombSpec = new CustomModelSpec(
+            key: "ttt_traitor_rune_bomb",
+            defaultInstanceName: "ValheimTTT_TraitorRuneBomb",
+            assetPrefix: "ValheimTTT_TraitorRuneBomb",
+            objFile: TraitorRuneBombObjFile,
+            albedoFile: TraitorRuneBombAlbedoFile,
+            normalFile: TraitorRuneBombNormalFile,
+            emissionFile: TraitorRuneBombEmissionFile,
+            donorPrefabs: new[] { "stone_wall_2x1", "guard_stone" },
+            emissionR: 1.0f,
+            emissionG: 0.18f,
+            emissionB: 0.14f,
+            emissionIntensity: 2.0f);
+
+        private static readonly CustomModelSpec DetectiveAstrolabeSpec = new CustomModelSpec(
+            key: "ttt_detective_astrolabe",
+            defaultInstanceName: "ValheimTTT_DetectiveAstrolabe",
+            assetPrefix: "ValheimTTT_DetectiveAstrolabe",
+            objFile: DetectiveAstrolabeObjFile,
+            albedoFile: DetectiveAstrolabeAlbedoFile,
+            normalFile: DetectiveAstrolabeNormalFile,
+            emissionFile: DetectiveAstrolabeEmissionFile,
+            donorPrefabs: new[] { "stone_wall_2x1", "guard_stone" },
+            emissionR: 0.26f,
+            emissionG: 0.84f,
+            emissionB: 1.0f,
+            emissionIntensity: 1.9f);
+
+        private static readonly Dictionary<string, CachedModelAssets> CachedAssetsByKey =
+            new Dictionary<string, CachedModelAssets>(StringComparer.Ordinal);
 
         public static byte[]? ReadEmbeddedAssetBytes(string fileName)
         {
@@ -304,24 +427,73 @@ namespace ValheimTTT.Arena
             Quaternion worldRot,
             Transform? parent)
         {
+            return CreateModelInstance(BloodOathStoneSpec, instanceName, worldPos, worldRot, parent);
+        }
+
+        /// <summary>
+        /// Creates a zero-ZDO client visual instance of the custom 3D wrought-iron standing fire-brazier.
+        /// Returns null on headless servers or if assets fail to load.
+        /// </summary>
+        public static GameObject? CreateIronTorchBrazierInstance(
+            string instanceName,
+            Vector3 worldPos,
+            Quaternion worldRot,
+            Transform? parent)
+        {
+            return CreateModelInstance(IronTorchBrazierSpec, instanceName, worldPos, worldRot, parent);
+        }
+
+        /// <summary>
+        /// Creates a zero-ZDO client visual instance of the custom 3D Traitor Rune-Bomb (planted C4).
+        /// Returns null on headless servers or if assets fail to load.
+        /// </summary>
+        public static GameObject? CreateTraitorRuneBombInstance(
+            string instanceName,
+            Vector3 worldPos,
+            Quaternion worldRot,
+            Transform? parent)
+        {
+            return CreateModelInstance(TraitorRuneBombSpec, instanceName, worldPos, worldRot, parent);
+        }
+
+        /// <summary>
+        /// Creates a zero-ZDO client visual instance of the custom 3D Detective Brass Astrolabe.
+        /// Returns null on headless servers or if assets fail to load.
+        /// </summary>
+        public static GameObject? CreateDetectiveAstrolabeInstance(
+            string instanceName,
+            Vector3 worldPos,
+            Quaternion worldRot,
+            Transform? parent)
+        {
+            return CreateModelInstance(DetectiveAstrolabeSpec, instanceName, worldPos, worldRot, parent);
+        }
+
+        private static GameObject? CreateModelInstance(
+            CustomModelSpec spec,
+            string instanceName,
+            Vector3 worldPos,
+            Quaternion worldRot,
+            Transform? parent)
+        {
             if (GUIManager.IsHeadless())
             {
                 return null;
             }
 
-            Mesh? mesh = GetOrBuildBloodOathMesh();
+            Mesh? mesh = GetOrBuildMesh(spec);
             if (mesh == null)
             {
                 return null;
             }
 
-            Material? material = GetOrBuildBloodOathMaterial();
+            Material? material = GetOrBuildMaterial(spec);
             if (material == null)
             {
                 return null;
             }
 
-            var go = new GameObject(string.IsNullOrWhiteSpace(instanceName) ? "ValheimTTT_BloodOathStone" : instanceName);
+            var go = new GameObject(string.IsNullOrWhiteSpace(instanceName) ? spec.DefaultInstanceName : instanceName);
             go.hideFlags = HideFlags.HideAndDontSave;
             if (parent != null)
             {
@@ -347,63 +519,81 @@ namespace ValheimTTT.Arena
         {
             if (GUIManager.IsHeadless())
             {
+                CachedAssetsByKey.Clear();
                 return;
             }
 
-            if (_cachedBloodOathMaterial != null)
+            foreach (CachedModelAssets assets in CachedAssetsByKey.Values)
             {
-                UnityEngine.Object.Destroy(_cachedBloodOathMaterial);
-                _cachedBloodOathMaterial = null;
+                if (assets.Material != null)
+                {
+                    UnityEngine.Object.Destroy(assets.Material);
+                    assets.Material = null;
+                }
+
+                if (assets.Albedo != null)
+                {
+                    UnityEngine.Object.Destroy(assets.Albedo);
+                    assets.Albedo = null;
+                }
+
+                if (assets.Normal != null)
+                {
+                    UnityEngine.Object.Destroy(assets.Normal);
+                    assets.Normal = null;
+                }
+
+                if (assets.Emission != null)
+                {
+                    UnityEngine.Object.Destroy(assets.Emission);
+                    assets.Emission = null;
+                }
+
+                if (assets.Mesh != null)
+                {
+                    UnityEngine.Object.Destroy(assets.Mesh);
+                    assets.Mesh = null;
+                }
             }
 
-            if (_cachedBloodOathAlbedo != null)
-            {
-                UnityEngine.Object.Destroy(_cachedBloodOathAlbedo);
-                _cachedBloodOathAlbedo = null;
-            }
-
-            if (_cachedBloodOathNormal != null)
-            {
-                UnityEngine.Object.Destroy(_cachedBloodOathNormal);
-                _cachedBloodOathNormal = null;
-            }
-
-            if (_cachedBloodOathEmission != null)
-            {
-                UnityEngine.Object.Destroy(_cachedBloodOathEmission);
-                _cachedBloodOathEmission = null;
-            }
-
-            if (_cachedBloodOathMesh != null)
-            {
-                UnityEngine.Object.Destroy(_cachedBloodOathMesh);
-                _cachedBloodOathMesh = null;
-            }
+            CachedAssetsByKey.Clear();
         }
 
-        private static Mesh? GetOrBuildBloodOathMesh()
+        private static CachedModelAssets GetOrCreateCacheBucket(string key)
+        {
+            if (!CachedAssetsByKey.TryGetValue(key, out CachedModelAssets? bucket) || bucket == null)
+            {
+                bucket = new CachedModelAssets();
+                CachedAssetsByKey[key] = bucket;
+            }
+
+            return bucket;
+        }
+
+        private static Mesh? GetOrBuildMesh(CustomModelSpec spec)
         {
             if (GUIManager.IsHeadless())
             {
                 return null;
             }
 
-            if (_cachedBloodOathMesh != null)
+            CachedModelAssets cache = GetOrCreateCacheBucket(spec.Key);
+            if (cache.Mesh != null)
             {
-                return _cachedBloodOathMesh;
+                return cache.Mesh;
             }
 
-            string? objText = ReadEmbeddedAssetText(BloodOathStoneObjFile);
+            string? objText = ReadEmbeddedAssetText(spec.ObjFile);
             if (string.IsNullOrWhiteSpace(objText))
             {
-                Jotunn.Logger.LogWarning($"[ValheimTTT] Missing embedded custom model '{BloodOathStoneObjFile}'.");
+                Jotunn.Logger.LogWarning($"[ValheimTTT] Missing embedded custom model '{spec.ObjFile}'.");
                 return null;
             }
 
             ParsedCustomObjMeshData parsed = ParseObjText(objText!);
             if (parsed.VertexCount == 0 || parsed.Triangles.Length == 0)
             {
-                Jotunn.Logger.LogWarning($"[ValheimTTT] Parsed empty mesh for '{BloodOathStoneObjFile}'.");
+                Jotunn.Logger.LogWarning($"[ValheimTTT] Parsed empty mesh for '{spec.ObjFile}'.");
                 return null;
             }
 
@@ -421,7 +611,7 @@ namespace ValheimTTT.Arena
 
             var mesh = new Mesh
             {
-                name = "ValheimTTT_BloodOathStone_Mesh",
+                name = spec.AssetPrefix + "_Mesh",
                 hideFlags = HideFlags.HideAndDontSave,
                 vertices = vertices
             };
@@ -446,8 +636,8 @@ namespace ValheimTTT.Arena
             mesh.RecalculateBounds();
             mesh.RecalculateTangents();
 
-            _cachedBloodOathMesh = mesh;
-            return _cachedBloodOathMesh;
+            cache.Mesh = mesh;
+            return cache.Mesh;
         }
 
         private static Texture2D? LoadEmbeddedPngTexture(string fileName, string texName, bool linear)
@@ -484,54 +674,55 @@ namespace ValheimTTT.Arena
             return tex;
         }
 
-        private static Material? GetOrBuildBloodOathMaterial()
+        private static Material? GetOrBuildMaterial(CustomModelSpec spec)
         {
             if (GUIManager.IsHeadless())
             {
                 return null;
             }
 
-            if (_cachedBloodOathMaterial != null)
+            CachedModelAssets cache = GetOrCreateCacheBucket(spec.Key);
+            if (cache.Material != null)
             {
-                return _cachedBloodOathMaterial;
+                return cache.Material;
             }
 
-            if (_cachedBloodOathAlbedo == null)
+            if (cache.Albedo == null)
             {
-                _cachedBloodOathAlbedo = LoadEmbeddedPngTexture(
-                    BloodOathStoneAlbedoFile,
-                    "ValheimTTT_BloodOathStone_Albedo",
+                cache.Albedo = LoadEmbeddedPngTexture(
+                    spec.AlbedoFile,
+                    spec.AssetPrefix + "_Albedo",
                     linear: false);
             }
 
-            if (_cachedBloodOathNormal == null)
+            if (cache.Normal == null)
             {
-                _cachedBloodOathNormal = LoadEmbeddedPngTexture(
-                    BloodOathStoneNormalFile,
-                    "ValheimTTT_BloodOathStone_Normal",
+                cache.Normal = LoadEmbeddedPngTexture(
+                    spec.NormalFile,
+                    spec.AssetPrefix + "_Normal",
                     linear: true);
             }
 
-            if (_cachedBloodOathEmission == null)
+            if (cache.Emission == null)
             {
-                _cachedBloodOathEmission = LoadEmbeddedPngTexture(
-                    BloodOathStoneEmissionFile,
-                    "ValheimTTT_BloodOathStone_Emission",
+                cache.Emission = LoadEmbeddedPngTexture(
+                    spec.EmissionFile,
+                    spec.AssetPrefix + "_Emission",
                     linear: false);
             }
 
-            Material? mat = CloneValheimPieceMaterial();
+            Material? mat = CloneValheimPieceMaterial(spec.DonorPrefabs);
             if (mat == null)
             {
                 return null;
             }
 
-            mat.name = "ValheimTTT_BloodOathStone_Mat";
+            mat.name = spec.AssetPrefix + "_Mat";
             mat.hideFlags = HideFlags.HideAndDontSave;
 
-            if (_cachedBloodOathAlbedo != null && mat.HasProperty("_MainTex"))
+            if (cache.Albedo != null && mat.HasProperty("_MainTex"))
             {
-                mat.SetTexture("_MainTex", _cachedBloodOathAlbedo);
+                mat.SetTexture("_MainTex", cache.Albedo);
                 mat.SetTextureScale("_MainTex", Vector2.one);
                 mat.SetTextureOffset("_MainTex", Vector2.zero);
             }
@@ -541,9 +732,9 @@ namespace ValheimTTT.Arena
                 mat.SetColor("_Color", Color.white);
             }
 
-            if (_cachedBloodOathNormal != null && mat.HasProperty("_BumpMap"))
+            if (cache.Normal != null && mat.HasProperty("_BumpMap"))
             {
-                mat.SetTexture("_BumpMap", _cachedBloodOathNormal);
+                mat.SetTexture("_BumpMap", cache.Normal);
                 mat.SetTextureScale("_BumpMap", Vector2.one);
                 mat.SetTextureOffset("_BumpMap", Vector2.zero);
                 mat.EnableKeyword("_NORMALMAP");
@@ -564,31 +755,46 @@ namespace ValheimTTT.Arena
                 mat.SetFloat("_ValueNoise", 0f);
             }
 
-            if (_cachedBloodOathEmission != null && mat.HasProperty("_EmissionMap"))
+            if (cache.Emission != null && mat.HasProperty("_EmissionMap"))
             {
-                mat.SetTexture("_EmissionMap", _cachedBloodOathEmission);
+                mat.SetTexture("_EmissionMap", cache.Emission);
                 mat.SetTextureScale("_EmissionMap", Vector2.one);
                 mat.SetTextureOffset("_EmissionMap", Vector2.zero);
             }
 
             if (mat.HasProperty("_EmissionColor"))
             {
-                mat.SetColor("_EmissionColor", new Color(1.0f, 0.22f, 0.16f, 1.0f) * 1.85f);
+                mat.SetColor(
+                    "_EmissionColor",
+                    new Color(spec.EmissionR, spec.EmissionG, spec.EmissionB, 1.0f) * spec.EmissionIntensity);
                 mat.EnableKeyword("_EMISSION");
             }
 
-            _cachedBloodOathMaterial = mat;
-            return _cachedBloodOathMaterial;
+            cache.Material = mat;
+            return cache.Material;
         }
 
-        private static Material? CloneValheimPieceMaterial()
+        private static Material? CloneValheimPieceMaterial(string[] donorPrefabs)
         {
             if (GUIManager.IsHeadless())
             {
                 return null;
             }
 
-            Material? template = TryFindPieceMaterialFromPrefab("stone_wall_2x1")
+            Material? template = null;
+            if (donorPrefabs != null)
+            {
+                for (int i = 0; i < donorPrefabs.Length; i++)
+                {
+                    template = TryFindPieceMaterialFromPrefab(donorPrefabs[i]);
+                    if (template != null)
+                    {
+                        break;
+                    }
+                }
+            }
+
+            template ??= TryFindPieceMaterialFromPrefab("stone_wall_2x1")
                 ?? TryFindPieceMaterialFromPrefab("guard_stone");
 
             if (template != null)

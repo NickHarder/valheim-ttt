@@ -1,5 +1,6 @@
 using System;
 using HarmonyLib;
+using Jotunn.Managers;
 using UnityEngine;
 using ValheimTTT.Config;
 using ValheimTTT.Core;
@@ -17,6 +18,7 @@ namespace ValheimTTT.Arena
     ///    as well as world trees, rocks, destructibles, and player-built pieces inside the active
     ///    arena radius (and during grounded arena building) from weapon/support damage during TTT rounds.
     /// 5. Blocks &amp; quietly clears Freezing and Cold weather status effects during active TTT rounds.
+    /// 6. Suppresses vanilla "New item" / material / recipe unlock popups during active TTT rounds.
     /// </summary>
     [HarmonyPatch]
     public static class GroundedWorldProtectionPatches
@@ -101,6 +103,33 @@ namespace ValheimTTT.Arena
                 seman.RemoveStatusEffect(_coldStatusHash, quiet: true);
             }
         }
+        public static bool ShouldSuppressUnlockPopupsCore(
+            bool isTttSessionActive,
+            bool isRestoringSurvivalSnapshot)
+        {
+            return isTttSessionActive && !isRestoringSurvivalSnapshot;
+        }
+
+        /// <summary>
+        /// Clears any pending vanilla unlock popup queue when a TTT round begins.
+        /// </summary>
+        public static void ClearUnlockQueueQuietly()
+        {
+            if (GUIManager.IsHeadless())
+            {
+                return;
+            }
+
+            if (!ShouldSuppressUnlockPopupsCore(
+                    TttSessionGate.IsActiveSession,
+                    TttSessionGate.AllowProfileSaveDuringCleanup))
+            {
+                return;
+            }
+
+            MessageHud.instance?.ClearUnlockQueue();
+        }
+
         public static bool ShouldSuppressRandomEvents(bool isTttSessionActive, bool isServer)
         {
             return isTttSessionActive && isServer;
@@ -444,6 +473,30 @@ namespace ValheimTTT.Arena
             }
 
             return true;
+        }
+
+        [HarmonyPatch(
+            typeof(MessageHud),
+            nameof(MessageHud.QueueUnlockMsg),
+            new[] { typeof(Sprite), typeof(string), typeof(string) })]
+        [HarmonyPrefix]
+        private static bool MessageHud_QueueUnlockMsg_Prefix()
+        {
+            return !ShouldSuppressUnlockPopupsCore(
+                TttSessionGate.IsActiveSession,
+                TttSessionGate.AllowProfileSaveDuringCleanup);
+        }
+
+        [HarmonyPatch(
+            typeof(Player),
+            nameof(Player.AddKnownItem),
+            new[] { typeof(ItemDrop.ItemData) })]
+        [HarmonyPrefix]
+        private static bool Player_AddKnownItem_Prefix()
+        {
+            return !ShouldSuppressUnlockPopupsCore(
+                TttSessionGate.IsActiveSession,
+                TttSessionGate.AllowProfileSaveDuringCleanup);
         }
     }
 }

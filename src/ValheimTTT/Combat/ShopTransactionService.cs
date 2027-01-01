@@ -4005,6 +4005,7 @@ namespace ValheimTTT.Combat
         private static void SpawnClientRunicC4(int uid, Vector3 pos, float fuseSeconds = C4FuseSeconds)
         {
             var go = new GameObject($"TTT_RunicC4_{uid}");
+            go.hideFlags = HideFlags.HideAndDontSave;
             go.transform.position = pos;
             int pieceLayer = LayerMask.NameToLayer("piece");
             if (pieceLayer >= 0)
@@ -4016,14 +4017,28 @@ namespace ValheimTTT.Combat
             interactCol.center = new Vector3(0f, 0.25f, 0f);
             interactCol.size = new Vector3(0.60f, 0.45f, 0.60f);
 
-            GameObject visual = CloneVanillaPropVisual(
-                RunicC4VisualPrefabs,
-                Vector3.one * 0.55f,
-                new Color(0.55f, 0.10f, 0.10f, 1f),
-                PrimitiveType.Cube);
-            visual.transform.SetParent(go.transform, worldPositionStays: false);
-            visual.transform.localPosition = Vector3.zero;
-            visual.transform.localRotation = Quaternion.identity;
+            GameObject? visual = TttCustomModelBuilder.CreateTraitorRuneBombInstance(
+                $"TTT_RunicC4_Model_{uid}",
+                pos,
+                Quaternion.identity,
+                go.transform);
+            if (visual != null)
+            {
+                visual.transform.localPosition = Vector3.zero;
+                visual.transform.localRotation = Quaternion.identity;
+                visual.transform.localScale = Vector3.one;
+            }
+            else
+            {
+                visual = CloneVanillaPropVisual(
+                    RunicC4VisualPrefabs,
+                    Vector3.one * 0.55f,
+                    new Color(0.55f, 0.10f, 0.10f, 1f),
+                    PrimitiveType.Cube);
+                visual.transform.SetParent(go.transform, worldPositionStays: false);
+                visual.transform.localPosition = Vector3.zero;
+                visual.transform.localRotation = Quaternion.identity;
+            }
 
             var light = go.AddComponent<Light>();
             light.type = LightType.Point;

@@ -147,6 +147,8 @@ namespace ValheimTTT.Arena
         public float ActiveBoundaryRadius => _activeBoundaryRadius;
         public bool IsOpenWorldActive => _isOpenWorldActive;
         public bool IsBuildingArena => _isBuildingArena;
+        public Vector3? PrimaryBloodOathShrinePos { get; private set; }
+        public Quaternion PrimaryBloodOathShrineRot { get; private set; } = Quaternion.identity;
 
         public static bool ShouldProtectWearNTearSupportCore(
             bool isBuildingArena,
@@ -346,13 +348,18 @@ namespace ValheimTTT.Arena
             {
                 Instance.RefreshZeroZdoArenaDecorations();
                 Instance.ResetTesterMonolithLights();
-                if (pkt.Phase == RoundPhase.Prep && Player.m_localPlayer != null)
+                if (pkt.Phase == RoundPhase.Prep)
                 {
-                    GroundedWorldProtectionPatches.ClearFreezingAndColdQuietly(Player.m_localPlayer);
+                    GroundedWorldProtectionPatches.ClearUnlockQueueQuietly();
+                    if (Player.m_localPlayer != null)
+                    {
+                        GroundedWorldProtectionPatches.ClearFreezingAndColdQuietly(Player.m_localPlayer);
+                    }
                 }
             }
             else if (pkt.Phase == RoundPhase.Active)
             {
+                GroundedWorldProtectionPatches.ClearUnlockQueueQuietly();
                 if (Player.m_localPlayer != null)
                 {
                     GroundedWorldProtectionPatches.ClearFreezingAndColdQuietly(Player.m_localPlayer);
@@ -1471,6 +1478,7 @@ namespace ValheimTTT.Arena
             Color warmFlameAmber = new Color(1.0f, 0.62f, 0.22f);
             Color warmEmberA = new Color(1.0f, 0.56f, 0.16f, 0.92f);
             Color warmEmberB = new Color(0.95f, 0.24f, 0.08f, 0.72f);
+            Color azureDivinationGlow = new Color(0.26f, 0.84f, 1.0f);
 
             for (int i = 0; i < arena.Testers.Count; i++)
             {
@@ -1494,6 +1502,12 @@ namespace ValheimTTT.Arena
                 Vector3 monolithPos = testerPos + monolithOffsetDir * monolithDist;
                 monolithPos.y = ResolveShrineVisualGroundY(monolithPos, fallbackFloorY);
                 Quaternion monolithRot = Quaternion.LookRotation(-monolithOffsetDir, Vector3.up);
+
+                if (!PrimaryBloodOathShrinePos.HasValue)
+                {
+                    PrimaryBloodOathShrinePos = monolithPos;
+                    PrimaryBloodOathShrineRot = monolithRot;
+                }
 
                 GameObject? monolithGo = TttCustomModelBuilder.CreateBloodOathStoneInstance(
                     $"ValheimTTT_BloodOathMonolith_{testerId}",
@@ -1539,14 +1553,27 @@ namespace ValheimTTT.Arena
                 _testerMonolithLights.Add(new TesterMonolithLightEntry(testerId, monolithLight, crimsonAmberGlow, 2.45f, monolithFlicker));
                 _arenaDecorationObjects.Add(monolithGo);
 
-                Vector3 leftPos = monolithPos - right * 1.25f;
+                Vector3 leftPos = monolithPos - right * 1.35f;
                 leftPos.y = ResolveShrineVisualGroundY(leftPos, fallbackFloorY);
-                GameObject? leftTorch = InstantiateZeroZdoArenaVisual(
-                    warmTorchPrefabs,
+                bool leftUsedCustomBrazier = false;
+                GameObject? leftTorch = TttCustomModelBuilder.CreateIronTorchBrazierInstance(
+                    $"ValheimTTT_MonolithIronBrazierL_{testerId}",
                     leftPos,
                     monolithRot,
-                    _arenaDecorationsRoot.transform,
-                    $"ValheimTTT_MonolithRuneTorchL_{testerId}");
+                    _arenaDecorationsRoot.transform);
+                if (leftTorch != null)
+                {
+                    leftUsedCustomBrazier = true;
+                }
+                else
+                {
+                    leftTorch = InstantiateZeroZdoArenaVisual(
+                        warmTorchPrefabs,
+                        leftPos,
+                        monolithRot,
+                        _arenaDecorationsRoot.transform,
+                        $"ValheimTTT_MonolithRuneTorchL_{testerId}");
+                }
                 if (leftTorch == null)
                 {
                     leftTorch = new GameObject($"ValheimTTT_MonolithRuneTorchL_{testerId}");
@@ -1558,7 +1585,7 @@ namespace ValheimTTT.Arena
                 GameObject leftLightGo = new GameObject("RuneTorchLightL");
                 leftLightGo.hideFlags = HideFlags.HideAndDontSave;
                 leftLightGo.transform.SetParent(leftTorch.transform, worldPositionStays: false);
-                leftLightGo.transform.localPosition = new Vector3(0f, 1.35f, 0f);
+                leftLightGo.transform.localPosition = new Vector3(0f, leftUsedCustomBrazier ? 1.68f : 1.35f, 0f);
                 AddEmberParticles(leftLightGo, warmEmberA, warmEmberB);
                 Light leftLight = leftLightGo.AddComponent<Light>();
                 leftLight.type = LightType.Point;
@@ -1574,14 +1601,27 @@ namespace ValheimTTT.Arena
                 _testerMonolithLights.Add(new TesterMonolithLightEntry(testerId, leftLight, warmFlameAmber, 2.05f, leftFlicker));
                 _arenaDecorationObjects.Add(leftTorch);
 
-                Vector3 rightPos = monolithPos + right * 1.25f;
+                Vector3 rightPos = monolithPos + right * 1.35f;
                 rightPos.y = ResolveShrineVisualGroundY(rightPos, fallbackFloorY);
-                GameObject? rightTorch = InstantiateZeroZdoArenaVisual(
-                    warmTorchPrefabs,
+                bool rightUsedCustomBrazier = false;
+                GameObject? rightTorch = TttCustomModelBuilder.CreateIronTorchBrazierInstance(
+                    $"ValheimTTT_MonolithIronBrazierR_{testerId}",
                     rightPos,
                     monolithRot,
-                    _arenaDecorationsRoot.transform,
-                    $"ValheimTTT_MonolithRuneTorchR_{testerId}");
+                    _arenaDecorationsRoot.transform);
+                if (rightTorch != null)
+                {
+                    rightUsedCustomBrazier = true;
+                }
+                else
+                {
+                    rightTorch = InstantiateZeroZdoArenaVisual(
+                        warmTorchPrefabs,
+                        rightPos,
+                        monolithRot,
+                        _arenaDecorationsRoot.transform,
+                        $"ValheimTTT_MonolithRuneTorchR_{testerId}");
+                }
                 if (rightTorch == null)
                 {
                     rightTorch = new GameObject($"ValheimTTT_MonolithRuneTorchR_{testerId}");
@@ -1593,7 +1633,7 @@ namespace ValheimTTT.Arena
                 GameObject rightLightGo = new GameObject("RuneTorchLightR");
                 rightLightGo.hideFlags = HideFlags.HideAndDontSave;
                 rightLightGo.transform.SetParent(rightTorch.transform, worldPositionStays: false);
-                rightLightGo.transform.localPosition = new Vector3(0f, 1.35f, 0f);
+                rightLightGo.transform.localPosition = new Vector3(0f, rightUsedCustomBrazier ? 1.68f : 1.35f, 0f);
                 AddEmberParticles(rightLightGo, warmEmberA, warmEmberB);
                 Light rightLight = rightLightGo.AddComponent<Light>();
                 rightLight.type = LightType.Point;
@@ -1608,6 +1648,34 @@ namespace ValheimTTT.Arena
                 rightFlicker.PhaseOffset = i * 2.11f + 2.7f;
                 _testerMonolithLights.Add(new TesterMonolithLightEntry(testerId, rightLight, warmFlameAmber, 2.05f, rightFlicker));
                 _arenaDecorationObjects.Add(rightTorch);
+
+                // Mount custom 3D Detective Brass Astrolabe beside the tester control pedestal.
+                Vector3 astrolabePos = testerPos + right * 2.25f;
+                astrolabePos.y = ResolveShrineVisualGroundY(astrolabePos, fallbackFloorY);
+                GameObject? astrolabeGo = TttCustomModelBuilder.CreateDetectiveAstrolabeInstance(
+                    $"ValheimTTT_DetectiveAstrolabe_{testerId}",
+                    astrolabePos,
+                    monolithRot,
+                    _arenaDecorationsRoot.transform);
+                if (astrolabeGo != null)
+                {
+                    GameObject astrolabeLightGo = new GameObject("DetectiveAstrolabeGlow");
+                    astrolabeLightGo.hideFlags = HideFlags.HideAndDontSave;
+                    astrolabeLightGo.transform.SetParent(astrolabeGo.transform, worldPositionStays: false);
+                    astrolabeLightGo.transform.localPosition = new Vector3(0f, 0.88f, 0f);
+                    Light astrolabeLight = astrolabeLightGo.AddComponent<Light>();
+                    astrolabeLight.type = LightType.Point;
+                    astrolabeLight.color = azureDivinationGlow;
+                    astrolabeLight.range = 4.5f;
+                    astrolabeLight.intensity = 1.35f;
+                    TttShrineLightFlicker astrolabeFlicker = astrolabeLightGo.AddComponent<TttShrineLightFlicker>();
+                    astrolabeFlicker.TargetLight = astrolabeLight;
+                    astrolabeFlicker.BaseIntensity = 1.35f;
+                    astrolabeFlicker.Amplitude = 0.14f;
+                    astrolabeFlicker.Speed = 2.6f;
+                    astrolabeFlicker.PhaseOffset = i * 1.73f + 0.9f;
+                    _arenaDecorationObjects.Add(astrolabeGo);
+                }
             }
         }
 
@@ -1888,6 +1956,8 @@ namespace ValheimTTT.Arena
         {
             TttSabotageFixture.ResetRoundState();
             _testerMonolithLights.Clear();
+            PrimaryBloodOathShrinePos = null;
+            PrimaryBloodOathShrineRot = Quaternion.identity;
 
             for (int i = 0; i < _arenaDecorationObjects.Count; i++)
             {

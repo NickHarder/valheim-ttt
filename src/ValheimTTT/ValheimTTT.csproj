@@ -101,6 +101,18 @@
     <EmbeddedResource Include="Assets/CustomModels/ttt_blood_oath_stone_albedo.png" />
     <EmbeddedResource Include="Assets/CustomModels/ttt_blood_oath_stone_normal.png" />
     <EmbeddedResource Include="Assets/CustomModels/ttt_blood_oath_stone_emission.png" />
+    <EmbeddedResource Include="Assets/CustomModels/ttt_iron_torch_brazier.obj" />
+    <EmbeddedResource Include="Assets/CustomModels/ttt_iron_torch_brazier_albedo.png" />
+    <EmbeddedResource Include="Assets/CustomModels/ttt_iron_torch_brazier_normal.png" />
+    <EmbeddedResource Include="Assets/CustomModels/ttt_iron_torch_brazier_emission.png" />
+    <EmbeddedResource Include="Assets/CustomModels/ttt_traitor_rune_bomb.obj" />
+    <EmbeddedResource Include="Assets/CustomModels/ttt_traitor_rune_bomb_albedo.png" />
+    <EmbeddedResource Include="Assets/CustomModels/ttt_traitor_rune_bomb_normal.png" />
+    <EmbeddedResource Include="Assets/CustomModels/ttt_traitor_rune_bomb_emission.png" />
+    <EmbeddedResource Include="Assets/CustomModels/ttt_detective_astrolabe.obj" />
+    <EmbeddedResource Include="Assets/CustomModels/ttt_detective_astrolabe_albedo.png" />
+    <EmbeddedResource Include="Assets/CustomModels/ttt_detective_astrolabe_normal.png" />
+    <EmbeddedResource Include="Assets/CustomModels/ttt_detective_astrolabe_emission.png" />
   </ItemGroup>
 
   <Import Project="Sdk.targets" Sdk="Microsoft.NET.Sdk" />
