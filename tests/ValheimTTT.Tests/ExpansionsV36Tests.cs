@@ -7,6 +7,7 @@ using System.Security.Cryptography;
 using System.Text.RegularExpressions;
 using Mono.Cecil;
 using Mono.Cecil.Cil;
+using ValheimTTT.Arena;
 using ValheimTTT.Combat;
 using ValheimTTT.Core;
 using ValheimTTT.UI;
@@ -387,6 +388,209 @@ namespace ValheimTTT.Tests
         }
 
         // ------------------------------------------------------------------
+        // 3. Blood-Oath Stone Embedded 3D Model, FjordKeep Steep Stairs & Radar Pin Suppression
+        // ------------------------------------------------------------------
+
+        [Fact]
+        public void BloodOathStone_EmbeddedResourcesExist_AndObjParsesVerbatimInUnityLeftHandedSpace()
+        {
+            string[] expectedFiles =
+            {
+                TttCustomModelBuilder.BloodOathStoneObjFile,
+                TttCustomModelBuilder.BloodOathStoneAlbedoFile,
+                TttCustomModelBuilder.BloodOathStoneNormalFile,
+                TttCustomModelBuilder.BloodOathStoneEmissionFile
+            };
+
+            foreach (string file in expectedFiles)
+            {
+                byte[]? bytes = TttCustomModelBuilder.ReadEmbeddedAssetBytes(file);
+                Assert.NotNull(bytes);
+                Assert.True(bytes!.Length > 1024, $"Embedded asset '{file}' is unexpectedly small ({bytes.Length} bytes).");
+
+                if (file.EndsWith(".png", StringComparison.OrdinalIgnoreCase))
+                {
+                    // PNG signature: 89 50 4E 47 0D 0A 1A 0A
+                    Assert.Equal(0x89, bytes[0]);
+                    Assert.Equal(0x50, bytes[1]);
+                    Assert.Equal(0x4E, bytes[2]);
+                    Assert.Equal(0x47, bytes[3]);
+                }
+            }
+
+            string? objText = TttCustomModelBuilder.ReadEmbeddedAssetText(TttCustomModelBuilder.BloodOathStoneObjFile);
+            Assert.False(string.IsNullOrWhiteSpace(objText));
+
+            ParsedCustomObjMeshData parsed = TttCustomModelBuilder.ParseObjText(objText!);
+            Assert.True(parsed.VertexCount >= 475, $"Expected >= 475 welded vertices, got {parsed.VertexCount}.");
+            Assert.Equal(850, parsed.TriangleCount);
+            Assert.True(parsed.HasUvs);
+            Assert.True(parsed.HasNormals);
+            Assert.InRange(parsed.MinY, -0.36f, -0.34f);
+            Assert.InRange(parsed.MaxY, 2.59f, 2.61f);
+
+            // Verify verbatim Unity LH winding: algebraic cross(v1 - v0, v2 - v0) aligns with stored vn (dot > 0)
+            // for the vast majority of triangles (proving NO X-flip and NO winding reversal).
+            int outwardAligned = 0;
+            for (int t = 0; t < parsed.Triangles.Length; t += 3)
+            {
+                int i0 = parsed.Triangles[t];
+                int i1 = parsed.Triangles[t + 1];
+                int i2 = parsed.Triangles[t + 2];
+
+                float e1x = parsed.VerticesX[i1] - parsed.VerticesX[i0];
+                float e1y = parsed.VerticesY[i1] - parsed.VerticesY[i0];
+                float e1z = parsed.VerticesZ[i1] - parsed.VerticesZ[i0];
+
+                float e2x = parsed.VerticesX[i2] - parsed.VerticesX[i0];
+                float e2y = parsed.VerticesY[i2] - parsed.VerticesY[i0];
+                float e2z = parsed.VerticesZ[i2] - parsed.VerticesZ[i0];
+
+                float cx = e1y * e2z - e1z * e2y;
+                float cy = e1z * e2x - e1x * e2z;
+                float cz = e1x * e2y - e1y * e2x;
+
+                float dot = cx * parsed.NormalsX[i0] + cy * parsed.NormalsY[i0] + cz * parsed.NormalsZ[i0];
+                if (dot > 0f)
+                {
+                    outwardAligned++;
+                }
+            }
+
+            Assert.True(
+                outwardAligned >= 800,
+                $"Expected Unity LH clockwise outward winding alignment on >= 800/850 triangles, got {outwardAligned}.");
+        }
+
+        [Fact]
+        public void CecilAudit_TttCustomModelBuilder_IsZeroZdo_HeadlessGuarded_NoCreatePrimitive_AndUsesCustomPieceShader()
+        {
+            string modPath = LocateValheimTttDll();
+            using var modAssembly = AssemblyDefinition.ReadAssembly(modPath, new ReaderParameters { ReadSymbols = false });
+
+            // Confirm all 4 embedded resources survived ILRepack inside ValheimTTT.dll
+            var resourceNames = new HashSet<string>(
+                modAssembly.MainModule.Resources.Select(r => r.Name),
+                StringComparer.Ordinal);
+            Assert.Contains("ValheimTTT.Assets.CustomModels.ttt_blood_oath_stone.obj", resourceNames);
+            Assert.Contains("ValheimTTT.Assets.CustomModels.ttt_blood_oath_stone_albedo.png", resourceNames);
+            Assert.Contains("ValheimTTT.Assets.CustomModels.ttt_blood_oath_stone_normal.png", resourceNames);
+            Assert.Contains("ValheimTTT.Assets.CustomModels.ttt_blood_oath_stone_emission.png", resourceNames);
+
+            TypeDefinition? builderType = CollectAllTypes(modAssembly.MainModule)
+                .FirstOrDefault(t => string.Equals(t.FullName, "ValheimTTT.Arena.TttCustomModelBuilder", StringComparison.Ordinal));
+            Assert.NotNull(builderType);
+
+            bool callsRecalculateTangents = false;
+            bool callsRecalculateBounds = false;
+            bool callsHasProperty = false;
+            bool setsHideFlags = false;
+            bool setsFilterMode = false;
+            int headlessGuardedUnityMethods = 0;
+
+            foreach (MethodDefinition method in builderType!.Methods)
+            {
+                if (!method.HasBody)
+                {
+                    continue;
+                }
+
+                bool touchesUnityGpu = false;
+                bool callsIsHeadless = false;
+
+                foreach (Instruction instr in method.Body.Instructions)
+                {
+                    if (instr.Operand is MethodReference mr)
+                    {
+                        if (string.Equals(mr.DeclaringType?.Name, "ZDO", StringComparison.Ordinal) &&
+                            mr.Name.StartsWith("Set", StringComparison.Ordinal))
+                        {
+                            Assert.Fail($"Forbidden ZDO.Set call in TttCustomModelBuilder.{method.Name}: {mr.FullName}");
+                        }
+
+                        if (string.Equals(mr.DeclaringType?.Name, "GameObject", StringComparison.Ordinal) &&
+                            string.Equals(mr.Name, "CreatePrimitive", StringComparison.Ordinal))
+                        {
+                            Assert.Fail($"Forbidden GameObject.CreatePrimitive call in TttCustomModelBuilder.{method.Name}");
+                        }
+
+                        if (string.Equals(mr.DeclaringType?.Name, "GUIManager", StringComparison.Ordinal) &&
+                            string.Equals(mr.Name, "IsHeadless", StringComparison.Ordinal))
+                        {
+                            callsIsHeadless = true;
+                        }
+
+                        if (instr.OpCode == OpCodes.Newobj &&
+                            (string.Equals(mr.DeclaringType?.Name, "Mesh", StringComparison.Ordinal) ||
+                             string.Equals(mr.DeclaringType?.Name, "Texture2D", StringComparison.Ordinal) ||
+                             string.Equals(mr.DeclaringType?.Name, "Material", StringComparison.Ordinal) ||
+                             string.Equals(mr.DeclaringType?.Name, "GameObject", StringComparison.Ordinal)))
+                        {
+                            touchesUnityGpu = true;
+                        }
+
+                        if (string.Equals(mr.Name, "RecalculateTangents", StringComparison.Ordinal)) callsRecalculateTangents = true;
+                        if (string.Equals(mr.Name, "RecalculateBounds", StringComparison.Ordinal)) callsRecalculateBounds = true;
+                        if (string.Equals(mr.Name, "HasProperty", StringComparison.Ordinal)) callsHasProperty = true;
+                        if (string.Equals(mr.Name, "set_hideFlags", StringComparison.Ordinal)) setsHideFlags = true;
+                        if (string.Equals(mr.Name, "set_filterMode", StringComparison.Ordinal)) setsFilterMode = true;
+                    }
+                }
+
+                if (touchesUnityGpu)
+                {
+                    headlessGuardedUnityMethods++;
+                    Assert.True(
+                        callsIsHeadless,
+                        $"TttCustomModelBuilder.{method.Name} creates Unity objects without GUIManager.IsHeadless() guard.");
+                }
+            }
+
+            Assert.True(headlessGuardedUnityMethods >= 4, $"Expected >= 4 headless-guarded Unity builder methods, found {headlessGuardedUnityMethods}.");
+            Assert.True(callsRecalculateTangents, "TttCustomModelBuilder must call Mesh.RecalculateTangents().");
+            Assert.True(callsRecalculateBounds, "TttCustomModelBuilder must call Mesh.RecalculateBounds().");
+            Assert.True(callsHasProperty, "TttCustomModelBuilder must guard Material properties via HasProperty().");
+            Assert.True(setsHideFlags, "TttCustomModelBuilder must set HideFlags.HideAndDontSave.");
+            Assert.True(setsFilterMode, "TttCustomModelBuilder must explicitly set Texture2D.filterMode.");
+        }
+
+        [Fact]
+        public void CecilAudit_TttTacticalRadar_SuppressesAndRestoresMinimapPinRoots_AndFjordKeepUsesSteepStairs()
+        {
+            string modPath = LocateValheimTttDll();
+            using var modAssembly = AssemblyDefinition.ReadAssembly(modPath, new ReaderParameters { ReadSymbols = false });
+
+            TypeDefinition? radarType = CollectAllTypes(modAssembly.MainModule)
+                .FirstOrDefault(t => string.Equals(t.FullName, "ValheimTTT.UI.TttTacticalRadar", StringComparison.Ordinal));
+            Assert.NotNull(radarType);
+
+            MethodDefinition? suppressMethod = radarType!.Methods.FirstOrDefault(m =>
+                string.Equals(m.Name, "SuppressSmallBiomeText", StringComparison.Ordinal));
+            MethodDefinition? restoreMethod = radarType.Methods.FirstOrDefault(m =>
+                string.Equals(m.Name, "RestoreOriginalMap", StringComparison.Ordinal));
+            Assert.NotNull(suppressMethod);
+            Assert.NotNull(restoreMethod);
+
+            Assert.True(MethodLoadsField(suppressMethod!, "Minimap", "m_pinRootSmall"),
+                "TttTacticalRadar must hide Minimap.m_pinRootSmall while active.");
+            Assert.True(MethodLoadsField(suppressMethod!, "Minimap", "m_pinNameRootSmall"),
+                "TttTacticalRadar must hide Minimap.m_pinNameRootSmall while active.");
+            Assert.True(MethodLoadsField(restoreMethod!, "Minimap", "m_pinRootSmall"),
+                "TttTacticalRadar.RestoreOriginalMap must restore Minimap.m_pinRootSmall.");
+            Assert.True(MethodLoadsField(restoreMethod!, "Minimap", "m_pinNameRootSmall"),
+                "TttTacticalRadar.RestoreOriginalMap must restore Minimap.m_pinNameRootSmall.");
+
+            // Verify FjordKeep uses wood_steepstair (zero floating 1m-rise wood_stair) and passes validation cleanly
+            ArenaDefinition fjordKeep = BlueprintArenaLoader.LoadArena("FjordKeep");
+            Assert.DoesNotContain(fjordKeep.Pieces, p => string.Equals(p.Prefab, "wood_stair", StringComparison.OrdinalIgnoreCase));
+            int steepStairCount = fjordKeep.Pieces.Count(p => string.Equals(p.Prefab, "wood_steepstair", StringComparison.OrdinalIgnoreCase));
+            Assert.Equal(14, steepStairCount);
+
+            List<string> errors = BlueprintArenaLoader.ValidateArenaDefinition(fjordKeep);
+            Assert.True(errors.Count == 0, "FjordKeep validation failed:\n" + string.Join("\n", errors));
+        }
+
+        // ------------------------------------------------------------------
         // Pure Helpers (Zero System.Reflection of Game Assemblies)
         // ------------------------------------------------------------------
 
@@ -423,6 +627,27 @@ namespace ValheimTTT.Tests
                 if (instr.Operand is MethodReference mr &&
                     string.Equals(mr.DeclaringType?.Name, declaringTypeName, StringComparison.Ordinal) &&
                     string.Equals(mr.Name, methodName, StringComparison.Ordinal))
+                {
+                    return true;
+                }
+            }
+
+            return false;
+        }
+
+        private static bool MethodLoadsField(MethodDefinition method, string declaringTypeName, string fieldName)
+        {
+            if (!method.HasBody)
+            {
+                return false;
+            }
+
+            foreach (Instruction instr in method.Body.Instructions)
+            {
+                if ((instr.OpCode == OpCodes.Ldfld || instr.OpCode == OpCodes.Ldsfld) &&
+                    instr.Operand is FieldReference fr &&
+                    string.Equals(fr.DeclaringType?.Name, declaringTypeName, StringComparison.Ordinal) &&
+                    string.Equals(fr.Name, fieldName, StringComparison.Ordinal))
                 {
                     return true;
                 }

@@ -105,6 +105,7 @@ namespace ValheimTTT
                 TttMusicController.Reset();
                 TttTacticalRadar.Dispose();
                 TttValheimTwistsRuntime.ClearClientVisuals();
+                TttCustomModelBuilder.Dispose();
             }
             TttEffectiveConfig.Reset();
             VitalsNormalizationPatches.ResetLocalEffects();

@@ -45,17 +45,47 @@ namespace ValheimTTT.Arena
         private float _wardRingRadius;
         private const int BoundaryWardTorchCount = 12;
 
+        private sealed class TttShrineLightFlicker : MonoBehaviour
+        {
+            public Light? TargetLight;
+            public float BaseIntensity = 2.0f;
+            public float Amplitude = 0.22f;
+            public float Speed = 5.5f;
+            public float PhaseOffset;
+
+            private void Update()
+            {
+                if (TargetLight == null)
+                {
+                    return;
+                }
+
+                float t = Time.unscaledTime * Speed + PhaseOffset;
+                float wave = Mathf.Sin(t) * 0.65f + Mathf.Sin(t * 2.37f + 1.1f) * 0.35f;
+                TargetLight.intensity = Mathf.Max(0.4f, BaseIntensity + wave * Amplitude);
+            }
+        }
+
         private readonly struct TesterMonolithLightEntry
         {
             public readonly string TesterId;
             public readonly Light Light;
             public readonly Color IdleColor;
+            public readonly float IdleIntensity;
+            public readonly TttShrineLightFlicker? Flicker;
 
-            public TesterMonolithLightEntry(string testerId, Light light, Color idleColor)
+            public TesterMonolithLightEntry(
+                string testerId,
+                Light light,
+                Color idleColor,
+                float idleIntensity,
+                TttShrineLightFlicker? flicker)
             {
                 TesterId = testerId;
                 Light = light;
                 IdleColor = idleColor;
+                IdleIntensity = idleIntensity;
+                Flicker = flicker;
             }
         }
 
@@ -1379,6 +1409,54 @@ namespace ValheimTTT.Arena
             _arenaDecorationsKey = key;
         }
 
+        private float ResolveShrineVisualGroundY(Vector3 candidatePos, float fallbackFloorY)
+        {
+            if (_isOpenWorldActive)
+            {
+                return TttGroundedSiteLocator.SampleLiveGroundHeight(candidatePos.x, candidatePos.z, fallbackFloorY);
+            }
+
+            RaycastHit[] hits = Physics.RaycastAll(
+                new Vector3(candidatePos.x, fallbackFloorY + 2.2f, candidatePos.z),
+                Vector3.down,
+                4.5f,
+                Physics.DefaultRaycastLayers,
+                QueryTriggerInteraction.Ignore);
+
+            if (hits != null && hits.Length > 0)
+            {
+                float bestY = float.MinValue;
+                bool found = false;
+                for (int i = 0; i < hits.Length; i++)
+                {
+                    Collider? col = hits[i].collider;
+                    if (col == null || col.GetComponentInParent<Player>() != null)
+                    {
+                        continue;
+                    }
+
+                    float hy = hits[i].point.y;
+                    if (hy >= fallbackFloorY - 0.65f && hy <= fallbackFloorY + 0.95f && hy > bestY)
+                    {
+                        bestY = hy;
+                        found = true;
+                    }
+                }
+
+                if (found)
+                {
+                    return bestY;
+                }
+            }
+
+            if (_elevationY < SkyArenaMinY)
+            {
+                return TttGroundedSiteLocator.SampleLiveGroundHeight(candidatePos.x, candidatePos.z, fallbackFloorY);
+            }
+
+            return fallbackFloorY + 0.35f;
+        }
+
         private void SpawnTesterBloodOathMonoliths(ArenaDefinition arena)
         {
             if (_arenaDecorationsRoot == null || arena.Testers.Count == 0)
@@ -1387,11 +1465,12 @@ namespace ValheimTTT.Arena
             }
 
             string[] monolithPrefabs = { "guard_stone", "RuneStone" };
-            string[] leftTorchPrefabs = { "piece_groundtorch_blue", "piece_groundtorch_red", "piece_groundtorch_wood", "piece_groundtorch" };
-            string[] rightTorchPrefabs = { "piece_groundtorch_red", "piece_groundtorch_blue", "piece_groundtorch_wood", "piece_groundtorch" };
+            string[] warmTorchPrefabs = { "piece_groundtorch_wood", "piece_groundtorch", "piece_groundtorch_red", "piece_groundtorch_blue" };
 
-            Color idleAmber = new Color(1.0f, 0.72f, 0.28f);
-            Color idleCyan = new Color(0.28f, 0.85f, 1.0f);
+            Color crimsonAmberGlow = new Color(1.0f, 0.36f, 0.18f);
+            Color warmFlameAmber = new Color(1.0f, 0.62f, 0.22f);
+            Color warmEmberA = new Color(1.0f, 0.56f, 0.16f, 0.92f);
+            Color warmEmberB = new Color(0.95f, 0.24f, 0.08f, 0.72f);
 
             for (int i = 0; i < arena.Testers.Count; i++)
             {
@@ -1403,15 +1482,34 @@ namespace ValheimTTT.Arena
                 Vector3 forward = testerRot * Vector3.forward;
                 Vector3 right = testerRot * Vector3.right;
 
-                Vector3 monolithPos = testerPos + forward * 1.8f;
-                Quaternion monolithRot = Quaternion.LookRotation(-forward, Vector3.up);
+                // OpenWorld shrines have yaw=180 pointing toward the open back altar (-Z) so the runestone
+                // stands on natural dirt/grass facing +Z out through the gate; blueprint arenas have yaw
+                // pointing toward tester_gate so the runestone anchors cleanly against the back altar wall.
+                Vector3 monolithOffsetDir = _isOpenWorldActive ? forward : -forward;
+                float monolithDist = _isOpenWorldActive ? 1.85f : 1.65f;
+                float fallbackFloorY = _isOpenWorldActive
+                    ? (_elevationY + tester.Y - 0.5f)
+                    : (_elevationY + tester.Y - 1.0f);
 
-                GameObject? monolithGo = InstantiateZeroZdoArenaVisual(
-                    monolithPrefabs,
+                Vector3 monolithPos = testerPos + monolithOffsetDir * monolithDist;
+                monolithPos.y = ResolveShrineVisualGroundY(monolithPos, fallbackFloorY);
+                Quaternion monolithRot = Quaternion.LookRotation(-monolithOffsetDir, Vector3.up);
+
+                GameObject? monolithGo = TttCustomModelBuilder.CreateBloodOathStoneInstance(
+                    $"ValheimTTT_BloodOathMonolith_{testerId}",
                     monolithPos,
                     monolithRot,
-                    _arenaDecorationsRoot.transform,
-                    $"ValheimTTT_BloodOathMonolith_{testerId}");
+                    _arenaDecorationsRoot.transform);
+
+                if (monolithGo == null)
+                {
+                    monolithGo = InstantiateZeroZdoArenaVisual(
+                        monolithPrefabs,
+                        monolithPos,
+                        monolithRot,
+                        _arenaDecorationsRoot.transform,
+                        $"ValheimTTT_BloodOathMonolith_{testerId}");
+                }
 
                 if (monolithGo == null)
                 {
@@ -1420,24 +1518,31 @@ namespace ValheimTTT.Arena
                     monolithGo.transform.SetParent(_arenaDecorationsRoot.transform, worldPositionStays: false);
                     monolithGo.transform.position = monolithPos;
                     monolithGo.transform.rotation = monolithRot;
-                    AddEmberParticles(monolithGo, idleAmber, idleCyan);
+                    AddEmberParticles(monolithGo, crimsonAmberGlow, warmFlameAmber);
                 }
 
                 GameObject monolithLightGo = new GameObject("MonolithRuneGlow");
                 monolithLightGo.hideFlags = HideFlags.HideAndDontSave;
                 monolithLightGo.transform.SetParent(monolithGo.transform, worldPositionStays: false);
-                monolithLightGo.transform.localPosition = new Vector3(0f, 1.35f, 0f);
+                monolithLightGo.transform.localPosition = new Vector3(0f, 1.45f, 0.42f);
                 Light monolithLight = monolithLightGo.AddComponent<Light>();
                 monolithLight.type = LightType.Point;
-                monolithLight.color = idleAmber;
-                monolithLight.range = 8.0f;
-                monolithLight.intensity = 2.2f;
-                _testerMonolithLights.Add(new TesterMonolithLightEntry(testerId, monolithLight, idleAmber));
+                monolithLight.color = crimsonAmberGlow;
+                monolithLight.range = 8.5f;
+                monolithLight.intensity = 2.45f;
+                TttShrineLightFlicker monolithFlicker = monolithLightGo.AddComponent<TttShrineLightFlicker>();
+                monolithFlicker.TargetLight = monolithLight;
+                monolithFlicker.BaseIntensity = 2.45f;
+                monolithFlicker.Amplitude = 0.20f;
+                monolithFlicker.Speed = 3.2f;
+                monolithFlicker.PhaseOffset = i * 1.37f;
+                _testerMonolithLights.Add(new TesterMonolithLightEntry(testerId, monolithLight, crimsonAmberGlow, 2.45f, monolithFlicker));
                 _arenaDecorationObjects.Add(monolithGo);
 
-                Vector3 leftPos = monolithPos - right * 0.95f;
+                Vector3 leftPos = monolithPos - right * 1.25f;
+                leftPos.y = ResolveShrineVisualGroundY(leftPos, fallbackFloorY);
                 GameObject? leftTorch = InstantiateZeroZdoArenaVisual(
-                    leftTorchPrefabs,
+                    warmTorchPrefabs,
                     leftPos,
                     monolithRot,
                     _arenaDecorationsRoot.transform,
@@ -1448,24 +1553,31 @@ namespace ValheimTTT.Arena
                     leftTorch.hideFlags = HideFlags.HideAndDontSave;
                     leftTorch.transform.SetParent(_arenaDecorationsRoot.transform, worldPositionStays: false);
                     leftTorch.transform.position = leftPos;
-                    AddEmberParticles(leftTorch, idleCyan, idleAmber);
                 }
 
                 GameObject leftLightGo = new GameObject("RuneTorchLightL");
                 leftLightGo.hideFlags = HideFlags.HideAndDontSave;
                 leftLightGo.transform.SetParent(leftTorch.transform, worldPositionStays: false);
                 leftLightGo.transform.localPosition = new Vector3(0f, 1.35f, 0f);
+                AddEmberParticles(leftLightGo, warmEmberA, warmEmberB);
                 Light leftLight = leftLightGo.AddComponent<Light>();
                 leftLight.type = LightType.Point;
-                leftLight.color = idleCyan;
+                leftLight.color = warmFlameAmber;
                 leftLight.range = 7.5f;
-                leftLight.intensity = 2.1f;
-                _testerMonolithLights.Add(new TesterMonolithLightEntry(testerId, leftLight, idleCyan));
+                leftLight.intensity = 2.05f;
+                TttShrineLightFlicker leftFlicker = leftLightGo.AddComponent<TttShrineLightFlicker>();
+                leftFlicker.TargetLight = leftLight;
+                leftFlicker.BaseIntensity = 2.05f;
+                leftFlicker.Amplitude = 0.28f;
+                leftFlicker.Speed = 6.2f;
+                leftFlicker.PhaseOffset = i * 2.11f + 0.5f;
+                _testerMonolithLights.Add(new TesterMonolithLightEntry(testerId, leftLight, warmFlameAmber, 2.05f, leftFlicker));
                 _arenaDecorationObjects.Add(leftTorch);
 
-                Vector3 rightPos = monolithPos + right * 0.95f;
+                Vector3 rightPos = monolithPos + right * 1.25f;
+                rightPos.y = ResolveShrineVisualGroundY(rightPos, fallbackFloorY);
                 GameObject? rightTorch = InstantiateZeroZdoArenaVisual(
-                    rightTorchPrefabs,
+                    warmTorchPrefabs,
                     rightPos,
                     monolithRot,
                     _arenaDecorationsRoot.transform,
@@ -1476,19 +1588,25 @@ namespace ValheimTTT.Arena
                     rightTorch.hideFlags = HideFlags.HideAndDontSave;
                     rightTorch.transform.SetParent(_arenaDecorationsRoot.transform, worldPositionStays: false);
                     rightTorch.transform.position = rightPos;
-                    AddEmberParticles(rightTorch, idleAmber, idleCyan);
                 }
 
                 GameObject rightLightGo = new GameObject("RuneTorchLightR");
                 rightLightGo.hideFlags = HideFlags.HideAndDontSave;
                 rightLightGo.transform.SetParent(rightTorch.transform, worldPositionStays: false);
                 rightLightGo.transform.localPosition = new Vector3(0f, 1.35f, 0f);
+                AddEmberParticles(rightLightGo, warmEmberA, warmEmberB);
                 Light rightLight = rightLightGo.AddComponent<Light>();
                 rightLight.type = LightType.Point;
-                rightLight.color = idleAmber;
+                rightLight.color = warmFlameAmber;
                 rightLight.range = 7.5f;
-                rightLight.intensity = 2.1f;
-                _testerMonolithLights.Add(new TesterMonolithLightEntry(testerId, rightLight, idleAmber));
+                rightLight.intensity = 2.05f;
+                TttShrineLightFlicker rightFlicker = rightLightGo.AddComponent<TttShrineLightFlicker>();
+                rightFlicker.TargetLight = rightLight;
+                rightFlicker.BaseIntensity = 2.05f;
+                rightFlicker.Amplitude = 0.28f;
+                rightFlicker.Speed = 5.8f;
+                rightFlicker.PhaseOffset = i * 2.11f + 2.7f;
+                _testerMonolithLights.Add(new TesterMonolithLightEntry(testerId, rightLight, warmFlameAmber, 2.05f, rightFlicker));
                 _arenaDecorationObjects.Add(rightTorch);
             }
         }
@@ -1522,6 +1640,10 @@ namespace ValheimTTT.Arena
                         entry.Light.color = verdictColor;
                         entry.Light.intensity = 3.4f;
                         entry.Light.range = 9.5f;
+                        if (entry.Flicker != null)
+                        {
+                            entry.Flicker.BaseIntensity = 3.4f;
+                        }
                         matchedSpecific = true;
                     }
                 }
@@ -1541,6 +1663,10 @@ namespace ValheimTTT.Arena
                     entry.Light.color = verdictColor;
                     entry.Light.intensity = 3.4f;
                     entry.Light.range = 9.5f;
+                    if (entry.Flicker != null)
+                    {
+                        entry.Flicker.BaseIntensity = 3.4f;
+                    }
                 }
             }
         }
@@ -1557,8 +1683,12 @@ namespace ValheimTTT.Arena
                 }
 
                 entry.Light.color = entry.IdleColor;
-                entry.Light.intensity = 2.15f;
-                entry.Light.range = 7.5f;
+                entry.Light.intensity = entry.IdleIntensity;
+                entry.Light.range = 8.0f;
+                if (entry.Flicker != null)
+                {
+                    entry.Flicker.BaseIntensity = entry.IdleIntensity;
+                }
             }
         }
 

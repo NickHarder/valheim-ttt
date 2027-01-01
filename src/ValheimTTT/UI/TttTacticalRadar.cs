@@ -88,6 +88,10 @@ namespace ValheimTTT.UI
         private static bool _hasOriginalSmallMapUvRect;
         private static bool _savedBiomeNameSmallActive;
         private static bool _hasSavedBiomeNameSmallState;
+        private static bool _savedPinRootSmallActive;
+        private static bool _hasSavedPinRootSmallState;
+        private static bool _savedPinNameRootSmallActive;
+        private static bool _hasSavedPinNameRootSmallState;
         private static bool _isSwapped;
         private static bool _eventsWired;
         private static float _accumSec;
@@ -232,13 +236,23 @@ namespace ValheimTTT.UI
                 }
             }
 
-            if (!GUIManager.IsHeadless() &&
-                Minimap.instance != null &&
-                Minimap.instance.m_biomeNameSmall != null &&
-                _hasSavedBiomeNameSmallState)
+            if (!GUIManager.IsHeadless() && Minimap.instance != null)
             {
-                Minimap.instance.m_biomeNameSmall.gameObject.SetActive(_savedBiomeNameSmallActive);
-                Minimap.instance.m_biomeNameSmall.enabled = true;
+                if (Minimap.instance.m_biomeNameSmall != null && _hasSavedBiomeNameSmallState)
+                {
+                    Minimap.instance.m_biomeNameSmall.gameObject.SetActive(_savedBiomeNameSmallActive);
+                    Minimap.instance.m_biomeNameSmall.enabled = true;
+                }
+
+                if (Minimap.instance.m_pinRootSmall != null && _hasSavedPinRootSmallState)
+                {
+                    Minimap.instance.m_pinRootSmall.gameObject.SetActive(_savedPinRootSmallActive);
+                }
+
+                if (Minimap.instance.m_pinNameRootSmall != null && _hasSavedPinNameRootSmallState)
+                {
+                    Minimap.instance.m_pinNameRootSmall.gameObject.SetActive(_savedPinNameRootSmallActive);
+                }
             }
 
             _isSwapped = false;
@@ -248,6 +262,10 @@ namespace ValheimTTT.UI
             _hasOriginalSmallMapUvRect = false;
             _hasSavedBiomeNameSmallState = false;
             _savedBiomeNameSmallActive = false;
+            _hasSavedPinRootSmallState = false;
+            _savedPinRootSmallActive = false;
+            _hasSavedPinNameRootSmallState = false;
+            _savedPinNameRootSmallActive = false;
         }
 
         public static void Dispose()
@@ -517,26 +535,59 @@ namespace ValheimTTT.UI
 
         private static void SuppressSmallBiomeText(Minimap? minimap)
         {
-            if (minimap == null || minimap.m_biomeNameSmall == null)
+            if (minimap == null)
             {
                 return;
             }
 
-            GameObject biomeGo = minimap.m_biomeNameSmall.gameObject;
-            if (!_hasSavedBiomeNameSmallState)
+            if (minimap.m_biomeNameSmall != null)
             {
-                _savedBiomeNameSmallActive = biomeGo.activeSelf;
-                _hasSavedBiomeNameSmallState = true;
+                GameObject biomeGo = minimap.m_biomeNameSmall.gameObject;
+                if (!_hasSavedBiomeNameSmallState)
+                {
+                    _savedBiomeNameSmallActive = biomeGo.activeSelf;
+                    _hasSavedBiomeNameSmallState = true;
+                }
+
+                if (biomeGo.activeSelf)
+                {
+                    biomeGo.SetActive(false);
+                }
+
+                if (minimap.m_biomeNameSmall.enabled)
+                {
+                    minimap.m_biomeNameSmall.enabled = false;
+                }
             }
 
-            if (biomeGo.activeSelf)
+            if (minimap.m_pinRootSmall != null)
             {
-                biomeGo.SetActive(false);
+                GameObject pinRootGo = minimap.m_pinRootSmall.gameObject;
+                if (!_hasSavedPinRootSmallState)
+                {
+                    _savedPinRootSmallActive = pinRootGo.activeSelf;
+                    _hasSavedPinRootSmallState = true;
+                }
+
+                if (pinRootGo.activeSelf)
+                {
+                    pinRootGo.SetActive(false);
+                }
             }
 
-            if (minimap.m_biomeNameSmall.enabled)
+            if (minimap.m_pinNameRootSmall != null)
             {
-                minimap.m_biomeNameSmall.enabled = false;
+                GameObject pinNameRootGo = minimap.m_pinNameRootSmall.gameObject;
+                if (!_hasSavedPinNameRootSmallState)
+                {
+                    _savedPinNameRootSmallActive = pinNameRootGo.activeSelf;
+                    _hasSavedPinNameRootSmallState = true;
+                }
+
+                if (pinNameRootGo.activeSelf)
+                {
+                    pinNameRootGo.SetActive(false);
+                }
             }
         }
 

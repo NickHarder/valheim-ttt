@@ -97,6 +97,10 @@
     <EmbeddedResource Include="Arena/DefaultArenas/DeepNorthBastion.entities.json" />
     <EmbeddedResource Include="Arena/DefaultArenas/SunkenCatacombs.blueprint" />
     <EmbeddedResource Include="Arena/DefaultArenas/SunkenCatacombs.entities.json" />
+    <EmbeddedResource Include="Assets/CustomModels/ttt_blood_oath_stone.obj" />
+    <EmbeddedResource Include="Assets/CustomModels/ttt_blood_oath_stone_albedo.png" />
+    <EmbeddedResource Include="Assets/CustomModels/ttt_blood_oath_stone_normal.png" />
+    <EmbeddedResource Include="Assets/CustomModels/ttt_blood_oath_stone_emission.png" />
   </ItemGroup>
 
   <Import Project="Sdk.targets" Sdk="Microsoft.NET.Sdk" />

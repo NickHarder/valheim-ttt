@@ -1018,11 +1018,15 @@ namespace ValheimTTT.Arena
                 }
             }
 
-            // Stairwell headroom / top-landing clearance check for wood_stair
+            // Stairwell headroom / top-landing clearance check for wood_stair and wood_steepstair
             for (int i = 0; i < arena.Pieces.Count; i++)
             {
                 BlueprintPieceDef stair = arena.Pieces[i];
-                if (!string.Equals(stair.Prefab, "wood_stair", StringComparison.OrdinalIgnoreCase)) continue;
+                if (!string.Equals(stair.Prefab, "wood_stair", StringComparison.OrdinalIgnoreCase) &&
+                    !string.Equals(stair.Prefab, "wood_steepstair", StringComparison.OrdinalIgnoreCase))
+                {
+                    continue;
+                }
 
                 float topY = stair.PosY + 2.0f;
                 for (int j = 0; j < arena.Pieces.Count; j++)
