@@ -202,9 +202,9 @@ piece_bench01;Furniture;-3;0;-28;0;0.7071;0;0.7071;;1;1;1
 piece_bench01;Furniture;3;0;-28;0;0.7071;0;-0.7071;;1;1;1
 darkwood_beam;Building;-1;7;-28;0;0;0;1;chandelier_1;1;1;1
 darkwood_beam;Building;1;7;-28;0;0;0;1;chandelier_1;1;1;1
-piece_dvergr_wall_lantern;Furniture;0;6.5;-28;0;0;0;1;chandelier_1;1;1;1
-piece_dvergr_wall_lantern;Furniture;-10;2.5;-26;0;0.7071;0;0.7071;;1;1;1
-piece_dvergr_wall_lantern;Furniture;10;2.5;-26;0;0.7071;0;-0.7071;;1;1;1
+piece_brazierceiling01;Furniture;0;6.5;-28;0;0;0;1;chandelier_1;1;1;1
+piece_walltorch;Furniture;-10;2.5;-26;0;0.7071;0;0.7071;;1;1;1
+piece_walltorch;Furniture;10;2.5;-26;0;0.7071;0;-0.7071;;1;1;1
 stone_floor_2x2;Building;-24;0;-18;0;0;0;1;;1;1;1
 stone_floor_2x2;Building;-22;0;-18;0;0;0;1;;1;1;1
 stone_floor_2x2;Building;-20;0;-18;0;0;0;1;;1;1;1
@@ -463,8 +463,8 @@ wood_roof_45;Building;-28;4;6;0;0.7071;0;-0.7071;;1;1;1
 wood_roof_top_45;Building;-31;6;6;0;0.7071;0;0.7071;;1;1;1
 piece_bench01;Furniture;-34;0;-6;0;0;0;1;;1;1;1
 piece_table;Furniture;-32;0;2;0;0;0;1;;1;1;1
-piece_dvergr_wall_lantern;Furniture;-36;2.5;-4;0;0.7071;0;0.7071;;1;1;1
-piece_dvergr_wall_lantern;Furniture;-36;2.5;4;0;0.7071;0;0.7071;;1;1;1
+piece_walltorch;Furniture;-36;2.5;-4;0;0.7071;0;0.7071;;1;1;1
+piece_walltorch;Furniture;-36;2.5;4;0;0.7071;0;0.7071;;1;1;1
 stone_floor_2x2;Building;26;0;-8;0;0;0;1;;1;1;1
 stone_floor_2x2;Building;26;0;-6;0;0;0;1;;1;1;1
 stone_floor_2x2;Building;26;0;-4;0;0;0;1;;1;1;1
@@ -555,8 +555,8 @@ wood_roof_top_45;Building;31;6;2;0;0.7071;0;0.7071;;1;1;1
 darkwood_roof_45;Building;28;4;6;0;0.7071;0;0.7071;;1;1;1
 darkwood_roof_45;Building;34;4;6;0;0.7071;0;-0.7071;;1;1;1
 wood_roof_top_45;Building;31;6;6;0;0.7071;0;0.7071;;1;1;1
-piece_dvergr_wall_lantern;Furniture;36;2.5;-4;0;0.7071;0;-0.7071;;1;1;1
-piece_dvergr_wall_lantern;Furniture;36;2.5;4;0;0.7071;0;-0.7071;;1;1;1
+piece_walltorch;Furniture;36;2.5;-4;0;0.7071;0;-0.7071;;1;1;1
+piece_walltorch;Furniture;36;2.5;4;0;0.7071;0;-0.7071;;1;1;1
 stone_floor_2x2;Building;-8;0;18;0;0;0;1;;1;1;1
 stone_floor_2x2;Building;-8;0;24;0;0;0;1;;1;1;1
 stone_floor_2x2;Building;-8;0;26;0;0;0;1;;1;1;1
@@ -791,8 +791,8 @@ stone_wall_4x2;Building;9;-4;20;0;0.7071;0;0.7071;;1;1;1
 stone_wall_4x2;Building;-9;-4;24;0;0.7071;0;0.7071;;1;1;1
 stone_wall_4x2;Building;9;-4;24;0;0.7071;0;0.7071;;1;1;1
 iron_grate;Building;0;-4;20;0;0;0;1;poison_crypt;1;1;1
-piece_dvergr_wall_lantern;Furniture;-8;-1.5;22;0;0.7071;0;0.7071;;1;1;1
-piece_dvergr_wall_lantern;Furniture;8;-1.5;22;0;0.7071;0;-0.7071;;1;1;1
+piece_walltorch;Furniture;-8;-1.5;22;0;0.7071;0;0.7071;;1;1;1
+piece_walltorch;Furniture;8;-1.5;22;0;0.7071;0;-0.7071;;1;1;1
 stone_floor_2x2;Building;-2;-4;26;0;0;0;1;;1;1;1
 stone_floor_2x2;Building;-2;-4;28;0;0;0;1;;1;1;1
 stone_floor_2x2;Building;-2;-4;30;0;0;0;1;;1;1;1
@@ -814,5 +814,5 @@ stone_wall_4x2;Building;-3;-4;28;0;0.7071;0;0.7071;;1;1;1
 stone_wall_4x2;Building;-3;-2;28;0;0.7071;0;0.7071;;1;1;1
 stone_wall_4x2;Building;3;-4;28;0;0.7071;0;0.7071;;1;1;1
 stone_wall_4x2;Building;3;-2;28;0;0.7071;0;0.7071;;1;1;1
-piece_dvergr_wall_lantern;Furniture;0;-1.5;28;0;0;0;1;tester_lantern;1;1;1
-piece_dvergr_wall_lantern;Furniture;0;-1.5;24.6;0;1;0;0;tester_lantern;1;1;1
+piece_brazierceiling01;Furniture;0;-1.5;28;0;0;0;1;tester_lantern;1;1;1
+piece_walltorch;Furniture;0;-1.5;24.6;0;1;0;0;tester_lantern;1;1;1

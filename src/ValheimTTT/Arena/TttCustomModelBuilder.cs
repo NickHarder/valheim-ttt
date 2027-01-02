@@ -2546,7 +2546,10 @@ namespace ValheimTTT.Arena
 
         public string GetHoverText()
         {
-            return "Runic Diviner\n[<color=yellow><b>$KEY_Use</b></color>] Attune Diviner — Sense Unsearched Bodies & Aura";
+            string raw = TttInteractableTextFormatter.FormatRunicDivinerHoverText();
+            return Localization.instance != null
+                ? Localization.instance.Localize(raw)
+                : TttInteractableTextFormatter.LocalizeHoverKeyFallback(raw);
         }
 
         public float GetHoverOffset() => 0.50f;
@@ -2836,6 +2839,16 @@ namespace ValheimTTT.Arena
             return $"Blood-Oath Runestone — {statusText} ({occLabel})\n[<color=yellow><b>$KEY_Use</b></color>] Test Loyalty (Blue = Innocent, Red = Traitor)";
         }
 
+        public static string FormatRunicDivinerHoverText()
+        {
+            return "Runic Diviner\n[<color=yellow><b>$KEY_Use</b></color>] Attune Diviner — Sense Unsearched Bodies & Aura";
+        }
+
+        public static string LocalizeHoverKeyFallback(string raw)
+        {
+            return string.IsNullOrEmpty(raw) ? string.Empty : raw.Replace("$KEY_Use", "E");
+        }
+
         public static string FormatTesterProximityPrompt(
             bool useBloodOathVenueName,
             bool isScanning,
@@ -2871,7 +2884,10 @@ namespace ValheimTTT.Arena
                 TesterId,
                 out string statusText,
                 out int occupants);
-            return TttInteractableTextFormatter.FormatBloodOathHoverText(statusText, occupants);
+            string raw = TttInteractableTextFormatter.FormatBloodOathHoverText(statusText, occupants);
+            return Localization.instance != null
+                ? Localization.instance.Localize(raw)
+                : TttInteractableTextFormatter.LocalizeHoverKeyFallback(raw);
         }
 
         public float GetHoverOffset() => 0.55f;

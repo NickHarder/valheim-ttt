@@ -55,6 +55,7 @@ namespace ValheimTTT.UI
         private static string _bannerSubtitle = string.Empty;
         private static string _bannerNewcomerCue = string.Empty;
         private static string _bannerHotkeys = string.Empty;
+        private static int _lastBannerKeybindRev = -1;
         private static float _bannerUntilTime;
 
         // One-Time Dormant World Spawn Hint (when TTT is inactive & PropHunt is not active)
@@ -180,6 +181,7 @@ namespace ValheimTTT.UI
         private static bool _lastWaitBannerGrounded;
         private static string _cachedWaitBannerText = string.Empty;
         private static int _lastPrepBannerSec = -1;
+        private static int _lastPrepBannerKeybindRev = -1;
         private static string _cachedPrepBannerText = string.Empty;
 
         private static int _lastBlindTenths = -1;
@@ -316,6 +318,8 @@ namespace ValheimTTT.UI
         internal static readonly Color RolePlaqueInnerWellColor = new Color(0.115f, 0.085f, 0.058f, 0.92f);
         internal static readonly Color RolePlaqueBronzeFrameColor = WarmBronzeTrim;
         internal static readonly Color RolePlaqueInnerHairlineColor = new Color(214f / 255f, 174f / 255f, 94f / 255f, 0.58f);
+        internal static readonly Color PrepBannerDarkWoodFillColor = new Color(0.095f, 0.068f, 0.046f, 0.94f);
+        internal static readonly Color PrepBannerGoldBorderColor = new Color(0.831f, 0.686f, 0.216f, 0.98f);
         private static readonly List<string> EmptyStringList = new List<string>(0);
         private static readonly Color VitalBarHpFill = new Color(184f / 255f, 41f / 255f, 41f / 255f, 1f);        // #B82929 crimson
         private static readonly Color VitalBarHpLowFill = new Color(235f / 255f, 62f / 255f, 52f / 255f, 1f);     // #EB3E34 alert crimson
@@ -435,37 +439,65 @@ namespace ValheimTTT.UI
 
         /// <summary>
         /// Pure-C# 1-line newcomer role + win condition + primary keybind cue for every TTT role.
+        /// Pulls live rebindable keycap labels from <see cref="TttConfig.Instance"/> with default fallbacks.
         /// </summary>
         public static string FormatNewcomerRoleCue(TttRole role)
         {
+            TttConfig? cfg = TttConfig.Instance;
+            return FormatNewcomerRoleCue(
+                role,
+                cfg?.BuyMenuKeyLabel ?? "M",
+                cfg?.DisguiserKeyLabel ?? "B",
+                cfg?.CalloutWheelKeyLabel ?? "Z",
+                cfg?.HelpKeyLabel ?? "F1",
+                cfg?.TraitorRadioPttKeyLabel ?? "Y");
+        }
+
+        /// <summary>
+        /// Pure-C# testable overload for newcomer role cues using caller-supplied keycap labels.
+        /// </summary>
+        public static string FormatNewcomerRoleCue(
+            TttRole role,
+            string buyKey,
+            string disgKey,
+            string calloutKey,
+            string helpKey,
+            string radioKey)
+        {
+            string buy = string.IsNullOrWhiteSpace(buyKey) ? "M" : buyKey;
+            string disg = string.IsNullOrWhiteSpace(disgKey) ? "B" : disgKey;
+            string callout = string.IsNullOrWhiteSpace(calloutKey) ? "Z" : calloutKey;
+            string help = string.IsNullOrWhiteSpace(helpKey) ? "F1" : helpKey;
+            string radio = string.IsNullOrWhiteSpace(radioKey) ? "Y" : radioKey;
+
             return role switch
             {
                 TttRole.Innocent =>
-                    "INNOCENT — Survive or eliminate all Traitors! Inspect bodies [E], use Callouts [Z], & press [F1] Guide.",
+                    $"INNOCENT — Survive or eliminate all Traitors! Inspect bodies [E], use Callouts [{callout}], & press [{help}] Guide.",
                 TttRole.Detective =>
-                    "DETECTIVE — Inspect bodies [E], visit [M] Armory for forensic tools, & call out suspects [Z]!",
+                    $"DETECTIVE — Inspect bodies [E], visit [{buy}] Armory for forensic tools, & call out suspects [{callout}]!",
                 TttRole.Traitor =>
-                    "TRAITOR — Strike from the shadows using [M] Armory, [B] Disguiser, or sabotage!",
+                    $"TRAITOR — Strike from the shadows using [{buy}] Armory, [{disg}] Disguiser, or sabotage!",
                 TttRole.Jester =>
-                    "JESTER — Deal 0 damage & bait an Innocent into killing you to win solo! Press [Z] Callouts or [F1] Guide.",
+                    $"JESTER — Deal 0 damage & bait an Innocent into killing you to win solo! Press [{callout}] Callouts or [{help}] Guide.",
                 TttRole.Glitch =>
-                    "GLITCH — Win with Innocents while Traitors see you as [T]! Seed doubt, inspect bodies [E], & call out [Z].",
+                    $"GLITCH — Win with Innocents while Traitors see you as [T]! Seed doubt, inspect bodies [E], & call out [{callout}].",
                 TttRole.Phantom =>
-                    "PHANTOM — Win with Innocents & haunt your killer! Revive at 50 HP if they fall — use [E] Inspect & [Z] Callouts.",
+                    $"PHANTOM — Win with Innocents & haunt your killer! Revive at 50 HP if they fall — use [E] Inspect & [{callout}] Callouts.",
                 TttRole.Infected =>
-                    "INFECTED — Claw all Survivors into the Draugr Hive! Hold [Y] Hive Radio & press [Z] Callouts.",
+                    $"INFECTED — Claw all Survivors into the Draugr Hive! Hold [{radio}] Hive Radio & press [{callout}] Callouts.",
                 TttRole.Hunter =>
-                    "HUNTER — Stalk and eliminate all Survivors! Toggle Shadow Cloak [B] & press [F1] Guide.",
+                    $"HUNTER — Stalk and eliminate all Survivors! Toggle Shadow Cloak [{disg}] & press [{help}] Guide.",
                 TttRole.Swapper =>
-                    "SWAPPER — Deal 0 damage; if slain, steal your killer's role & life! Bait carefully with [Z] Callouts.",
+                    $"SWAPPER — Deal 0 damage; if slain, steal your killer's role & life! Bait carefully with [{callout}] Callouts.",
                 TttRole.Deputy =>
-                    "DEPUTY — Protect the Detective & win with Innocents! Inherit Detective [M] Armory if they fall; press [Z] Callouts.",
+                    $"DEPUTY — Protect the Detective & win with Innocents! Inherit Detective [{buy}] Armory if they fall; press [{callout}] Callouts.",
                 TttRole.Jackal =>
-                    "JACKAL — Solo 3rd faction: eliminate ALL Traitors & Innocents! Press [M] Armory & [B] Disguiser.",
+                    $"JACKAL — Solo 3rd faction: eliminate ALL Traitors & Innocents! Press [{buy}] Armory & [{disg}] Disguiser.",
                 TttRole.Medium =>
-                    "MEDIUM — Win with Innocents by tracking glowing Spirit Echoes of unconfirmed bodies [E] & calling out [Z]!",
+                    $"MEDIUM — Win with Innocents by tracking glowing Spirit Echoes of unconfirmed bodies [E] & calling out [{callout}]!",
                 _ =>
-                    "SPECTATOR — Fly with WASD/Space/Ctrl, LMB/RMB orbit players, inspect bodies [E], or press [F1] Role Guide."
+                    $"SPECTATOR — Fly with WASD/Space/Ctrl, LMB/RMB orbit players, inspect bodies [E], or press [{help}] Role Guide."
             };
         }
 
@@ -497,6 +529,7 @@ namespace ValheimTTT.UI
             _bannerSubtitle = string.Empty;
             _bannerNewcomerCue = string.Empty;
             _bannerHotkeys = string.Empty;
+            _lastBannerKeybindRev = -1;
             _bannerUntilTime = 0f;
             _dormantHintWorldShown = string.Empty;
             _dormantHintUntilTime = 0f;
@@ -538,6 +571,9 @@ namespace ValheimTTT.UI
             _lastWaitBannerMinPlayers = -1;
             _lastWaitBannerKeybindRev = -1;
             _cachedWaitBannerText = string.Empty;
+            _lastPrepBannerSec = -1;
+            _lastPrepBannerKeybindRev = -1;
+            _cachedPrepBannerText = string.Empty;
             _lastBlindTenths = -1;
             _cachedBlindBannerText = string.Empty;
             _lastPromptC4Fuse = -1;
@@ -1437,6 +1473,7 @@ namespace ValheimTTT.UI
 
             _bannerRole = pkt.Role;
             _bannerUntilTime = Time.unscaledTime + 4.5f;
+            _lastBannerKeybindRev = _keybindRevision;
             _bannerSubtitle = BuildRoleBannerSubtitle(pkt.Role, _hasGlitchWarning, _roundState.ActiveMode);
             _bannerNewcomerCue = ShouldShowNewcomerCue(pkt.Role, _roundState.ActiveMode)
                 ? FormatNewcomerRoleCue(pkt.Role)
@@ -1754,6 +1791,7 @@ namespace ValheimTTT.UI
             _roundState = pkt;
             if (_bannerRole != TttRole.None && Time.unscaledTime <= _bannerUntilTime)
             {
+                _lastBannerKeybindRev = _keybindRevision;
                 _bannerSubtitle = BuildRoleBannerSubtitle(_bannerRole, _hasGlitchWarning, pkt.ActiveMode);
                 _bannerNewcomerCue = ShouldShowNewcomerCue(_bannerRole, pkt.ActiveMode)
                     ? FormatNewcomerRoleCue(_bannerRole)
@@ -3070,16 +3108,55 @@ namespace ValheimTTT.UI
             }
 
             int sec = Math.Max(0, Mathf.CeilToInt(Mathf.Max(0f, _roundState.RemainingSeconds)));
-            if (_lastPrepBannerSec != sec || string.IsNullOrEmpty(_cachedPrepBannerText))
+            if (_lastPrepBannerSec != sec ||
+                _lastPrepBannerKeybindRev != _keybindRevision ||
+                string.IsNullOrEmpty(_cachedPrepBannerText))
             {
                 _lastPrepBannerSec = sec;
+                _lastPrepBannerKeybindRev = _keybindRevision;
+                string helpKey = TttConfig.Instance?.HelpKeyLabel ?? "F1";
                 _cachedPrepBannerText =
-                    $"<color=#FFE082><b>PREP PHASE</b></color> <color=#FFFDF7>— Scavenge weapons & scout the area! Roles assigned in</color> <color=#FFE082><b>{sec}s</b></color>";
+                    $"<color=#FFE082><b>PREP PHASE</b></color> <color=#FFFDF7>— Scavenge weapons & scout the area! Roles assigned in</color> <color=#FFE082><b>{sec}s</b></color> <color=#D9C498>| [{helpKey}] Guide</color>";
             }
 
-            float w = Mathf.Min(820f, virtualWidth - 36f);
-            const float h = 32f;
+            float w = Mathf.Min(860f, virtualWidth - 36f);
+            const float h = 38f;
             Rect rect = new Rect((virtualWidth - w) * 0.5f, 16f, w, h);
+
+            if (_whiteTex != null)
+            {
+                Color prev = GUI.color;
+                Color darkWoodLinear = ToImGuiLinearColor(PrepBannerDarkWoodFillColor);
+                Color grooveLinear = ToImGuiLinearColor(DarkOakGroove);
+                Color goldBorderLinear = ToImGuiLinearColor(PrepBannerGoldBorderColor);
+                Color hairlineLinear = ToImGuiLinearColor(RolePlaqueInnerHairlineColor);
+
+                // Soft outer drop shadow halo for crisp legibility over bright snow and sky
+                GUI.color = new Color(0f, 0f, 0f, 0.52f);
+                GUI.DrawTexture(new Rect(rect.x - 3f, rect.y - 2f, rect.width + 6f, rect.height + 6f), _whiteTex);
+
+                // Linear-corrected dark-wood backing fill
+                GUI.color = darkWoodLinear;
+                GUI.DrawTexture(rect, _whiteTex);
+
+                // Recessed dark oak groove inside the outer gold border
+                DrawBorderRect(
+                    new Rect(rect.x + 2f, rect.y + 2f, rect.width - 4f, rect.height - 4f),
+                    2f,
+                    grooveLinear);
+
+                // High-contrast 2px burnished gold (#D4AF37) outer border
+                DrawBorderRect(rect, 2f, goldBorderLinear);
+
+                // Subtle 1px inner bronze hairline
+                DrawBorderRect(
+                    new Rect(rect.x + 4f, rect.y + 4f, rect.width - 8f, rect.height - 8f),
+                    1f,
+                    hairlineLinear);
+
+                GUI.color = prev;
+            }
+
             DrawDropShadowedBannerText(rect, _cachedPrepBannerText, _contextBarStyle, _contextBarShadowStyle);
         }
 
@@ -4307,6 +4384,16 @@ namespace ValheimTTT.UI
             if (_bannerRole == TttRole.None || Time.unscaledTime > _bannerUntilTime)
             {
                 return;
+            }
+
+            if (_lastBannerKeybindRev != _keybindRevision)
+            {
+                _lastBannerKeybindRev = _keybindRevision;
+                _bannerSubtitle = BuildRoleBannerSubtitle(_bannerRole, _hasGlitchWarning, _roundState.ActiveMode);
+                _bannerNewcomerCue = ShouldShowNewcomerCue(_bannerRole, _roundState.ActiveMode)
+                    ? FormatNewcomerRoleCue(_bannerRole)
+                    : string.Empty;
+                _bannerHotkeys = BuildRoleBannerHotkeys(_bannerRole, _roundState.ActiveMode);
             }
 
             float remaining = _bannerUntilTime - Time.unscaledTime;

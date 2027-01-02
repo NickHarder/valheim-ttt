@@ -86,7 +86,10 @@ namespace ValheimTTT.Arena
         private static readonly HashSet<string> DisallowedLegacyPrefabs = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
         {
             "piece_dvergr_lantern",
-            "piece_brazierfloor01"
+            "piece_dvergr_wall_lantern",
+            "piece_brazierfloor01",
+            "piece_brazier_ceiling01",
+            "blackmarble_wall_4x2"
         };
 
         private static readonly Dictionary<string, (float HalfW, float HalfD)> FloorHalfExtents =

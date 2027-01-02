@@ -1500,8 +1500,8 @@ namespace ValheimTTT.Arena
             def.Pieces.Add(CreateStaticPiece("stone_wall_2x1", shrineRelX - 1f, shrineRelY + 1.5f, shrineRelZ, 90f));
             def.Pieces.Add(CreateStaticPiece("stone_wall_2x1", shrineRelX + 3f, shrineRelY + 1.5f, shrineRelZ, 90f));
             def.Pieces.Add(CreateStaticPiece("iron_gate", shrineRelX + 1f, shrineRelY, shrineRelZ + 1.5f, 0f, "tester_gate"));
-            def.Pieces.Add(CreateStaticPiece("piece_dvergr_wall_lantern", shrineRelX, shrineRelY + 2.4f, shrineRelZ + 1.4f, 0f, "tester_lantern"));
-            def.Pieces.Add(CreateStaticPiece("piece_dvergr_wall_lantern", shrineRelX + 2f, shrineRelY + 2.4f, shrineRelZ + 1.4f, 0f, "tester_lantern"));
+            def.Pieces.Add(CreateStaticPiece("piece_walltorch", shrineRelX, shrineRelY + 2.4f, shrineRelZ + 1.4f, 0f, "tester_lantern"));
+            def.Pieces.Add(CreateStaticPiece("piece_walltorch", shrineRelX + 2f, shrineRelY + 2.4f, shrineRelZ + 1.4f, 0f, "tester_lantern"));
 
             def.Testers.Add(new TesterEntityDef
             {

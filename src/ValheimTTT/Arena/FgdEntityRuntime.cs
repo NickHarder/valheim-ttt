@@ -1255,6 +1255,8 @@ namespace ValheimTTT.Arena
             Vector3 searchCenter = ResolveTesterWorldPosition(testerId);
             int wallLanternHash = "piece_dvergr_wall_lantern".GetStableHashCode();
             int poleLanternHash = "piece_dvergr_pole".GetStableHashCode();
+            int wallTorchHash = "piece_walltorch".GetStableHashCode();
+            int brazierCeilingHash = "piece_brazierceiling01".GetStableHashCode();
 
             foreach (var kvp in ZNetScene.instance.m_instances)
             {
@@ -1268,7 +1270,13 @@ namespace ValheimTTT.Arena
                 if (!isTaggedTesterLantern)
                 {
                     int prefab = zdo.GetPrefab();
-                    if (prefab != wallLanternHash && prefab != poleLanternHash) continue;
+                    if (prefab != wallLanternHash &&
+                        prefab != poleLanternHash &&
+                        prefab != wallTorchHash &&
+                        prefab != brazierCeilingHash)
+                    {
+                        continue;
+                    }
                 }
 
                 if (Vector3.Distance(view.transform.position, searchCenter) > 8.5f) continue;

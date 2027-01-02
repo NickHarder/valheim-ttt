@@ -2401,6 +2401,17 @@ namespace ValheimTTT.Arena
             return !isOpenWorldActive;
         }
 
+        internal static (float OffsetX, float OffsetZ) ComputeTesterAstrolabeLocalOffset(float testerYawDeg)
+        {
+            double rad = testerYawDeg * (Math.PI / 180.0);
+            double sin = Math.Sin(rad);
+            double cos = Math.Cos(rad);
+            // Matches Quaternion.Euler(0, testerYawDeg, 0) * (Vector3.right * 1.45f + Vector3.forward * 0.55f)
+            float offsetX = (float)(cos * 1.45 + sin * 0.55);
+            float offsetZ = (float)(-sin * 1.45 + cos * 0.55);
+            return (offsetX, offsetZ);
+        }
+
         private static float NormalizeAngleDeg(float deg)
         {
             float m = deg % 360f;
@@ -3131,7 +3142,7 @@ namespace ValheimTTT.Arena
                 // (never cluttering the dirt grass foreground of the outdoor OpenWorld Blood-Oath Shrine).
                 if (ShouldSpawnDetectiveAstrolabeAtTesterCore(_isOpenWorldActive))
                 {
-                    Vector3 astrolabePos = testerPos + right * 2.25f;
+                    Vector3 astrolabePos = testerPos + right * 1.45f + forward * 0.55f;
                     astrolabePos.y = ResolveShrineVisualGroundY(astrolabePos, fallbackFloorY);
                     GameObject? astrolabeGo = TttCustomModelBuilder.CreateDetectiveAstrolabeInstance(
                         $"ValheimTTT_DetectiveAstrolabe_{testerId}",
@@ -3483,7 +3494,7 @@ namespace ValheimTTT.Arena
                 "BrazierWinchSupport");
 
             GameObject? brazierVisual = InstantiateZeroZdoArenaVisual(
-                new[] { "piece_brazier_ceiling01", "piece_groundtorch", "piece_groundtorch_wood" },
+                new[] { "piece_brazierceiling01", "piece_groundtorch", "piece_groundtorch_wood" },
                 winchPos + new Vector3(0f, 2.25f, 0f),
                 Quaternion.identity,
                 winchRoot.transform,
@@ -4281,10 +4292,40 @@ namespace ValheimTTT.Arena
                 Fireplace[] fireplaces = instance.GetComponentsInChildren<Fireplace>(true);
                 for (int f = 0; f < fireplaces.Length; f++)
                 {
-                    if (fireplaces[f] != null)
+                    Fireplace fp = fireplaces[f];
+                    if (fp == null) continue;
+
+                    fp.m_startFuel = Mathf.Max(fp.m_startFuel, 100f);
+                    if (fp.m_maxFuel < fp.m_startFuel)
                     {
-                        fireplaces[f].m_infiniteFuel = true;
-                        fireplaces[f].m_smokeSpawner = null;
+                        fp.m_maxFuel = fp.m_startFuel;
+                    }
+                    fp.m_infiniteFuel = true;
+                    fp.m_disableCoverCheck = true;
+                    fp.m_blocked = false;
+                    fp.m_wet = false;
+                    fp.m_smokeSpawner = null;
+
+                    try
+                    {
+                        fp.UpdateFireplace();
+                    }
+                    catch
+                    {
+                        // ZNetView may not be awake yet; visual flame objects are enabled below.
+                    }
+
+                    if (fp.m_enabledObject != null)
+                    {
+                        fp.m_enabledObject.SetActive(true);
+                    }
+                    if (fp.m_enabledObjectHigh != null)
+                    {
+                        fp.m_enabledObjectHigh.SetActive(true);
+                    }
+                    if (fp.m_enabledObjectLow != null)
+                    {
+                        fp.m_enabledObjectLow.SetActive(false);
                     }
                 }
             }
@@ -4325,15 +4366,17 @@ namespace ValheimTTT.Arena
             if (direct != null) return direct;
 
             // Smokeless Valheim 1.0 lighting fallbacks for legacy/custom blueprints
-            if (prefabName.Equals("piece_dvergr_lantern", StringComparison.OrdinalIgnoreCase))
+            if (prefabName.Equals("piece_dvergr_lantern", StringComparison.OrdinalIgnoreCase) ||
+                prefabName.Equals("piece_dvergr_wall_lantern", StringComparison.OrdinalIgnoreCase))
             {
-                return ZNetScene.instance.GetPrefab("piece_dvergr_wall_lantern")
+                return ZNetScene.instance.GetPrefab("piece_walltorch")
+                    ?? ZNetScene.instance.GetPrefab("piece_brazierceiling01")
                     ?? ZNetScene.instance.GetPrefab("piece_dvergr_pole");
             }
 
-            if (prefabName.Equals("piece_dvergr_wall_lantern", StringComparison.OrdinalIgnoreCase))
+            if (prefabName.Equals("piece_brazier_ceiling01", StringComparison.OrdinalIgnoreCase))
             {
-                return ZNetScene.instance.GetPrefab("piece_dvergr_pole");
+                return ZNetScene.instance.GetPrefab("piece_brazierceiling01");
             }
 
             if (prefabName.Equals("stone_floor_2x2", StringComparison.OrdinalIgnoreCase))
@@ -4345,6 +4388,12 @@ namespace ValheimTTT.Arena
             {
                 return ZNetScene.instance.GetPrefab("wood_log_pole4")
                     ?? ZNetScene.instance.GetPrefab("wood_pole2");
+            }
+
+            if (prefabName.Equals("blackmarble_wall_4x2", StringComparison.OrdinalIgnoreCase))
+            {
+                return ZNetScene.instance.GetPrefab("blackmarble_2x2x2")
+                    ?? ZNetScene.instance.GetPrefab("stone_wall_4x2");
             }
 
             if (prefabName.Equals("blackmarble_2x2x2", StringComparison.OrdinalIgnoreCase))

@@ -291,8 +291,17 @@ namespace ValheimTTT.UI
 
         private static string _cachedVoiceStatusRaw = string.Empty;
         private static int _cachedVoicePort = -1;
+        private static string _cachedVoiceCalloutKey = string.Empty;
         private static string _cachedVoiceHeader = string.Empty;
         private static string _cachedVoiceHint = string.Empty;
+
+        private static string _cachedRoleCardBuyKey = string.Empty;
+        private static string _cachedRoleCardDisgKey = string.Empty;
+        private static string[]? _cachedRoleCardTwists;
+
+        private static string _cachedRitualsDragKey = string.Empty;
+        private static string _cachedRitualsBagKey = string.Empty;
+        private static string _cachedArenaRitualsText = string.Empty;
 
         private Vector2 _tab1Scroll;
         private Vector2 _tab2Scroll;
@@ -500,6 +509,15 @@ namespace ValheimTTT.UI
             _cachedProfileSelName = string.Empty;
             _cachedVoiceStatusRaw = string.Empty;
             _cachedVoicePort = -1;
+            _cachedVoiceCalloutKey = string.Empty;
+            _cachedVoiceHeader = string.Empty;
+            _cachedVoiceHint = string.Empty;
+            _cachedRoleCardBuyKey = string.Empty;
+            _cachedRoleCardDisgKey = string.Empty;
+            _cachedRoleCardTwists = null;
+            _cachedRitualsDragKey = string.Empty;
+            _cachedRitualsBagKey = string.Empty;
+            _cachedArenaRitualsText = string.Empty;
         }
 
         private static void RefreshArenaList()
@@ -1936,6 +1954,40 @@ namespace ValheimTTT.UI
 
         private void RenderRoleGuideTab()
         {
+            TttConfig? cfg = TttConfig.Instance;
+            string hostKey = cfg?.HostMenuKeyLabel ?? "F6";
+            string helpKey = cfg?.HelpKeyLabel ?? "F1";
+            string buyKey = cfg?.BuyMenuKeyLabel ?? "M";
+            string disgKey = cfg?.DisguiserKeyLabel ?? "B";
+            string calloutKey = cfg?.CalloutWheelKeyLabel ?? "Z";
+            string proxKey = cfg?.ProximityPttKeyLabel ?? "V";
+            string radioKey = cfg?.TraitorRadioPttKeyLabel ?? "Y";
+            string dragKey = cfg?.CorpseDragKeyLabel ?? "H";
+            string bagKey = cfg?.CorpseBagKeyLabel ?? "J";
+            string invKey = cfg?.InventoryKeyLabel ?? "I";
+
+            if (_cachedRoleCardTwists == null ||
+                !string.Equals(_cachedRoleCardBuyKey, buyKey, StringComparison.Ordinal) ||
+                !string.Equals(_cachedRoleCardDisgKey, disgKey, StringComparison.Ordinal))
+            {
+                _cachedRoleCardBuyKey = buyKey;
+                _cachedRoleCardDisgKey = disgKey;
+                _cachedRoleCardTwists = new string[RoleGuideCards.Length];
+                for (int c = 0; c < RoleGuideCards.Length; c++)
+                {
+                    _cachedRoleCardTwists[c] = FormatRoleCardSpecialTwist(RoleGuideCards[c].SpecialTwist, buyKey, disgKey);
+                }
+            }
+
+            if (string.IsNullOrEmpty(_cachedArenaRitualsText) ||
+                !string.Equals(_cachedRitualsDragKey, dragKey, StringComparison.Ordinal) ||
+                !string.Equals(_cachedRitualsBagKey, bagKey, StringComparison.Ordinal))
+            {
+                _cachedRitualsDragKey = dragKey;
+                _cachedRitualsBagKey = bagKey;
+                _cachedArenaRitualsText = BuildRoleGuideArenaRitualsText(dragKey, bagKey);
+            }
+
             _tab2Scroll = GUILayout.BeginScrollView(_tab2Scroll, LayoutOptions.ExpandHeightTrue);
 
             // Section A: Role Cards (2 columns)
@@ -1945,10 +1997,10 @@ namespace ValheimTTT.UI
             for (int i = 0; i < RoleGuideCards.Length; i += 2)
             {
                 GUILayout.BeginHorizontal();
-                DrawRoleCard(RoleGuideCards[i]);
+                DrawRoleCard(RoleGuideCards[i], _cachedRoleCardTwists[i]);
                 if (i + 1 < RoleGuideCards.Length)
                 {
-                    DrawRoleCard(RoleGuideCards[i + 1]);
+                    DrawRoleCard(RoleGuideCards[i + 1], _cachedRoleCardTwists[i + 1]);
                 }
                 else
                 {
@@ -1957,6 +2009,15 @@ namespace ValheimTTT.UI
                 GUILayout.EndHorizontal();
                 GUILayout.Space(4f);
             }
+
+            GUILayout.Space(8f);
+
+            // Section A2: Arena Rituals, Blood-Oath Tester & Corpse Forensics
+            GUILayout.BeginVertical(_sectionStyle);
+            GUILayout.Label("Arena Rituals, Blood-Oath Tester & Corpse Forensics", _sectionHeaderStyle);
+            GUILayout.Space(4f);
+            GUILayout.Label(_cachedArenaRitualsText, _smallStyle);
+            GUILayout.EndVertical();
 
             GUILayout.Space(8f);
 
@@ -1992,18 +2053,6 @@ namespace ValheimTTT.UI
             GUILayout.Label("Configured Controls & Keybinds", _sectionHeaderStyle);
             GUILayout.Space(4f);
 
-            TttConfig? cfg = TttConfig.Instance;
-            string hostKey = cfg?.HostMenuKeyLabel ?? "F6";
-            string helpKey = cfg?.HelpKeyLabel ?? "F1";
-            string buyKey = cfg?.BuyMenuKeyLabel ?? "M";
-            string disgKey = cfg?.DisguiserKeyLabel ?? "B";
-            string calloutKey = cfg?.CalloutWheelKeyLabel ?? "Z";
-            string proxKey = cfg?.ProximityPttKeyLabel ?? "V";
-            string radioKey = cfg?.TraitorRadioPttKeyLabel ?? "Y";
-            string dragKey = cfg?.CorpseDragKeyLabel ?? "H";
-            string bagKey = cfg?.CorpseBagKeyLabel ?? "J";
-            string invKey = cfg?.InventoryKeyLabel ?? "I";
-
             DrawKeybindPair($"[{hostKey}]", "Host Setup & Match Controls", $"[{helpKey}]", "Open Role Guide & Keybinds");
             DrawKeybindPair($"[{buyKey}]", "Traitor / Detective / Jackal Buy Menu", $"[{disgKey}]", "Toggle Disguiser / Hunter Cloak");
             DrawKeybindPair($"[Hold {calloutKey}]", "Quick-Callout Wheel (+Shift = Team Radio)", $"[{proxKey}]", "Proximity Voice Push-to-Talk");
@@ -2022,13 +2071,16 @@ namespace ValheimTTT.UI
             GUILayout.BeginVertical(_sectionStyle);
             int udpPort = cfg?.VoiceUdpPort.Value ?? 2458;
             string rawVoice = TttHudOverlay.CurrentVoiceStatus ?? string.Empty;
-            if (!string.Equals(_cachedVoiceStatusRaw, rawVoice, StringComparison.Ordinal) || _cachedVoicePort != udpPort)
+            if (!string.Equals(_cachedVoiceStatusRaw, rawVoice, StringComparison.Ordinal) ||
+                _cachedVoicePort != udpPort ||
+                !string.Equals(_cachedVoiceCalloutKey, calloutKey, StringComparison.Ordinal))
             {
                 _cachedVoiceStatusRaw = rawVoice;
                 _cachedVoicePort = udpPort;
+                _cachedVoiceCalloutKey = calloutKey;
                 string voiceColored = TttHudOverlay.FormatVoiceStatusDisplay(rawVoice);
                 _cachedVoiceHeader = $"Proximity Voice UDP Status: {voiceColored}   <color=#EADBC0>(UDP Port {udpPort})</color>";
-                _cachedVoiceHint = BuildVoiceTroubleshootingHint(rawVoice, udpPort);
+                _cachedVoiceHint = BuildVoiceTroubleshootingHint(rawVoice, udpPort, calloutKey);
             }
             GUILayout.Label(_cachedVoiceHeader, _sectionHeaderStyle);
             GUILayout.Label(_cachedVoiceHint, _smallStyle);
@@ -2045,12 +2097,37 @@ namespace ValheimTTT.UI
             }
         }
 
-        private void DrawRoleCard(RoleCardInfo card)
+        internal static string FormatRoleCardSpecialTwist(string rawTwist, string buyKey, string disgKey)
+        {
+            if (string.IsNullOrEmpty(rawTwist))
+            {
+                return string.Empty;
+            }
+
+            string buy = string.IsNullOrWhiteSpace(buyKey) ? "M" : buyKey;
+            string disg = string.IsNullOrWhiteSpace(disgKey) ? "B" : disgKey;
+            return rawTwist
+                .Replace("[Shop]", $"[{buy}] Armory")
+                .Replace("[Disguiser key]", $"[{disg}]");
+        }
+
+        internal static string BuildRoleGuideArenaRitualsText(string dragKey, string bagKey)
+        {
+            string drag = string.IsNullOrWhiteSpace(dragKey) ? "H" : dragKey;
+            string bag = string.IsNullOrWhiteSpace(bagKey) ? "J" : bagKey;
+
+            return
+                "<color=#FF8866><b>• Blood-Oath Runestone (Traitor Tester)</b></color> — Step into the runic ring (1 Viking) and press <color=#FFE082><b>[E]</b></color> on the Blood-Oath Runestone — <color=#4DA6FF><b>Sapphire Blue = Innocent</b></color>, <color=#FF4C4C><b>Crimson Red = Traitor</b></color> (beware Traitor sabotage!).\n" +
+                "<color=#FFD24C><b>• Runic Diviner (Detective Astrolabe)</b></color> — Press <color=#FFE082><b>[E]</b></color> on the brass astrolabe in blueprint tester chambers to attune and sense the compass direction & distance to the nearest unsearched corpse (15s cooldown).\n" +
+                $"<color=#66E0FF><b>• Corpse Inspection ([E] Kneel)</b></color> — Kneel beside a fallen Viking with <color=#FFE082><b>[E]</b></color> to confirm their role & cause of death; <color=#FFE082><b>[LeftAlt+E]</b></color> covert search (Traitors/Spectators), <color=#FFE082><b>[Hold {drag}]</b></color> drag body, <color=#FFE082><b>[{bag}]</b></color> bag/dump corpse.";
+        }
+
+        private void DrawRoleCard(RoleCardInfo card, string formattedTwist)
         {
             GUILayout.BeginVertical(_cardStyle, LayoutOptions.Width420);
             GUILayout.Label($"<color={card.HexColor}><b>{card.Title}</b></color>   <color=#EADBC0>[{card.ScopeTag}]</color>", _bodyStyle);
             GUILayout.Label($"<color=#FFFDF7><b>Win:</b></color> {card.WinCondition}", _smallStyle);
-            GUILayout.Label($"<color=#FFFDF7><b>Twist:</b></color> {card.SpecialTwist}", _smallStyle);
+            GUILayout.Label($"<color=#FFFDF7><b>Twist:</b></color> {formattedTwist}", _smallStyle);
             GUILayout.EndVertical();
         }
 
@@ -2062,12 +2139,19 @@ namespace ValheimTTT.UI
             GUILayout.EndHorizontal();
         }
 
-        private static string BuildVoiceTroubleshootingHint(string rawStatus, int udpPort)
+        internal static string BuildVoiceTroubleshootingHint(string rawStatus, int udpPort)
         {
+            string calloutKey = TttConfig.Instance?.CalloutWheelKeyLabel ?? "Z";
+            return BuildVoiceTroubleshootingHint(rawStatus, udpPort, calloutKey);
+        }
+
+        internal static string BuildVoiceTroubleshootingHint(string rawStatus, int udpPort, string calloutKeyLabel)
+        {
+            string calloutKey = string.IsNullOrWhiteSpace(calloutKeyLabel) ? "Z" : calloutKeyLabel;
             string upper = (rawStatus ?? string.Empty).ToUpperInvariant();
             if (upper.Contains("NO MIC"))
             {
-                return "Tip: No microphone detected by Unity. You can still hear proximity voice and use Quick-Callouts [Z]; grant OS microphone permission and restart if you want to speak.";
+                return $"Tip: No microphone detected by Unity. You can still hear proximity voice and use Quick-Callouts [{calloutKey}]; grant OS microphone permission and restart if you want to speak.";
             }
 
             if (upper.Contains("BLOCKED") || upper.Contains("UNREACHABLE") || upper.Contains("FAILED") || upper.Contains("OFFLINE"))
@@ -2077,7 +2161,7 @@ namespace ValheimTTT.UI
 
             if (upper.Contains("HANDSHAK") || upper.Contains("CONNECTING"))
             {
-                return $"Tip: Handshaking with voice server on UDP {udpPort}. If this persists for >5s, check UDP {udpPort} port forwarding or use [Z] Quick-Callouts.";
+                return $"Tip: Handshaking with voice server on UDP {udpPort}. If this persists for >5s, check UDP {udpPort} port forwarding or use [{calloutKey}] Quick-Callouts.";
             }
 
             return $"Tip: Spatial 3D proximity voice is active over UDP {udpPort}. Hold Proximity PTT to talk nearby, or Team Radio PTT as Traitor/Infected.";
