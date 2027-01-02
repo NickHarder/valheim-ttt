@@ -394,6 +394,8 @@ namespace ValheimTTT.Server
         public TrapAndTesterController TrapController => _trapController;
 
         internal bool SuppressNetworkCalls { get; set; }
+        internal TttBotManager? BotManagerOverrideForTest { get; set; }
+        private TttBotManager ActiveBotManager => BotManagerOverrideForTest ?? TttBotManager.Instance;
         internal bool CanSendNetwork => !SuppressNetworkCalls && IsValheimAssemblyAvailable();
         internal float SimulatedWorldTime { get; set; }
         internal Func<double>? RoleRngOverrideForTest { get; set; }
@@ -566,7 +568,7 @@ namespace ValheimTTT.Server
                 ActiveGameMode = ActiveGameMode,
                 ActiveMutator = ActiveMutators,
                 ActiveArenaName = string.IsNullOrWhiteSpace(Settings.ActiveArenaName) ? "FjordKeep" : Settings.ActiveArenaName.Trim(),
-                BotCount = TttBotManager.Instance.ActiveRegularBotCount,
+                BotCount = ActiveBotManager.ActiveRegularBotCount,
                 RoundPaused = IsPaused,
                 TraitorRatio = Settings.TraitorRatio,
                 TraitorStartingCredits = Settings.TraitorStartingCredits,
@@ -702,7 +704,7 @@ namespace ValheimTTT.Server
             SyncConnectedPeersAndPositionsSafe(
                 syncPeerDirectory: shouldSyncPeerDirectory,
                 checkSyntheticUpgrades: checkSyntheticUpgrades);
-            TttBotManager.Instance.Tick(clampedDt, this);
+            ActiveBotManager.Tick(clampedDt, this);
             TickCore(clampedDt, GetWorldTime());
         }
 
@@ -1955,7 +1957,7 @@ namespace ValheimTTT.Server
                 CancelRavenScoutIfActive(victim.SteamId);
                 if (victim.IsBot)
                 {
-                    TttBotManager.Instance.OnBotDamaged(victim.SteamId);
+                    ActiveBotManager.OnBotDamaged(victim.SteamId);
                 }
 
                 if (killerSteamId != 0UL && killerSteamId != victimSteamId)
@@ -2049,7 +2051,7 @@ namespace ValheimTTT.Server
             {
                 victim.IsAlive = false;
                 victim.ShadowHp = 0f;
-                TttBotManager.Instance.OnBotKilled(victimSteamId);
+                ActiveBotManager.OnBotKilled(victimSteamId);
                 return;
             }
 
@@ -2176,7 +2178,11 @@ namespace ValheimTTT.Server
 
             if (victim.IsBot)
             {
-                TttBotManager.Instance.OnBotKilled(victimSteamId);
+                ActiveBotManager.OnBotKilled(victimSteamId);
+            }
+            else
+            {
+                ActiveBotManager.OnPlayerOrBotDied(victimSteamId);
             }
 
             OnPlayerSilentKilled?.Invoke(victimSteamId);
@@ -2928,7 +2934,7 @@ namespace ValheimTTT.Server
             _trapController.ClearButtonsForAllPeers(_sessions.Values, !CanSendNetwork);
             BroadcastPhantomHaunts();
             BroadcastModeAuraSync();
-            TttBotManager.Instance.OnRoundResetToLiving(this);
+            ActiveBotManager.OnRoundResetToLiving(this);
 
             if (!suppressArenaEnsure && Settings.Enabled)
             {
@@ -3058,7 +3064,7 @@ namespace ValheimTTT.Server
             }
 
             OnPrepStarted?.Invoke(CurrentRoundId);
-            TttBotManager.Instance.OnRoundResetToLiving(this);
+            ActiveBotManager.OnRoundResetToLiving(this);
             BroadcastTailoredRoundStates();
             BroadcastTailoredRosters();
             _ = now;
@@ -4261,7 +4267,7 @@ namespace ValheimTTT.Server
                 if (chamberSubject != null)
                 {
                     bool isTraitorRed = (chamberSubject.Role == TttRole.Traitor) ^ wasSabotaged;
-                    TttBotManager.Instance.RecordTesterResult(chamberSubject.SteamId, isTraitorRed, tx, ty, tz, this);
+                    ActiveBotManager.RecordTesterResult(chamberSubject.SteamId, isTraitorRed, tx, ty, tz, this);
                 }
                 return;
             }
@@ -4309,7 +4315,8 @@ namespace ValheimTTT.Server
                 return null;
             }
 
-            const float radiusSq = 3.5f * 3.5f;
+            float scanRadius = _trapController.GetTesterScanRadius(testerId);
+            float radiusSq = scanRadius * scanRadius;
             PlayerSessionState? subject = null;
             int count = 0;
             foreach (PlayerSessionState s in _sessions.Values)
@@ -4579,7 +4586,7 @@ namespace ValheimTTT.Server
 
             if (!useTeamRadio && sender.Role == TttRole.Detective)
             {
-                TttBotManager.Instance.RecordDetectiveCallout(senderSteamId, cleanTarget, calloutId, this);
+                ActiveBotManager.RecordDetectiveCallout(senderSteamId, cleanTarget, calloutId, this);
             }
 
             var pkt = new QuickCalloutPacket
@@ -4670,7 +4677,7 @@ namespace ValheimTTT.Server
                 _hasPrePartyHubSnapshot = false;
             }
 
-            TttBotManager.Instance.ClearBots(this);
+            ActiveBotManager.ClearBots(this);
             Settings.Enabled = false;
             TttSessionGate.DeactivateServerSession();
             TransitionToWait(suppressArenaEnsure: true);
@@ -4788,13 +4795,13 @@ namespace ValheimTTT.Server
 
             if (requestedBots > 0)
             {
-                TttBotManager.Instance.SpawnBots(requestedBots, this);
+                ActiveBotManager.SpawnBots(requestedBots, this);
             }
 
             if (_sessions.Count < 2)
             {
                 int autoBots = Math.Max(2 - _sessions.Count, 3);
-                TttBotManager.Instance.SpawnBots(autoBots, this);
+                ActiveBotManager.SpawnBots(autoBots, this);
             }
 
             MarkConfigDirty();
@@ -5208,7 +5215,7 @@ namespace ValheimTTT.Server
                         ClearPhantomHauntForVictim(meta.VictimSteamId, "Corpse Disposed into Void");
                         OnServerCorpseRemoved?.Invoke(corpseUid);
                         OnServerViolentOrCorpseAction?.Invoke(prevX, prevY, prevZ, "Corpse Disposed");
-                        TttBotManager.Instance.RecordCorpseTampering(steamId, prevX, prevY, prevZ, this);
+                        ActiveBotManager.RecordCorpseTampering(steamId, prevX, prevY, prevZ, this);
                         if (CanSendNetwork)
                         {
                             SendCorpseBurnedAllSafe(corpseUid);
@@ -5262,7 +5269,7 @@ namespace ValheimTTT.Server
                     s.BaggedCorpseUid = corpseUid;
                     OnServerCorpseRemoved?.Invoke(corpseUid);
                     OnServerViolentOrCorpseAction?.Invoke(meta.PosX, meta.PosY, meta.PosZ, "Corpse Bagged");
-                    TttBotManager.Instance.RecordCorpseTampering(steamId, meta.PosX, meta.PosY, meta.PosZ, this);
+                    ActiveBotManager.RecordCorpseTampering(steamId, meta.PosX, meta.PosY, meta.PosZ, this);
                     if (hadTrap)
                     {
                         SendTraitorHazardHintsToTraitors();
@@ -5333,7 +5340,7 @@ namespace ValheimTTT.Server
                     _trappedCorpses[corpseUid] = steamId;
                     SendTraitorHazardHintsToTraitors();
                     OnServerViolentOrCorpseAction?.Invoke(meta.PosX, meta.PosY, meta.PosZ, "Corpse Mined");
-                    TttBotManager.Instance.RecordCorpseTampering(steamId, meta.PosX, meta.PosY, meta.PosZ, this);
+                    ActiveBotManager.RecordCorpseTampering(steamId, meta.PosX, meta.PosY, meta.PosZ, this);
                     break;
                 }
 
@@ -5363,7 +5370,7 @@ namespace ValheimTTT.Server
 
                     OnServerCorpseRemoved?.Invoke(corpseUid);
                     OnServerViolentOrCorpseAction?.Invoke(meta.PosX, meta.PosY, meta.PosZ, "Corpse Burned");
-                    TttBotManager.Instance.RecordCorpseTampering(steamId, meta.PosX, meta.PosY, meta.PosZ, this);
+                    ActiveBotManager.RecordCorpseTampering(steamId, meta.PosX, meta.PosY, meta.PosZ, this);
                     TryIgniteTarAtFireLocation(steamId, meta.PosX, meta.PosY, meta.PosZ, FireBombRadiusMeters, GetWorldTime());
                     if (CanSendNetwork)
                     {
@@ -7073,7 +7080,7 @@ namespace ValheimTTT.Server
 
             if (session.IsBot)
             {
-                TttBotManager.Instance.OnBotRevived(steamId, spawnX, spawnY, spawnZ);
+                ActiveBotManager.OnBotRevived(steamId, spawnX, spawnY, spawnZ);
             }
             else if (CanSendNetwork && session.PeerId != 0L)
             {
@@ -7657,12 +7664,12 @@ namespace ValheimTTT.Server
 
                     if ((ActiveMutators & RoundMutator.DraugrValkyriePact) == 0)
                     {
-                        TttBotManager.Instance.DespawnAllDraugrThralls(this);
+                        ActiveBotManager.DespawnAllDraugrThralls(this);
                     }
                 }
                 else if ((ActiveMutators & RoundMutator.DraugrValkyriePact) == 0)
                 {
-                    TttBotManager.Instance.DespawnAllDraugrThralls(this);
+                    ActiveBotManager.DespawnAllDraugrThralls(this);
                 }
 
                 if (CanSendNetwork)
@@ -8993,7 +9000,7 @@ namespace ValheimTTT.Server
             }
 
             int maxThralls = Math.Max(0, TttBalanceConfig.Current.DraugrMaxThralls);
-            if (maxThralls <= 0 || TttBotManager.Instance.ActiveDraugrThrallCount >= maxThralls)
+            if (maxThralls <= 0 || ActiveBotManager.ActiveDraugrThrallCount >= maxThralls)
             {
                 return;
             }
@@ -9010,7 +9017,7 @@ namespace ValheimTTT.Server
 
             for (int i = 0; i < _corpseRiseScratch.Count; i++)
             {
-                if (TttBotManager.Instance.ActiveDraugrThrallCount >= maxThralls)
+                if (ActiveBotManager.ActiveDraugrThrallCount >= maxThralls)
                 {
                     break;
                 }
@@ -9021,7 +9028,7 @@ namespace ValheimTTT.Server
                     continue;
                 }
 
-                if (!TttBotManager.Instance.SpawnDraugrThrallFromCorpse(uid, meta.PosX, meta.PosY, meta.PosZ, this))
+                if (!ActiveBotManager.SpawnDraugrThrallFromCorpse(uid, meta.PosX, meta.PosY, meta.PosZ, this))
                 {
                     break;
                 }

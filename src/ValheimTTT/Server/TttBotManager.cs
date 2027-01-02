@@ -186,27 +186,52 @@ namespace ValheimTTT.Server
 
         public int FindNearestNode(float x, float y, float z)
         {
+            return FindNearestNode(x, y, z, edgeValidator: null);
+        }
+
+        public int FindNearestNode(
+            float x,
+            float y,
+            float z,
+            Func<float, float, float, float, float, float, bool>? edgeValidator)
+        {
             if (_nodes.Count == 0)
             {
                 return -1;
             }
 
-            int best = 0;
-            float bestDistSq = float.MaxValue;
+            int bestReachable = -1;
+            float bestReachableDistSq = float.MaxValue;
+            int bestAny = 0;
+            float bestAnyDistSq = float.MaxValue;
+
             for (int i = 0; i < _nodes.Count; i++)
             {
-                float dx = _nodes[i].X - x;
-                float dy = _nodes[i].Y - y;
-                float dz = _nodes[i].Z - z;
-                float dSq = dx * dx + dy * dy + dz * dz;
-                if (dSq < bestDistSq)
+                float nx = _nodes[i].X;
+                float ny = _nodes[i].Y;
+                float nz = _nodes[i].Z;
+                float dx = nx - x;
+                float dy = ny - y;
+                float dz = nz - z;
+                float verticalWeight = Math.Abs(dy) > 2.0f ? 4.0f : 1.0f;
+                float dSq = dx * dx + dy * dy * verticalWeight + dz * dz;
+
+                if (dSq < bestAnyDistSq)
                 {
-                    bestDistSq = dSq;
-                    best = i;
+                    bestAnyDistSq = dSq;
+                    bestAny = i;
+                }
+
+                if (edgeValidator != null &&
+                    dSq < bestReachableDistSq &&
+                    edgeValidator(x, y, z, nx, ny, nz))
+                {
+                    bestReachableDistSq = dSq;
+                    bestReachable = i;
                 }
             }
 
-            return best;
+            return bestReachable >= 0 ? bestReachable : bestAny;
         }
 
         public List<int> FindPath(int startIndex, int goalIndex)
@@ -734,6 +759,10 @@ namespace ValheimTTT.Server
             public float NextCalloutAllowedTime;
             public float NextGadgetCheckTime;
             public ulong DnaPursuitTargetSteamId;
+            public int DnaSampledCorpseUid;
+            public float DnaPursuitExpireTime;
+            public readonly Dictionary<ulong, float> WitnessedDamageTimeByVictim = new Dictionary<ulong, float>();
+            public readonly HashSet<int> SampledCorpseUids = new HashSet<int>();
             public bool HasPoisonedMeadThisRound;
             public bool LastAttackWasRanged;
             public string ActiveVisualWeaponPrefab = string.Empty;
@@ -764,11 +793,19 @@ namespace ValheimTTT.Server
         private readonly List<(float x, float y, float z)> _waypointScratch = new List<(float, float, float)>(32);
         private readonly BotWaypointGraph _waypointGraph = new BotWaypointGraph();
         private readonly TttBotSuspicionEngine _suspicionEngine = new TttBotSuspicionEngine();
+        private readonly HashSet<ulong> _evidencedHostileTargetsThisRound = new HashSet<ulong>();
+        private BotBlueprintNavigationIndex? _blueprintNavIndex;
+        private ArenaDefinition? _blueprintNavSourceArena;
+        private float _blueprintNavOriginX;
+        private float _blueprintNavOriginY;
+        private float _blueprintNavOriginZ;
+        private string _waypointGraphArenaKey = string.Empty;
         private float _botSyncAccum;
         private int _nextDraugrThrallSeq;
         private bool _rpcSubscribed;
 
         public TttBotSuspicionEngine SuspicionEngine => _suspicionEngine;
+        public BotBlueprintNavigationIndex? ActiveBlueprintNavIndex => _blueprintNavIndex;
         public int ActiveBotCount => _bots.Count;
         public int ActiveRegularBotCount
         {
@@ -845,7 +882,7 @@ namespace ValheimTTT.Server
 
             List<(float x, float y, float z)> waypoints = CollectWaypoints(fsm, customWaypoints: null);
             bool canSpawnUnityAvatars = !fsm.SuppressNetworkCalls && CanSpawnUnityAvatarsSafe();
-            BuildWaypointGraphForArena(waypoints, validatePhysics: canSpawnUnityAvatars);
+            BuildWaypointGraphForArena(waypoints, validatePhysics: canSpawnUnityAvatars, fsm);
 
             for (int i = 1; i <= clamped; i++)
             {
@@ -1001,6 +1038,8 @@ namespace ValheimTTT.Server
             _bots.Clear();
             _botOrder.Clear();
             _suspicionEngine.Reset();
+            _evidencedHostileTargetsThisRound.Clear();
+            _waypointGraphArenaKey = string.Empty;
             _nextDraugrThrallSeq = 0;
             _botSyncAccum = 0f;
 
@@ -1027,6 +1066,8 @@ namespace ValheimTTT.Server
             _bots.Clear();
             _botOrder.Clear();
             _suspicionEngine.Reset();
+            _evidencedHostileTargetsThisRound.Clear();
+            _waypointGraphArenaKey = string.Empty;
             _nextDraugrThrallSeq = 0;
             _botSyncAccum = 0f;
         }
@@ -1042,8 +1083,50 @@ namespace ValheimTTT.Server
             TickInternal(dt, fsm, customWaypoints: null);
         }
 
+        public void OnPlayerOrBotDied(ulong steamId)
+        {
+            if (steamId == 0UL)
+            {
+                return;
+            }
+
+            // Remember targets that were already confirmed hostile by observable evidence before clearing
+            // their suspicion entries so bystander bots never misclassify the legitimate kill as RDM.
+            if (_suspicionEngine.HasAnyConfirmedObserver(steamId))
+            {
+                _evidencedHostileTargetsThisRound.Add(steamId);
+            }
+
+            _suspicionEngine.ClearCandidate(steamId);
+            _suspicionEngine.ClearObserver(steamId);
+
+            foreach (BotAgentState agent in _bots.Values)
+            {
+                if (agent.PursuitTargetSteamId == steamId)
+                {
+                    agent.PursuitTargetSteamId = 0UL;
+                    agent.PursuitPathQueue.Clear();
+                }
+
+                if (agent.DnaPursuitTargetSteamId == steamId)
+                {
+                    agent.DnaPursuitTargetSteamId = 0UL;
+                    agent.DnaSampledCorpseUid = 0;
+                    agent.DnaPursuitExpireTime = 0f;
+                }
+
+                if (agent.WitnessedHostileSteamId == steamId)
+                {
+                    agent.WitnessedHostileSteamId = 0UL;
+                    agent.WitnessedHostileExpireTime = 0f;
+                }
+            }
+        }
+
         public void OnBotKilled(ulong botSteamId)
         {
+            OnPlayerOrBotDied(botSteamId);
+
             if (_avatars.ContainsKey(botSteamId) && RoundStateMachine.IsValheimAssemblyAvailable())
             {
                 SetAvatarActiveSafe(botSteamId, active: false);
@@ -1068,6 +1151,17 @@ namespace ValheimTTT.Server
             agent.PosZ = z;
             agent.WaitTimer = 0.5f;
             agent.PathQueue.Clear();
+            agent.PursuitPathQueue.Clear();
+            agent.PursuitTargetSteamId = 0UL;
+            agent.NextPursuitRepathTime = 0f;
+            agent.WitnessedHostileSteamId = 0UL;
+            agent.WitnessedHostileExpireTime = 0f;
+            agent.DnaPursuitTargetSteamId = 0UL;
+            agent.DnaSampledCorpseUid = 0;
+            agent.DnaPursuitExpireTime = 0f;
+            agent.WitnessedDamageTimeByVictim.Clear();
+            agent.ActiveVisualWeaponPrefab = string.Empty;
+            agent.MeleeWeaponHoldUntilTime = 0f;
             ResetGroundedNavState(agent);
 
             RoundStateMachine fsm = RoundStateMachine.Instance;
@@ -1087,6 +1181,7 @@ namespace ValheimTTT.Server
             RoundStateMachine fsm = ownerFsm ?? RoundStateMachine.Instance;
             bool removedAnyThrall = RemoveAllDraugrThralls(fsm);
             _suspicionEngine.Reset();
+            _evidencedHostileTargetsThisRound.Clear();
 
             if (_bots.Count == 0)
             {
@@ -1099,7 +1194,7 @@ namespace ValheimTTT.Server
 
             List<(float x, float y, float z)> waypoints = CollectWaypoints(fsm, customWaypoints: null);
             bool canUseUnity = !fsm.SuppressNetworkCalls && CanSpawnUnityAvatarsSafe();
-            BuildWaypointGraphForArena(waypoints, validatePhysics: canUseUnity);
+            BuildWaypointGraphForArena(waypoints, validatePhysics: canUseUnity, fsm);
 
             for (int i = 0; i < _botOrder.Count; i++)
             {
@@ -1117,6 +1212,9 @@ namespace ValheimTTT.Server
                 agent.AttackCooldown = 0f;
                 agent.HeadingToTester = false;
                 agent.PathQueue.Clear();
+                agent.PursuitPathQueue.Clear();
+                agent.PursuitTargetSteamId = 0UL;
+                agent.NextPursuitRepathTime = 0f;
                 agent.WitnessedHostileSteamId = 0UL;
                 agent.WitnessedHostileExpireTime = 0f;
                 agent.VerticalVelocity = 0f;
@@ -1124,8 +1222,14 @@ namespace ValheimTTT.Server
                 agent.NextCalloutAllowedTime = 0f;
                 agent.NextGadgetCheckTime = 0f;
                 agent.DnaPursuitTargetSteamId = 0UL;
+                agent.DnaSampledCorpseUid = 0;
+                agent.DnaPursuitExpireTime = 0f;
+                agent.WitnessedDamageTimeByVictim.Clear();
+                agent.SampledCorpseUids.Clear();
                 agent.HasPoisonedMeadThisRound = false;
                 agent.LastAttackWasRanged = false;
+                agent.ActiveVisualWeaponPrefab = string.Empty;
+                agent.MeleeWeaponHoldUntilTime = 0f;
                 agent.EmoteCode = EmoteNone;
                 agent.EmoteUntilTime = 0f;
                 agent.NextAmbientEmoteTime = 0f;
@@ -1259,7 +1363,8 @@ namespace ValheimTTT.Server
 
         public static float GetEffectiveVisionRange(RoundStateMachine? fsm)
         {
-            return fsm != null && fsm.ActiveEclipseRemainingSeconds > 0f
+            return fsm != null &&
+                   (fsm.ActiveEclipseRemainingSeconds > 0f || fsm.ActiveRavenFogRemainingSeconds > 0f)
                 ? EclipseVisionRangeMeters
                 : WitnessSightRangeMeters;
         }
@@ -1287,7 +1392,10 @@ namespace ValheimTTT.Server
             float posZ,
             RoundStateMachine? ownerFsm = null)
         {
-            if (attackerSteamId == 0UL || attackerSteamId == victimSteamId)
+            if (attackerSteamId == 0UL ||
+                attackerSteamId == victimSteamId ||
+                IsDraugrThrallSteamId(attackerSteamId) ||
+                IsDraugrThrallSteamId(victimSteamId))
             {
                 return;
             }
@@ -1300,6 +1408,35 @@ namespace ValheimTTT.Server
             }
 
             float now = GetCurrentWorldTime(fsm);
+            bool attackerIsPublicDetective = false;
+            bool attackerActingInSelfDefense = false;
+            bool attackerEngagingEvidencedHostile =
+                _suspicionEngine.IsConfirmedHostile(attackerSteamId, victimSteamId) ||
+                _evidencedHostileTargetsThisRound.Contains(victimSteamId);
+            if (attackerEngagingEvidencedHostile)
+            {
+                _evidencedHostileTargetsThisRound.Add(victimSteamId);
+            }
+
+            if (fsm.TryGetSession(attackerSteamId, out PlayerSessionState attackerSession))
+            {
+                if (!attackerSession.IsAlive)
+                {
+                    return;
+                }
+
+                attackerIsPublicDetective = attackerSession.Role == TttRole.Detective;
+                bool victimHitByAttackerEarlier =
+                    fsm.TryGetSession(victimSteamId, out PlayerSessionState victimSession) &&
+                    victimSession.LastDamagedBySteamId == attackerSteamId &&
+                    victimSession.LastDamagedWorldTime < attackerSession.LastDamagedWorldTime - 0.0001f &&
+                    (attackerSession.LastDamagedWorldTime - victimSession.LastDamagedWorldTime) <= 18.0f;
+                attackerActingInSelfDefense =
+                    !victimHitByAttackerEarlier &&
+                    attackerSession.LastDamagedBySteamId == victimSteamId &&
+                    (now - attackerSession.LastDamagedWorldTime) <= 18.0f;
+            }
+
             float visionRange = GetEffectiveVisionRange(fsm);
             float sightRangeSq = visionRange * visionRange;
             bool checkUnityLos = !fsm.SuppressNetworkCalls && CanSpawnUnityAvatarsSafe();
@@ -1321,24 +1458,37 @@ namespace ValheimTTT.Server
 
                 if (botSid == victimSteamId)
                 {
-                    _suspicionEngine.RecordSelfDefense(botSid, attackerSteamId);
-                    agent.WitnessedHostileSteamId = attackerSteamId;
-                    agent.WitnessedHostileExpireTime = now + 18.0f;
+                    agent.WitnessedDamageTimeByVictim[victimSteamId] = now;
+                    if (!attackerIsPublicDetective && !attackerEngagingEvidencedHostile)
+                    {
+                        _suspicionEngine.RecordSelfDefense(botSid, attackerSteamId);
+                        agent.WitnessedHostileSteamId = attackerSteamId;
+                        agent.WitnessedHostileExpireTime = now + 18.0f;
+                    }
                     continue;
                 }
 
-                // Do not penalize an ally for firing back at someone this bot already confirmed hostile.
-                if (_suspicionEngine.IsConfirmedHostile(botSid, victimSteamId))
+                // Never mark a publicly confirmed Detective, a self-defending ally, or an ally engaging an
+                // already-evidenced hostile as the aggressor (prevents Innocent cross-fire civil-war cascades).
+                if (attackerIsPublicDetective ||
+                    attackerActingInSelfDefense ||
+                    attackerEngagingEvidencedHostile ||
+                    _suspicionEngine.IsConfirmedHostile(botSid, victimSteamId))
                 {
+                    agent.WitnessedDamageTimeByVictim[victimSteamId] = now;
                     continue;
                 }
 
-                float dx = agent.PosX - posX;
-                float dy = agent.PosY - posY;
-                float dz = agent.PosZ - posZ;
+                float bx = botSession.LastX;
+                float by = botSession.LastY;
+                float bz = botSession.LastZ;
+                float dx = bx - posX;
+                float dy = by - posY;
+                float dz = bz - posZ;
                 if ((dx * dx + dy * dy + dz * dz) <= sightRangeSq &&
-                    (!checkUnityLos || HasLineOfSightSafe(agent.PosX, agent.PosY + 1.5f, agent.PosZ, posX, posY + 1.2f, posZ)))
+                    (!checkUnityLos || HasLineOfSightSafe(bx, by + 1.5f, bz, posX, posY + 1.2f, posZ)))
                 {
+                    agent.WitnessedDamageTimeByVictim[victimSteamId] = now;
                     _suspicionEngine.RecordWitnessedAttack(botSid, attackerSteamId);
                     agent.WitnessedHostileSteamId = attackerSteamId;
                     agent.WitnessedHostileExpireTime = now + 18.0f;
@@ -1385,11 +1535,14 @@ namespace ValheimTTT.Server
                     continue;
                 }
 
-                float dx = agent.PosX - posX;
-                float dy = agent.PosY - posY;
-                float dz = agent.PosZ - posZ;
+                float bx = botSession.LastX;
+                float by = botSession.LastY;
+                float bz = botSession.LastZ;
+                float dx = bx - posX;
+                float dy = by - posY;
+                float dz = bz - posZ;
                 if ((dx * dx + dy * dy + dz * dz) <= sightRangeSq &&
-                    (!checkUnityLos || HasLineOfSightSafe(agent.PosX, agent.PosY + 1.5f, agent.PosZ, posX, posY + 0.8f, posZ)))
+                    (!checkUnityLos || HasLineOfSightSafe(bx, by + 1.5f, bz, posX, posY + 0.8f, posZ)))
                 {
                     _suspicionEngine.RecordCorpseTampering(botSid, suspectSteamId);
                     agent.WitnessedHostileSteamId = suspectSteamId;
@@ -1441,9 +1594,9 @@ namespace ValheimTTT.Server
                     continue;
                 }
 
-                float dx = agent.PosX - testerX;
-                float dy = agent.PosY - testerY;
-                float dz = agent.PosZ - testerZ;
+                float dx = botSession.LastX - testerX;
+                float dy = botSession.LastY - testerY;
+                float dz = botSession.LastZ - testerZ;
                 if ((dx * dx + dy * dy + dz * dz) > testerWitnessRangeSq)
                 {
                     continue;
@@ -1900,9 +2053,16 @@ namespace ValheimTTT.Server
             float now = GetCurrentWorldTime(fsm);
             List<(float x, float y, float z)> waypoints = CollectWaypoints(fsm, customWaypoints);
             bool canSyncUnity = !fsm.SuppressNetworkCalls && CanSpawnUnityAvatarsSafe();
-            if (_waypointGraph.NodeCount == 0 || customWaypoints != null)
+            BotBlueprintNavigationIndex? blueprintNav = customWaypoints == null ? GetActiveBlueprintNavIndex(fsm) : null;
+            string expectedArenaKey = customWaypoints != null
+                ? "__custom__"
+                : $"{fsm.Settings.ActiveArenaName}|{fsm.Settings.ArenaCenterX:F1}|{fsm.Settings.ArenaElevationY:F1}|{fsm.Settings.ArenaCenterZ:F1}|{fsm.ActiveArenaDefinition?.Pieces.Count ?? 0}";
+            if (_waypointGraph.NodeCount == 0 ||
+                customWaypoints != null ||
+                !string.Equals(_waypointGraphArenaKey, expectedArenaKey, StringComparison.OrdinalIgnoreCase))
             {
-                BuildWaypointGraphForArena(waypoints, validatePhysics: canSyncUnity && customWaypoints == null);
+                BuildWaypointGraphForArena(waypoints, validatePhysics: canSyncUnity && customWaypoints == null, fsm);
+                _waypointGraphArenaKey = expectedArenaKey;
             }
 
             bool isActivePhase = fsm.CurrentPhase == RoundPhase.Active;
@@ -1920,6 +2080,57 @@ namespace ValheimTTT.Server
                 (isActivePhase && fsm.ActiveGameMode == TttGameMode.Murder)
                     ? MurderShardPositionsProvider?.Invoke()
                     : null;
+
+            bool isClassicFamily = fsm.ActiveGameMode == TttGameMode.ClassicTtt ||
+                                   fsm.ActiveGameMode == TttGameMode.JackalHunt;
+
+            // Pass 1: Sync external teleports/repositions for all living bots first so cross-bot
+            // perception (testers, witnesses, contraband) always evaluates authoritative positions.
+            for (int i = 0; i < _botOrder.Count; i++)
+            {
+                ulong sid = _botOrder[i];
+                if (!_bots.TryGetValue(sid, out BotAgentState? syncAgent) ||
+                    !fsm.TryGetSession(sid, out PlayerSessionState syncSession) ||
+                    !syncSession.IsAlive)
+                {
+                    continue;
+                }
+
+                float extDx = syncSession.LastX - syncAgent.PosX;
+                float extDy = syncSession.LastY - syncAgent.PosY;
+                float extDz = syncSession.LastZ - syncAgent.PosZ;
+                if ((extDx * extDx + extDy * extDy + extDz * extDz) > 0.25f)
+                {
+                    syncAgent.PosX = syncSession.LastX;
+                    syncAgent.PosY = syncSession.LastY;
+                    syncAgent.PosZ = syncSession.LastZ;
+                    syncAgent.VerticalVelocity = 0f;
+                    syncAgent.IsFalling = false;
+                    syncAgent.PathQueue.Clear();
+                    ResetGroundedNavState(syncAgent);
+                }
+            }
+
+            // Pass 2: Run simultaneous witness & contraband perception before any bot executes
+            // combat retaliation in this tick so bot order never masks start-of-tick damage events.
+            if (isActivePhase && isClassicFamily)
+            {
+                for (int i = 0; i < _botOrder.Count; i++)
+                {
+                    ulong sid = _botOrder[i];
+                    if (!_bots.TryGetValue(sid, out BotAgentState? percAgent) ||
+                        percAgent.IsDraugrThrall ||
+                        !fsm.TryGetSession(sid, out PlayerSessionState percSession) ||
+                        !percSession.IsAlive ||
+                        !percSession.Role.IsInnocentTeam())
+                    {
+                        continue;
+                    }
+
+                    RefreshWitnessedHostile(fsm, percSession, percAgent, now, effectiveVisionRange, canSyncUnity);
+                    ScanVisibleContraband(fsm, percSession, percAgent, effectiveVisionRange, canSyncUnity);
+                }
+            }
 
             for (int i = 0; i < _botOrder.Count; i++)
             {
@@ -2005,21 +2216,6 @@ namespace ValheimTTT.Server
                     }
                 }
 
-                // Sync agent coordinates if the server externally teleported/repositioned the bot session (e.g. respawn or test warp).
-                float extDx = session.LastX - agent.PosX;
-                float extDy = session.LastY - agent.PosY;
-                float extDz = session.LastZ - agent.PosZ;
-                if ((extDx * extDx + extDy * extDy + extDz * extDz) > 0.25f)
-                {
-                    agent.PosX = session.LastX;
-                    agent.PosY = session.LastY;
-                    agent.PosZ = session.LastZ;
-                    agent.VerticalVelocity = 0f;
-                    agent.IsFalling = false;
-                    agent.PathQueue.Clear();
-                    ResetGroundedNavState(agent);
-                }
-
                 // Live floor support & open-trapdoor gravity check in Unity scenes.
                 if (canSyncUnity && isActivePhase)
                 {
@@ -2030,16 +2226,13 @@ namespace ValheimTTT.Server
                     }
                 }
 
-                // Innocent-team bots inspect corpses, spot contraband, operate testers, and track Detective DNA.
-                bool isClassicFamily = fsm.ActiveGameMode == TttGameMode.ClassicTtt ||
-                                       fsm.ActiveGameMode == TttGameMode.JackalHunt;
+                // Innocent-team bots inspect corpses, operate testers, and track Detective DNA;
+                // Traitors run covert sabotage & trap playbook.
                 if (!agent.IsDraugrThrall && isActivePhase && isClassicFamily)
                 {
                     if (session.Role.IsInnocentTeam())
                     {
                         TryInspectNearbyCorpse(fsm, session, agent, now);
-                        RefreshWitnessedHostile(fsm, session, agent, now, effectiveVisionRange, canSyncUnity);
-                        ScanVisibleContraband(fsm, session, agent, effectiveVisionRange, canSyncUnity);
 
                         if (session.Role == TttRole.Detective)
                         {
@@ -2068,13 +2261,30 @@ namespace ValheimTTT.Server
                 {
                     speedMult *= CryoSlowMoveSpeedMultiplier;
                 }
+                if (TttValheimTwistsRuntime.TarHazards.ActivePuddleCount > 0)
+                {
+                    speedMult *= TttValheimTwistsRuntime.TarHazards.GetMovementSpeedMultiplier(
+                        new Vector3(agent.PosX, agent.PosY, agent.PosZ),
+                        now);
+                }
                 float effectiveSpeed = baseSpeed * speedMult;
+
+                if (agent.WitnessedHostileSteamId != 0UL &&
+                    (now >= agent.WitnessedHostileExpireTime ||
+                     !fsm.TryGetSession(agent.WitnessedHostileSteamId, out PlayerSessionState witnessedSess) ||
+                     !witnessedSess.IsAlive))
+                {
+                    agent.WitnessedHostileSteamId = 0UL;
+                    agent.WitnessedHostileExpireTime = 0f;
+                }
 
                 bool pursuedCombatTarget = false;
                 bool hasConfirmedSuspicion = !agent.IsDraugrThrall &&
                                              isClassicFamily &&
                                              session.Role.IsInnocentTeam() &&
-                                             _suspicionEngine.GetHighestHostileCandidate(session.SteamId) != 0UL;
+                                             _suspicionEngine.GetHighestHostileCandidate(
+                                                 session.SteamId,
+                                                 cid => fsm.TryGetSession(cid, out PlayerSessionState cs) && cs.IsAlive) != 0UL;
                 bool hasActiveDraugrThralls = !agent.IsDraugrThrall &&
                                               ActiveDraugrThrallCount > 0 &&
                                               !session.Role.IsZeroDamageRole();
@@ -2117,17 +2327,43 @@ namespace ValheimTTT.Server
                         float horizDistSq = dx * dx + dz * dz;
                         float step = effectiveSpeed * clampedDt;
 
-                        // Check LOS to target: if blocked by a wall/door/floor in EITHER grounded or
-                        // blueprint/sky arenas, route through BotWaypointGraph toward the target's nearest
-                        // visible waypoint instead of walking blind straight through walls!
-                        bool hasDirectLosToTarget = !canSyncUnity ||
-                            HasLineOfSightSafe(
+                        // Check LOS & floor continuity to target: if blocked by a wall/door/void gap in
+                        // grounded, blueprint, or DrakkarSkyFleet arenas, route through BotWaypointGraph
+                        // instead of walking blind into walls or off ship decks!
+                        bool hasDirectLosToTarget;
+                        if (canSyncUnity)
+                        {
+                            hasDirectLosToTarget =
+                                HasLineOfSightSafe(
+                                    agent.PosX,
+                                    agent.PosY + 1.2f,
+                                    agent.PosZ,
+                                    hostile.LastX,
+                                    hostile.LastY + 1.2f,
+                                    hostile.LastZ) &&
+                                (isGroundedVenue ||
+                                 IsWaypointEdgeClearSafe(
+                                     agent.PosX,
+                                     agent.PosY,
+                                     agent.PosZ,
+                                     hostile.LastX,
+                                     hostile.LastY,
+                                     hostile.LastZ));
+                        }
+                        else if (blueprintNav != null)
+                        {
+                            hasDirectLosToTarget = blueprintNav.IsEdgeTraversable(
                                 agent.PosX,
-                                agent.PosY + 1.2f,
+                                agent.PosY,
                                 agent.PosZ,
                                 hostile.LastX,
-                                hostile.LastY + 1.2f,
+                                hostile.LastY,
                                 hostile.LastZ);
+                        }
+                        else
+                        {
+                            hasDirectLosToTarget = true;
+                        }
 
                         float moveGoalX = hostile.LastX;
                         float moveGoalY = hostile.LastY;
@@ -2142,6 +2378,11 @@ namespace ValheimTTT.Server
                             {
                                 agent.PursuitTargetSteamId = hostile.SteamId;
                                 agent.NextPursuitRepathTime = now + 0.75f;
+                                Func<float, float, float, float, float, float, bool>? pursuitEdgeValidator = null;
+                                if (blueprintNav != null && !canSyncUnity)
+                                {
+                                    pursuitEdgeValidator = blueprintNav.IsEdgeTraversable;
+                                }
                                 (moveGoalX, moveGoalY, moveGoalZ, routingAroundObstacle) = ComputePursuitMoveTargetCore(
                                     _waypointGraph,
                                     agent.PosX,
@@ -2155,14 +2396,22 @@ namespace ValheimTTT.Server
                                     nodeIdx =>
                                     {
                                         (float wx, float wy, float wz) = _waypointGraph.GetNode(nodeIdx);
-                                        return HasLineOfSightSafe(wx, wy + 1.2f, wz, hostile.LastX, hostile.LastY + 1.2f, hostile.LastZ);
-                                    });
+                                        if (canSyncUnity)
+                                        {
+                                            return HasLineOfSightSafe(wx, wy + 1.2f, wz, hostile.LastX, hostile.LastY + 1.2f, hostile.LastZ);
+                                        }
+
+                                        return blueprintNav == null ||
+                                               blueprintNav.IsEdgeTraversable(wx, wy, wz, hostile.LastX, hostile.LastY, hostile.LastZ);
+                                    },
+                                    pursuitEdgeValidator);
                             }
                             else
                             {
                                 (moveGoalX, moveGoalY, moveGoalZ, routingAroundObstacle) = AdvancePursuitPathQueueCore(
                                     _waypointGraph,
                                     agent.PosX,
+                                    agent.PosY,
                                     agent.PosZ,
                                     hostile.LastX,
                                     hostile.LastY,
@@ -2213,14 +2462,19 @@ namespace ValheimTTT.Server
                                     }
                                     else
                                     {
-                                        AdvanceBlueprintOrSkyBotMovement(
-                                            agent,
-                                            nx,
-                                            nz,
-                                            moveDist,
-                                            stepDy,
-                                            clampedDt,
-                                            canSyncUnity);
+                                        if (AdvanceBlueprintOrSkyBotMovement(
+                                                agent,
+                                                nx,
+                                                nz,
+                                                moveDist,
+                                                stepDy,
+                                                clampedDt,
+                                                canSyncUnity,
+                                                blueprintNav))
+                                        {
+                                            agent.PursuitPathQueue.Clear();
+                                            agent.NextPursuitRepathTime = 0f;
+                                        }
                                     }
                                 }
                             }
@@ -2253,8 +2507,46 @@ namespace ValheimTTT.Server
                                         strafeStep,
                                         0f,
                                         clampedDt,
-                                        canSyncUnity);
+                                        canSyncUnity,
+                                        blueprintNav);
                                 }
+                                agent.Yaw = (float)(Math.Atan2(nx, nz) * (180.0 / Math.PI));
+                            }
+                            else
+                            {
+                                // Close-quarters footwork: ranged bots kite diagonally back/sideways when
+                                // rushed inside CombatRangedMinDistanceMeters; melee bots circle-strafe
+                                // instead of freezing motionless at standoff distance.
+                                float strafeSign = ((agent.Index + (int)(now * 0.5f)) % 2 == 0) ? 1f : -1f;
+                                float cqcStep = hasRangedWeapon ? (step * 0.50f) : (step * 0.30f);
+                                float cqcDirX = hasRangedWeapon ? (-nx * 0.70f - nz * strafeSign * 0.70f) : (-nz * strafeSign);
+                                float cqcDirZ = hasRangedWeapon ? (-nz * 0.70f + nx * strafeSign * 0.70f) : (nx * strafeSign);
+                                if (isGroundedVenue)
+                                {
+                                    AdvanceGroundedBotMovement(
+                                        agent,
+                                        fsm,
+                                        cqcDirX,
+                                        cqcDirZ,
+                                        cqcStep,
+                                        0f,
+                                        clampedDt,
+                                        canSyncUnity,
+                                        isOceanFjord);
+                                }
+                                else
+                                {
+                                    AdvanceBlueprintOrSkyBotMovement(
+                                        agent,
+                                        cqcDirX,
+                                        cqcDirZ,
+                                        cqcStep,
+                                        0f,
+                                        clampedDt,
+                                        canSyncUnity,
+                                        blueprintNav);
+                                }
+                                agent.Yaw = (float)(Math.Atan2(nx, nz) * (180.0 / Math.PI));
                             }
                         }
 
@@ -2312,6 +2604,12 @@ namespace ValheimTTT.Server
 
                 if (!pursuedCombatTarget && !agent.IsFalling)
                 {
+                    if (agent.PursuitTargetSteamId != 0UL || agent.PursuitPathQueue.Count > 0)
+                    {
+                        agent.PursuitTargetSteamId = 0UL;
+                        agent.PursuitPathQueue.Clear();
+                    }
+
                     bool redirectedByEnvironment = false;
 
                     // Environmental AI 2.0: During Ashlands Cinder Storm, immediately seek roofed shelter.
@@ -2384,12 +2682,23 @@ namespace ValheimTTT.Server
 
                         if (distSq <= WaypointArrivalRadius * WaypointArrivalRadius || distSq <= step * step)
                         {
-                            agent.PosX = agent.TargetX;
-                            agent.PosY = agent.TargetY;
-                            agent.PosZ = agent.TargetZ;
-                            if (isGroundedVenue)
+                            bool canSnapToTarget = blueprintNav == null ||
+                                                   (Math.Abs(dy) <= 2.25f &&
+                                                    blueprintNav.HasWalkableSupport(agent.TargetX, agent.TargetY, agent.TargetZ) &&
+                                                    !blueprintNav.HitsSolidWall(agent.TargetX, agent.TargetY, agent.TargetZ) &&
+                                                    !blueprintNav.HitsSolidWall(
+                                                        (agent.PosX + agent.TargetX) * 0.5f,
+                                                        (agent.PosY + agent.TargetY) * 0.5f,
+                                                        (agent.PosZ + agent.TargetZ) * 0.5f));
+                            if (canSnapToTarget)
                             {
-                                ApplyGroundedVerticalAndWaterClamp(agent, fsm, clampedDt, canSyncUnity, isOceanFjord);
+                                agent.PosX = agent.TargetX;
+                                agent.PosY = agent.TargetY;
+                                agent.PosZ = agent.TargetZ;
+                                if (isGroundedVenue)
+                                {
+                                    ApplyGroundedVerticalAndWaterClamp(agent, fsm, clampedDt, canSyncUnity, isOceanFjord);
+                                }
                             }
 
                             if (agent.PathQueue.Count > 0 && _waypointGraph.NodeCount > 0)
@@ -2437,14 +2746,18 @@ namespace ValheimTTT.Server
                             }
                             else
                             {
-                                AdvanceBlueprintOrSkyBotMovement(
-                                    agent,
-                                    nx,
-                                    nz,
-                                    step,
-                                    dy * Math.Min(1f, step / Math.Max(0.01f, dist)),
-                                    clampedDt,
-                                    canSyncUnity);
+                                if (AdvanceBlueprintOrSkyBotMovement(
+                                        agent,
+                                        nx,
+                                        nz,
+                                        step,
+                                        dy * Math.Min(1f, step / Math.Max(0.01f, dist)),
+                                        clampedDt,
+                                        canSyncUnity,
+                                        blueprintNav))
+                                {
+                                    AssignNextTarget(agent, fsm, waypoints);
+                                }
                             }
                         }
                     }
@@ -2545,53 +2858,85 @@ namespace ValheimTTT.Server
             }
 
             const float inspectRangeSq = CorpseInspectRangeMeters * CorpseInspectRangeMeters;
-            CorpseMetadata? foundCorpse = null;
+            bool isDetectiveWithScanner = botSession.Role == TttRole.Detective && botSession.HasDnaScanner;
+            CorpseMetadata? unconfirmedCorpse = null;
+            CorpseMetadata? dnaCandidateCorpse = null;
+
             foreach (CorpseMetadata corpse in fsm.Corpses.Values)
             {
-                if (corpse.IsPubliclyConfirmed)
+                float dx = corpse.PosX - agent.PosX;
+                float dy = corpse.PosY - agent.PosY;
+                float dz = corpse.PosZ - agent.PosZ;
+                if (dx * dx + dy * dy + dz * dz > inspectRangeSq)
                 {
                     continue;
                 }
 
-                float dx = corpse.PosX - agent.PosX;
-                float dy = corpse.PosY - agent.PosY;
-                float dz = corpse.PosZ - agent.PosZ;
-                if (dx * dx + dy * dy + dz * dz <= inspectRangeSq)
+                if (!corpse.IsPubliclyConfirmed && unconfirmedCorpse == null)
                 {
-                    foundCorpse = corpse;
-                    break;
+                    unconfirmedCorpse = corpse;
+                }
+
+                if (isDetectiveWithScanner &&
+                    dnaCandidateCorpse == null &&
+                    corpse.IsPubliclyConfirmed &&
+                    corpse.VictimRole.IsInnocentTeam() &&
+                    !agent.SampledCorpseUids.Contains(corpse.CorpseUid) &&
+                    fsm.DnaTracker.HasActiveDna(corpse.CorpseUid, now, out _))
+                {
+                    dnaCandidateCorpse = corpse;
                 }
             }
 
-            if (foundCorpse == null)
+            if (unconfirmedCorpse != null)
             {
-                return;
-            }
-
-            fsm.HandleServerSearchCorpse(botSession.SteamId, foundCorpse.CorpseUid, covert: false);
-            if (!agent.IsDraugrThrall && (now - agent.LastCorpseCowerTime) >= 1.2f)
-            {
-                float faceDx = foundCorpse.PosX - agent.PosX;
-                float faceDz = foundCorpse.PosZ - agent.PosZ;
-                if (faceDx * faceDx + faceDz * faceDz > 0.0001f)
+                fsm.HandleServerSearchCorpse(botSession.SteamId, unconfirmedCorpse.CorpseUid, covert: false);
+                if (!agent.IsDraugrThrall && (now - agent.LastCorpseCowerTime) >= 1.2f)
                 {
-                    agent.Yaw = (float)(Math.Atan2(faceDx, faceDz) * (180.0 / Math.PI));
+                    float faceDx = unconfirmedCorpse.PosX - agent.PosX;
+                    float faceDz = unconfirmedCorpse.PosZ - agent.PosZ;
+                    if (faceDx * faceDx + faceDz * faceDz > 0.0001f)
+                    {
+                        agent.Yaw = (float)(Math.Atan2(faceDx, faceDz) * (180.0 / Math.PI));
+                    }
+
+                    agent.LastCorpseCowerTime = now;
+                    agent.WaitTimer = Math.Max(agent.WaitTimer, 0.9f);
+                    SetBotEmote(agent, EmoteKneel, now, 0.9f);
                 }
-
-                agent.LastCorpseCowerTime = now;
-                agent.WaitTimer = Math.Max(agent.WaitTimer, 0.9f);
-                SetBotEmote(agent, EmoteKneel, now, 0.9f);
+                TryEmitBotCallout(fsm, agent, botSession, calloutId: 4, unconfirmedCorpse.VictimName, isTeamRadio: false, now);
             }
-            TryEmitBotCallout(fsm, agent, botSession, calloutId: 4, foundCorpse.VictimName, isTeamRadio: false, now);
 
-            // Detective bots sample DNA immediately after confirming a corpse to pursue the killer.
-            if (botSession.Role == TttRole.Detective && botSession.HasDnaScanner)
+            // Detective bots sample DNA only from publicly confirmed Innocent-team victims (never hunt
+            // an Innocent ally who legitimately eliminated a confirmed Traitor or Jackal).
+            CorpseMetadata? corpseToSample = null;
+            if (isDetectiveWithScanner)
             {
-                fsm.HandleServerSampleDna(botSession.SteamId, foundCorpse.CorpseUid);
-                ulong dnaTarget = fsm.ResolveEffectiveCorpseDnaForBot(foundCorpse.CorpseUid, now);
+                if (unconfirmedCorpse != null &&
+                    unconfirmedCorpse.IsPubliclyConfirmed &&
+                    unconfirmedCorpse.VictimRole.IsInnocentTeam() &&
+                    !agent.SampledCorpseUids.Contains(unconfirmedCorpse.CorpseUid) &&
+                    fsm.DnaTracker.HasActiveDna(unconfirmedCorpse.CorpseUid, now, out _))
+                {
+                    corpseToSample = unconfirmedCorpse;
+                }
+                else if (dnaCandidateCorpse != null)
+                {
+                    corpseToSample = dnaCandidateCorpse;
+                }
+            }
+            if (corpseToSample != null && !agent.SampledCorpseUids.Contains(corpseToSample.CorpseUid))
+            {
+                agent.SampledCorpseUids.Add(corpseToSample.CorpseUid);
+                fsm.HandleServerSampleDna(botSession.SteamId, corpseToSample.CorpseUid);
+                ulong dnaTarget = fsm.ResolveEffectiveCorpseDnaForBot(corpseToSample.CorpseUid, now);
                 if (dnaTarget != 0UL && dnaTarget != botSession.SteamId)
                 {
                     agent.DnaPursuitTargetSteamId = dnaTarget;
+                    agent.DnaSampledCorpseUid = corpseToSample.CorpseUid;
+                    agent.DnaPursuitExpireTime = corpseToSample.DnaExpireWorldTime > now
+                        ? corpseToSample.DnaExpireWorldTime
+                        : now + 60.0f;
                 }
             }
         }
@@ -2606,28 +2951,68 @@ namespace ValheimTTT.Server
         {
             if (botSession.LastDamagedBySteamId != 0UL &&
                 botSession.LastDamagedBySteamId != botSession.SteamId &&
-                (now - botSession.LastDamagedWorldTime) <= 8.0f)
+                !IsDraugrThrallSteamId(botSession.LastDamagedBySteamId) &&
+                (now - botSession.LastDamagedWorldTime) <= 8.0f &&
+                fsm.TryGetSession(botSession.LastDamagedBySteamId, out PlayerSessionState selfAttacker) &&
+                selfAttacker.IsAlive &&
+                selfAttacker.Role != TttRole.Detective &&
+                !_suspicionEngine.IsConfirmedHostile(selfAttacker.SteamId, botSession.SteamId) &&
+                !_evidencedHostileTargetsThisRound.Contains(botSession.SteamId))
             {
-                _suspicionEngine.RecordSelfDefense(botSession.SteamId, botSession.LastDamagedBySteamId);
-                agent.WitnessedHostileSteamId = botSession.LastDamagedBySteamId;
-                agent.WitnessedHostileExpireTime = now + 18.0f;
-                return;
+                if (!agent.WitnessedDamageTimeByVictim.TryGetValue(botSession.SteamId, out float lastSelfSeen) ||
+                    botSession.LastDamagedWorldTime > lastSelfSeen + 0.0001f)
+                {
+                    agent.WitnessedDamageTimeByVictim[botSession.SteamId] = botSession.LastDamagedWorldTime;
+                    _suspicionEngine.RecordSelfDefense(botSession.SteamId, botSession.LastDamagedBySteamId);
+                    agent.WitnessedHostileSteamId = botSession.LastDamagedBySteamId;
+                    agent.WitnessedHostileExpireTime = now + 18.0f;
+                    return;
+                }
             }
 
             float sightRangeSq = visionRange * visionRange;
             foreach (PlayerSessionState other in fsm.Sessions.Values)
             {
                 if (other.SteamId == botSession.SteamId ||
+                    IsDraugrThrallSteamId(other.SteamId) ||
                     other.LastDamagedBySteamId == 0UL ||
                     other.LastDamagedBySteamId == botSession.SteamId ||
+                    other.LastDamagedBySteamId == other.SteamId ||
+                    IsDraugrThrallSteamId(other.LastDamagedBySteamId) ||
                     (now - other.LastDamagedWorldTime) > 4.0f)
                 {
                     continue;
                 }
 
-                if (_suspicionEngine.IsConfirmedHostile(botSession.SteamId, other.SteamId))
+                if (agent.WitnessedDamageTimeByVictim.TryGetValue(other.SteamId, out float lastSeen) &&
+                    other.LastDamagedWorldTime <= lastSeen + 0.0001f)
                 {
                     continue;
+                }
+
+                if (_suspicionEngine.IsConfirmedHostile(botSession.SteamId, other.SteamId) ||
+                    _evidencedHostileTargetsThisRound.Contains(other.SteamId))
+                {
+                    agent.WitnessedDamageTimeByVictim[other.SteamId] = other.LastDamagedWorldTime;
+                    continue;
+                }
+
+                if (fsm.TryGetSession(other.LastDamagedBySteamId, out PlayerSessionState otherAttacker))
+                {
+                    if (!otherAttacker.IsAlive || otherAttacker.Role == TttRole.Detective)
+                    {
+                        continue;
+                    }
+
+                    bool isSelfDefense = otherAttacker.LastDamagedBySteamId == other.SteamId &&
+                                         otherAttacker.LastDamagedWorldTime <= other.LastDamagedWorldTime + 0.0001f &&
+                                         (other.LastDamagedWorldTime - otherAttacker.LastDamagedWorldTime) <= 18.0f;
+                    bool engagingEvidencedHostile = _suspicionEngine.IsConfirmedHostile(other.LastDamagedBySteamId, other.SteamId);
+                    if (isSelfDefense || engagingEvidencedHostile)
+                    {
+                        agent.WitnessedDamageTimeByVictim[other.SteamId] = other.LastDamagedWorldTime;
+                        continue;
+                    }
                 }
 
                 float dx = other.LastX - agent.PosX;
@@ -2636,6 +3021,7 @@ namespace ValheimTTT.Server
                 if ((dx * dx + dy * dy + dz * dz) <= sightRangeSq &&
                     (!checkUnityLos || HasLineOfSightSafe(agent.PosX, agent.PosY + 1.5f, agent.PosZ, other.LastX, other.LastY + 1.2f, other.LastZ)))
                 {
+                    agent.WitnessedDamageTimeByVictim[other.SteamId] = other.LastDamagedWorldTime;
                     _suspicionEngine.RecordWitnessedAttack(botSession.SteamId, other.LastDamagedBySteamId);
                     agent.WitnessedHostileSteamId = other.LastDamagedBySteamId;
                     agent.WitnessedHostileExpireTime = now + 14.0f;
@@ -2685,23 +3071,52 @@ namespace ValheimTTT.Server
             float visionRange,
             bool checkUnityLos)
         {
-            // 1. Lock onto DNA pursuit target once sighted within vision range.
+            // 1. Re-evaluate active DNA sample (handles expiry and Loki's Framing Vial 40s decay)
+            //    and lock onto DNA pursuit target once sighted within vision range.
             if (agent.DnaPursuitTargetSteamId != 0UL)
             {
-                if (!fsm.TryGetSession(agent.DnaPursuitTargetSteamId, out PlayerSessionState dnaTarget) || !dnaTarget.IsAlive)
+                if (agent.DnaPursuitExpireTime > 0f && now >= agent.DnaPursuitExpireTime)
                 {
                     agent.DnaPursuitTargetSteamId = 0UL;
+                    agent.DnaSampledCorpseUid = 0;
+                    agent.DnaPursuitExpireTime = 0f;
                 }
-                else
+                else if (agent.DnaSampledCorpseUid > 0)
                 {
-                    float dx = dnaTarget.LastX - agent.PosX;
-                    float dy = dnaTarget.LastY - agent.PosY;
-                    float dz = dnaTarget.LastZ - agent.PosZ;
-                    if ((dx * dx + dy * dy + dz * dz) <= visionRange * visionRange &&
-                        (!checkUnityLos || HasLineOfSightSafe(agent.PosX, agent.PosY + 1.5f, agent.PosZ, dnaTarget.LastX, dnaTarget.LastY + 1.2f, dnaTarget.LastZ)))
+                    ulong resolvedDna = fsm.ResolveEffectiveCorpseDnaForBot(agent.DnaSampledCorpseUid, now);
+                    if (resolvedDna == 0UL || resolvedDna == detSession.SteamId)
                     {
-                        _suspicionEngine.RecordDnaMatch(detSession.SteamId, dnaTarget.SteamId);
-                        TryEmitBotCallout(fsm, agent, detSession, calloutId: 3, dnaTarget.PlayerName, isTeamRadio: false, now);
+                        agent.DnaPursuitTargetSteamId = 0UL;
+                        agent.DnaSampledCorpseUid = 0;
+                        agent.DnaPursuitExpireTime = 0f;
+                    }
+                    else if (resolvedDna != agent.DnaPursuitTargetSteamId)
+                    {
+                        agent.DnaPursuitTargetSteamId = resolvedDna;
+                        agent.PursuitPathQueue.Clear();
+                        agent.PursuitTargetSteamId = 0UL;
+                    }
+                }
+
+                if (agent.DnaPursuitTargetSteamId != 0UL)
+                {
+                    if (!fsm.TryGetSession(agent.DnaPursuitTargetSteamId, out PlayerSessionState dnaTarget) || !dnaTarget.IsAlive)
+                    {
+                        agent.DnaPursuitTargetSteamId = 0UL;
+                        agent.DnaSampledCorpseUid = 0;
+                        agent.DnaPursuitExpireTime = 0f;
+                    }
+                    else
+                    {
+                        float dx = dnaTarget.LastX - agent.PosX;
+                        float dy = dnaTarget.LastY - agent.PosY;
+                        float dz = dnaTarget.LastZ - agent.PosZ;
+                        if ((dx * dx + dy * dy + dz * dz) <= visionRange * visionRange &&
+                            (!checkUnityLos || HasLineOfSightSafe(agent.PosX, agent.PosY + 1.5f, agent.PosZ, dnaTarget.LastX, dnaTarget.LastY + 1.2f, dnaTarget.LastZ)))
+                        {
+                            _suspicionEngine.RecordDnaMatch(detSession.SteamId, dnaTarget.SteamId);
+                            TryEmitBotCallout(fsm, agent, detSession, calloutId: 3, dnaTarget.PlayerName, isTeamRadio: false, now);
+                        }
                     }
                 }
             }
@@ -2720,7 +3135,6 @@ namespace ValheimTTT.Server
             }
 
             float interactSq = TttConstants.MaxInteractionDistanceMeters * TttConstants.MaxInteractionDistanceMeters;
-            const float chamberSq = 3.5f * 3.5f;
             for (int t = 0; t < testers.Count; t++)
             {
                 (string testerId, float tx, float ty, float tz) = testers[t];
@@ -2732,6 +3146,8 @@ namespace ValheimTTT.Server
                     continue;
                 }
 
+                float chamberRadius = fsm.TrapController.GetTesterScanRadius(testerId);
+                float chamberSq = chamberRadius * chamberRadius;
                 PlayerSessionState? chamberSubject = null;
                 int countInChamber = 0;
                 foreach (PlayerSessionState s in fsm.Sessions.Values)
@@ -2809,6 +3225,15 @@ namespace ValheimTTT.Server
                     return;
                 }
 
+                if (fsm.Settings.EnableSabotageEvents &&
+                    fsm.ActiveEclipseRemainingSeconds <= 0f &&
+                    fsm.ActiveRavenFogRemainingSeconds <= 0f &&
+                    fsm.TryTriggerRavenFog(traitorSession.SteamId, out _))
+                {
+                    TryEmitBotCallout(fsm, agent, traitorSession, calloutId: 1, "Odin's Raven Fog", isTeamRadio: true, now);
+                    return;
+                }
+
                 if (fsm.Settings.EnableMeadHallFeast && !agent.HasPoisonedMeadThisRound)
                 {
                     bool purchased = !fsm.SuppressNetworkCalls && CanSpawnUnityAvatarsSafe()
@@ -2827,7 +3252,8 @@ namespace ValheimTTT.Server
                 }
             }
 
-            // 2. Press nearby TraitorButton arena traps when an Innocent/Detective is near the trap.
+            // 2. Press nearby TraitorButton arena traps when an Innocent/Detective is near the trap
+            //    (or covertly arm SabotageTester when no witnesses are nearby).
             IReadOnlyList<TraitorButtonDef> buttons = fsm.TrapController.GetButtons();
             if (buttons == null || buttons.Count == 0)
             {
@@ -2852,25 +3278,30 @@ namespace ValheimTTT.Server
                     continue;
                 }
 
-                bool innocentNearTrap = false;
-                foreach (PlayerSessionState s in fsm.Sessions.Values)
+                bool shouldTrigger = btn.Action == TraitorButtonAction.SabotageTester &&
+                                     witnesses == 0 &&
+                                     !fsm.TrapController.IsTesterSabotaged(btn.TargetTag);
+                if (!shouldTrigger)
                 {
-                    if (!s.IsAlive || s.Role == TttRole.Traitor || s.Role == TttRole.None || IsDraugrThrallSteamId(s.SteamId))
+                    foreach (PlayerSessionState s in fsm.Sessions.Values)
                     {
-                        continue;
-                    }
+                        if (!s.IsAlive || s.Role == TttRole.Traitor || s.Role == TttRole.None || IsDraugrThrallSteamId(s.SteamId))
+                        {
+                            continue;
+                        }
 
-                    float vdx = s.LastX - btn.PosX;
-                    float vdy = s.LastY - btn.PosY;
-                    float vdz = s.LastZ - btn.PosZ;
-                    if ((vdx * vdx + vdy * vdy + vdz * vdz) <= victimNearTrapSq)
-                    {
-                        innocentNearTrap = true;
-                        break;
+                        float vdx = s.LastX - btn.PosX;
+                        float vdy = s.LastY - btn.PosY;
+                        float vdz = s.LastZ - btn.PosZ;
+                        if ((vdx * vdx + vdy * vdy + vdz * vdz) <= victimNearTrapSq)
+                        {
+                            shouldTrigger = true;
+                            break;
+                        }
                     }
                 }
 
-                if (innocentNearTrap && fsm.TrapController.TryActivateButton(traitorSession.SteamId, btn.ButtonId, now, fsm))
+                if (shouldTrigger && fsm.TrapController.TryActivateButton(traitorSession.SteamId, btn.ButtonId, now, fsm))
                 {
                     TryEmitBotCallout(fsm, agent, traitorSession, calloutId: 7, btn.Label, isTeamRadio: true, now);
                     break;
@@ -3322,13 +3753,58 @@ namespace ValheimTTT.Server
             return ("Huntsman Bow", 22f);
         }
 
+        internal BotBlueprintNavigationIndex? GetActiveBlueprintNavIndex(RoundStateMachine? fsm)
+        {
+            ArenaDefinition? arena = fsm?.ActiveArenaDefinition;
+            if (arena == null ||
+                arena.Pieces.Count == 0 ||
+                TttGroundedSiteLocator.IsOpenWorldArenaName(arena.Name) ||
+                TttGroundedSiteLocator.IsOpenWorldArenaName(fsm!.Settings.ActiveArenaName))
+            {
+                return null;
+            }
+
+            float ox = fsm!.Settings.ArenaCenterX;
+            float oy = fsm.Settings.ArenaElevationY;
+            float oz = fsm.Settings.ArenaCenterZ;
+
+            if (_blueprintNavIndex != null &&
+                ReferenceEquals(_blueprintNavSourceArena, arena) &&
+                Math.Abs(_blueprintNavOriginX - ox) < 0.01f &&
+                Math.Abs(_blueprintNavOriginY - oy) < 0.01f &&
+                Math.Abs(_blueprintNavOriginZ - oz) < 0.01f)
+            {
+                return _blueprintNavIndex;
+            }
+
+            _blueprintNavSourceArena = arena;
+            _blueprintNavOriginX = ox;
+            _blueprintNavOriginY = oy;
+            _blueprintNavOriginZ = oz;
+            _blueprintNavIndex = BotBlueprintNavigationIndex.Build(arena, ox, oy, oz);
+            return _blueprintNavIndex;
+        }
+
         private void BuildWaypointGraphForArena(
             IReadOnlyList<(float x, float y, float z)> waypoints,
-            bool validatePhysics)
+            bool validatePhysics,
+            RoundStateMachine? fsm = null)
         {
-            if (validatePhysics)
+            BotBlueprintNavigationIndex? blueprintNav = fsm != null ? GetActiveBlueprintNavIndex(fsm) : null;
+
+            if (validatePhysics && blueprintNav != null)
+            {
+                _waypointGraph.Build(waypoints, (x1, y1, z1, x2, y2, z2) =>
+                    blueprintNav.IsEdgeTraversable(x1, y1, z1, x2, y2, z2) &&
+                    IsWaypointEdgeClearSafe(x1, y1, z1, x2, y2, z2));
+            }
+            else if (validatePhysics)
             {
                 _waypointGraph.Build(waypoints, IsWaypointEdgeClearSafe);
+            }
+            else if (blueprintNav != null)
+            {
+                _waypointGraph.Build(waypoints, blueprintNav.IsEdgeTraversable);
             }
             else
             {
@@ -3391,7 +3867,8 @@ namespace ValheimTTT.Server
             float targetZ,
             bool hasDirectLos,
             List<int> pursuitPathQueue,
-            Func<int, bool>? isNodeVisibleToTarget = null)
+            Func<int, bool>? isNodeVisibleToTarget = null,
+            Func<float, float, float, float, float, float, bool>? isDirectEdgeTraversable = null)
         {
             if (hasDirectLos || graph == null || graph.NodeCount < 2)
             {
@@ -3399,7 +3876,7 @@ namespace ValheimTTT.Server
                 return (targetX, targetY, targetZ, false);
             }
 
-            int startNode = graph.FindNearestNode(agentX, agentY, agentZ);
+            int startNode = graph.FindNearestNode(agentX, agentY, agentZ, isDirectEdgeTraversable);
             int goalNode = -1;
             float bestGoalDistSq = float.MaxValue;
 
@@ -3439,12 +3916,23 @@ namespace ValheimTTT.Server
             }
 
             pursuitPathQueue.Clear();
+            // If walking directly from current agent position to path[0] crosses a wall or void gap
+            // (e.g. DrakkarSkyFleet gunwale toward gangplank far end), visit startNode first.
+            if (isDirectEdgeTraversable != null)
+            {
+                (float fx, float fy, float fz) = graph.GetNode(path[0]);
+                if (!isDirectEdgeTraversable(agentX, agentY, agentZ, fx, fy, fz))
+                {
+                    pursuitPathQueue.Add(startNode);
+                }
+            }
+
             for (int i = 0; i < path.Count; i++)
             {
                 pursuitPathQueue.Add(path[i]);
             }
 
-            return AdvancePursuitPathQueueCore(graph, agentX, agentZ, targetX, targetY, targetZ, pursuitPathQueue);
+            return AdvancePursuitPathQueueCore(graph, agentX, agentY, agentZ, targetX, targetY, targetZ, pursuitPathQueue);
         }
 
         internal static (float GoalX, float GoalY, float GoalZ, bool UsedWaypoint) AdvancePursuitPathQueueCore(
@@ -3456,7 +3944,29 @@ namespace ValheimTTT.Server
             float fallbackTargetZ,
             List<int> pursuitPathQueue)
         {
-            const float arriveSq = 1.15f * 1.15f;
+            return AdvancePursuitPathQueueCore(
+                graph,
+                agentX,
+                float.NaN,
+                agentZ,
+                fallbackTargetX,
+                fallbackTargetY,
+                fallbackTargetZ,
+                pursuitPathQueue);
+        }
+
+        internal static (float GoalX, float GoalY, float GoalZ, bool UsedWaypoint) AdvancePursuitPathQueueCore(
+            BotWaypointGraph graph,
+            float agentX,
+            float agentY,
+            float agentZ,
+            float fallbackTargetX,
+            float fallbackTargetY,
+            float fallbackTargetZ,
+            List<int> pursuitPathQueue)
+        {
+            const float arriveSq = 0.85f * 0.85f;
+            bool checkVertical = !float.IsNaN(agentY) && !float.IsInfinity(agentY);
             while (pursuitPathQueue.Count > 0)
             {
                 int nextIdx = pursuitPathQueue[0];
@@ -3469,7 +3979,8 @@ namespace ValheimTTT.Server
                 (float wx, float wy, float wz) = graph.GetNode(nextIdx);
                 float dx = wx - agentX;
                 float dz = wz - agentZ;
-                if (dx * dx + dz * dz <= arriveSq && pursuitPathQueue.Count > 1)
+                bool verticalOk = !checkVertical || Math.Abs(wy - agentY) <= 1.75f;
+                if (dx * dx + dz * dz <= arriveSq && verticalOk && pursuitPathQueue.Count > 1)
                 {
                     pursuitPathQueue.RemoveAt(0);
                     continue;
@@ -3530,25 +4041,180 @@ namespace ValheimTTT.Server
             return false;
         }
 
-        private static void AdvanceBlueprintOrSkyBotMovement(
+        private static bool AdvanceBlueprintOrSkyBotMovement(
             BotAgentState agent,
             float desiredDirX,
             float desiredDirZ,
             float moveDist,
             float fallbackDeltaY,
             float dt,
-            bool canSyncUnity)
+            bool canSyncUnity,
+            BotBlueprintNavigationIndex? blueprintNav = null)
         {
             (float dirX, float dirZ) = TttGroundedBotNavMath.RotateHorizontalDirection(desiredDirX, desiredDirZ, 0f);
             int turnBias = (agent.Index & 1) == 0 ? 1 : -1;
 
             if (!canSyncUnity)
             {
+                if (blueprintNav != null)
+                {
+                    float probeDist = Math.Max(moveDist, 0.55f);
+                    float landFrac = Math.Min(1.0f, moveDist / probeDist);
+                    bool canBlueprintStep = ComputeDeckEdgeGuardStepCore(
+                        agent.PosX,
+                        agent.PosZ,
+                        dirX,
+                        dirZ,
+                        moveDist,
+                        turnBias,
+                        (px, pz) =>
+                        {
+                            float sdx = px - agent.PosX;
+                            float sdz = pz - agent.PosZ;
+                            float lx = agent.PosX + sdx * landFrac;
+                            float lz = agent.PosZ + sdz * landFrac;
+                            float q1x = agent.PosX + sdx * 0.33f;
+                            float q1z = agent.PosZ + sdz * 0.33f;
+                            float q2x = agent.PosX + sdx * 0.66f;
+                            float q2z = agent.PosZ + sdz * 0.66f;
+                            return blueprintNav.HasWalkableSupport(px, agent.PosY, pz) &&
+                                   blueprintNav.HasWalkableSupport(lx, agent.PosY, lz) &&
+                                   blueprintNav.HasWalkableSupport(q1x, agent.PosY, q1z) &&
+                                   blueprintNav.HasWalkableSupport(q2x, agent.PosY, q2z) &&
+                                   !blueprintNav.HitsSolidWall(px, agent.PosY, pz) &&
+                                   !blueprintNav.HitsSolidWall(lx, agent.PosY, lz) &&
+                                   !blueprintNav.HitsSolidWall(q1x, agent.PosY, q1z) &&
+                                   !blueprintNav.HitsSolidWall(q2x, agent.PosY, q2z);
+                        },
+                        out float bpNextX,
+                        out float bpNextZ,
+                        out float bpDirX,
+                        out float bpDirZ);
+
+                    bool escapedHatchLip = false;
+                    if (!canBlueprintStep && !blueprintNav.HasWalkableSupport(agent.PosX, agent.PosY, agent.PosZ))
+                    {
+                        // Agent spawned over a stairwell hatch or deck lip (outside 0.35m floor pad):
+                        // step directly toward the nearest adjacent solid floor within 1.0m without clipping walls.
+                        float[] escapeAngles = { 0f, 45f * turnBias, -45f * turnBias, 90f * turnBias, -90f * turnBias, 135f * turnBias, -135f * turnBias, 180f };
+                        for (int ea = 0; ea < escapeAngles.Length; ea++)
+                        {
+                            (float eax, float eaz) = TttGroundedBotNavMath.RotateHorizontalDirection(dirX, dirZ, escapeAngles[ea]);
+                            float farX = agent.PosX + eax * 1.0f;
+                            float farZ = agent.PosZ + eaz * 1.0f;
+                            float candX = agent.PosX + eax * moveDist;
+                            float candZ = agent.PosZ + eaz * moveDist;
+                            float midX = (agent.PosX + candX) * 0.5f;
+                            float midZ = (agent.PosZ + candZ) * 0.5f;
+                            if (blueprintNav.HasWalkableSupport(farX, agent.PosY, farZ) &&
+                                blueprintNav.HasWalkableSupport(candX, agent.PosY, candZ, padMeters: 0.95f) &&
+                                !blueprintNav.HitsSolidWall(candX, agent.PosY, candZ) &&
+                                !blueprintNav.HitsSolidWall(midX, agent.PosY, midZ))
+                            {
+                                bpNextX = candX;
+                                bpNextZ = candZ;
+                                bpDirX = eax;
+                                bpDirZ = eaz;
+                                canBlueprintStep = true;
+                                escapedHatchLip = true;
+                                break;
+                            }
+                        }
+                    }
+
+                    if (!canBlueprintStep)
+                    {
+                        agent.Yaw = (float)(Math.Atan2(bpDirX, bpDirZ) * (180.0 / Math.PI));
+                        agent.StuckSampleElapsed += dt;
+                        if (agent.StuckSampleElapsed >= TttGroundedBotNavMath.StuckWindowSeconds)
+                        {
+                            agent.StuckSampleElapsed = 0f;
+                            agent.PathQueue.Clear();
+                            return true;
+                        }
+
+                        return false;
+                    }
+
+                    // Only apply vertical delta when aligned with desired heading and keeping continuous floor/stair support.
+                    float alignment = bpDirX * dirX + bpDirZ * dirZ;
+                    float proposedY = (!escapedHatchLip && alignment >= 0.5f)
+                        ? (agent.PosY + fallbackDeltaY)
+                        : agent.PosY;
+                    float bpNextY = proposedY;
+
+                    if (!escapedHatchLip)
+                    {
+                        if (!blueprintNav.HasWalkableSupport(bpNextX, bpNextY, bpNextZ))
+                        {
+                            if (blueprintNav.HasWalkableSupport(bpNextX, agent.PosY, bpNextZ))
+                            {
+                                bpNextY = agent.PosY;
+                            }
+                            else if (blueprintNav.TryGetWalkableSupportY(bpNextX, proposedY, bpNextZ, out float supProposed))
+                            {
+                                bpNextY = supProposed;
+                            }
+                            else if (blueprintNav.TryGetWalkableSupportY(bpNextX, agent.PosY, bpNextZ, out float supCurrent))
+                            {
+                                bpNextY = supCurrent;
+                            }
+                        }
+                        else if (Math.Abs(fallbackDeltaY) < 0.001f &&
+                                 blueprintNav.TryGetWalkableSupportY(bpNextX, bpNextY, bpNextZ, out float flatSurfaceY) &&
+                                 Math.Abs(flatSurfaceY - bpNextY) <= 1.5f)
+                        {
+                            float relaxedY = bpNextY + (flatSurfaceY - bpNextY) * 0.25f;
+                            if (blueprintNav.HasWalkableSupport(bpNextX, relaxedY, bpNextZ) &&
+                                !blueprintNav.HitsSolidWall(bpNextX, relaxedY, bpNextZ))
+                            {
+                                bpNextY = relaxedY;
+                            }
+                        }
+
+                        // Final hard wall-clip & floor-support invariant before committing movement.
+                        float commitMidX = (agent.PosX + bpNextX) * 0.5f;
+                        float commitMidY = (agent.PosY + bpNextY) * 0.5f;
+                        float commitMidZ = (agent.PosZ + bpNextZ) * 0.5f;
+                        if (!blueprintNav.HasWalkableSupport(bpNextX, bpNextY, bpNextZ) ||
+                            blueprintNav.HitsSolidWall(bpNextX, bpNextY, bpNextZ) ||
+                            blueprintNav.HitsSolidWall(commitMidX, commitMidY, commitMidZ))
+                        {
+                            if (Math.Abs(bpNextY - agent.PosY) > 0.0001f &&
+                                blueprintNav.HasWalkableSupport(bpNextX, agent.PosY, bpNextZ) &&
+                                !blueprintNav.HitsSolidWall(bpNextX, agent.PosY, bpNextZ) &&
+                                !blueprintNav.HitsSolidWall(commitMidX, agent.PosY, commitMidZ))
+                            {
+                                bpNextY = agent.PosY;
+                            }
+                            else
+                            {
+                                agent.Yaw = (float)(Math.Atan2(bpDirX, bpDirZ) * (180.0 / Math.PI));
+                                agent.StuckSampleElapsed += dt;
+                                if (agent.StuckSampleElapsed >= TttGroundedBotNavMath.StuckWindowSeconds)
+                                {
+                                    agent.StuckSampleElapsed = 0f;
+                                    agent.PathQueue.Clear();
+                                    return true;
+                                }
+
+                                return false;
+                            }
+                        }
+                    }
+
+                    agent.PosX = bpNextX;
+                    agent.PosZ = bpNextZ;
+                    agent.PosY = bpNextY;
+                    agent.Yaw = (float)(Math.Atan2(bpDirX, bpDirZ) * (180.0 / Math.PI));
+                    return UpdateBlueprintStuckRecovery(agent, dt, moveDist);
+                }
+
                 agent.PosX += dirX * moveDist;
                 agent.PosZ += dirZ * moveDist;
                 agent.PosY += fallbackDeltaY;
                 agent.Yaw = (float)(Math.Atan2(dirX, dirZ) * (180.0 / Math.PI));
-                return;
+                return false;
             }
 
             // 1. Always run 3-ray piece-layer obstacle whiskers (1.4m, 0 deg / +/-35 deg) so bots &
@@ -3572,7 +4238,15 @@ namespace ValheimTTT.Server
                 if (CastPieceWhiskerSafe(new Vector3(agent.PosX, agent.PosY + 0.9f, agent.PosZ), new Vector3(dirX, 0f, dirZ), slideCheckDist, out _))
                 {
                     agent.Yaw = (float)(Math.Atan2(dirX, dirZ) * (180.0 / Math.PI));
-                    return;
+                    agent.StuckSampleElapsed += dt;
+                    if (agent.StuckSampleElapsed >= TttGroundedBotNavMath.StuckWindowSeconds)
+                    {
+                        agent.StuckSampleElapsed = 0f;
+                        agent.PathQueue.Clear();
+                        return true;
+                    }
+
+                    return false;
                 }
             }
 
@@ -3605,7 +4279,15 @@ namespace ValheimTTT.Server
             if (!canStep)
             {
                 agent.Yaw = (float)(Math.Atan2(outDirX, outDirZ) * (180.0 / Math.PI));
-                return;
+                agent.StuckSampleElapsed += dt;
+                if (agent.StuckSampleElapsed >= TttGroundedBotNavMath.StuckWindowSeconds)
+                {
+                    agent.StuckSampleElapsed = 0f;
+                    agent.PathQueue.Clear();
+                    return true;
+                }
+
+                return false;
             }
 
             agent.PosX = nextX;
@@ -3620,6 +4302,41 @@ namespace ValheimTTT.Server
             {
                 agent.PosY += fallbackDeltaY;
             }
+
+            return UpdateBlueprintStuckRecovery(agent, dt, moveDist);
+        }
+
+        private static bool UpdateBlueprintStuckRecovery(BotAgentState agent, float dt, float moveDist)
+        {
+            if (!agent.HasStuckSampleAnchor)
+            {
+                agent.StuckSampleAnchorX = agent.PosX;
+                agent.StuckSampleAnchorZ = agent.PosZ;
+                agent.StuckSampleElapsed = 0f;
+                agent.HasStuckSampleAnchor = true;
+                return false;
+            }
+
+            agent.StuckSampleElapsed += dt;
+            if (agent.StuckSampleElapsed < TttGroundedBotNavMath.StuckWindowSeconds)
+            {
+                return false;
+            }
+
+            float dispX = agent.PosX - agent.StuckSampleAnchorX;
+            float dispZ = agent.PosZ - agent.StuckSampleAnchorZ;
+            float horizDisp = (float)Math.Sqrt(dispX * dispX + dispZ * dispZ);
+            agent.StuckSampleAnchorX = agent.PosX;
+            agent.StuckSampleAnchorZ = agent.PosZ;
+            agent.StuckSampleElapsed = 0f;
+
+            if (moveDist > 0.001f && horizDisp < TttGroundedBotNavMath.StuckMinDisplacementMeters)
+            {
+                agent.PathQueue.Clear();
+                return true;
+            }
+
+            return false;
         }
 
         private static bool IsBarrelCollider(Collider? col)
@@ -3826,6 +4543,14 @@ namespace ValheimTTT.Server
             {
                 TryCollectArenaSpawnsSafe(fsm, _waypointScratch);
             }
+            else if (fsm.ActiveArenaDefinition != null)
+            {
+                BotBlueprintNavigationIndex? blueprintNav = GetActiveBlueprintNavIndex(fsm);
+                if (blueprintNav != null)
+                {
+                    blueprintNav.CollectNavigationWaypoints(fsm.ActiveArenaDefinition, _waypointScratch);
+                }
+            }
 
             if (_waypointScratch.Count == 0)
             {
@@ -3874,22 +4599,78 @@ namespace ValheimTTT.Server
 
             if (_waypointGraph.NodeCount >= 2)
             {
-                int startNode = _waypointGraph.FindNearestNode(agent.PosX, agent.PosY, agent.PosZ);
-                int goalNode = _waypointGraph.FindNearestNode(goalX, goalY, goalZ);
-                if (startNode >= 0 && goalNode >= 0 && startNode != goalNode)
+                BotBlueprintNavigationIndex? blueprintNav = GetActiveBlueprintNavIndex(fsm);
+                Func<float, float, float, float, float, float, bool>? edgeCheck =
+                    blueprintNav != null ? blueprintNav.IsEdgeTraversable : null;
+                int startNode = _waypointGraph.FindNearestNode(agent.PosX, agent.PosY, agent.PosZ, edgeCheck);
+                if (startNode >= 0)
                 {
-                    List<int> path = _waypointGraph.FindPath(startNode, goalNode);
-                    if (path.Count > 0)
+                    int goalNode = _waypointGraph.FindNearestNode(goalX, goalY, goalZ, edgeCheck);
+                    List<int>? validPath = null;
+                    if (goalNode >= 0 && startNode != goalNode)
                     {
-                        for (int i = 1; i < path.Count; i++)
+                        List<int> candidatePath = _waypointGraph.FindPath(startNode, goalNode);
+                        if (candidatePath.Count > 0)
                         {
-                            agent.PathQueue.Add(path[i]);
+                            validPath = candidatePath;
                         }
+                    }
 
-                        (float firstX, float firstY, float firstZ) = _waypointGraph.GetNode(path[0]);
-                        agent.TargetX = firstX;
-                        agent.TargetY = firstY;
-                        agent.TargetZ = firstZ;
+                    // If the chosen waypoint sits in a disconnected sub-region, retry reachable waypoints
+                    // so bots never walk into walls or ledges chasing an unreachable goal.
+                    if (validPath == null && waypoints.Count > 1)
+                    {
+                        agent.HeadingToTester = false;
+                        int baseIdx = (agent.WaypointCursor + agent.Index) % waypoints.Count;
+                        for (int retry = 1; retry <= 6; retry++)
+                        {
+                            int altIdx = (baseIdx + retry * 7) % waypoints.Count;
+                            (float ax, float ay, float az) = waypoints[altIdx];
+                            int altGoal = _waypointGraph.FindNearestNode(ax, ay, az, edgeCheck);
+                            if (altGoal < 0 || altGoal == startNode)
+                            {
+                                continue;
+                            }
+
+                            List<int> altPath = _waypointGraph.FindPath(startNode, altGoal);
+                            if (altPath.Count > 0)
+                            {
+                                goalX = ax;
+                                goalY = ay;
+                                goalZ = az;
+                                validPath = altPath;
+                                break;
+                            }
+                        }
+                    }
+
+                    if (validPath != null && validPath.Count > 0)
+                    {
+                        (float firstX, float firstY, float firstZ) = _waypointGraph.GetNode(validPath[0]);
+                        bool needsStartHop = edgeCheck != null &&
+                                             !edgeCheck(agent.PosX, agent.PosY, agent.PosZ, firstX, firstY, firstZ);
+                        if (needsStartHop)
+                        {
+                            (float sx, float sy, float sz) = _waypointGraph.GetNode(startNode);
+                            agent.TargetX = sx;
+                            agent.TargetY = sy;
+                            agent.TargetZ = sz;
+                            for (int i = 0; i < validPath.Count; i++)
+                            {
+                                agent.PathQueue.Add(validPath[i]);
+                            }
+                        }
+                        else
+                        {
+                            for (int i = 1; i < validPath.Count; i++)
+                            {
+                                agent.PathQueue.Add(validPath[i]);
+                            }
+
+                            agent.TargetX = firstX;
+                            agent.TargetY = firstY;
+                            agent.TargetZ = firstZ;
+                        }
                         return;
                     }
                 }
@@ -4359,9 +5140,31 @@ namespace ValheimTTT.Server
             float y2,
             float z2)
         {
-            // Validate both waist height (+1.0m) and head/ceiling clearance (+1.8m) against solid arena walls/ceilings.
-            return HasLineOfSightSafe(x1, y1 + 1.0f, z1, x2, y2 + 1.0f, z2) &&
-                   HasLineOfSightSafe(x1, y1 + 1.8f, z1, x2, y2 + 1.8f, z2);
+            // Validate both waist height (+1.0m) and head/ceiling clearance (+1.8m) against solid arena walls/ceilings,
+            // plus solid deck/floor support along the span so DrakkarSkyFleet graphs never bridge open ocean void.
+            if (!HasLineOfSightSafe(x1, y1 + 1.0f, z1, x2, y2 + 1.0f, z2) ||
+                !HasLineOfSightSafe(x1, y1 + 1.8f, z1, x2, y2 + 1.8f, z2))
+            {
+                return false;
+            }
+
+            float dx = x2 - x1;
+            float dy = y2 - y1;
+            float dz = z2 - z1;
+            float horizDistSq = dx * dx + dz * dz;
+            if (horizDistSq > 9.0f)
+            {
+                for (int s = 1; s <= 3; s++)
+                {
+                    float t = s * 0.25f;
+                    if (!HasSolidDeckFloorAtSafe(x1 + dx * t, y1 + dy * t, z1 + dz * t, out _))
+                    {
+                        return false;
+                    }
+                }
+            }
+
+            return true;
         }
 
         [MethodImpl(MethodImplOptions.NoInlining)]
@@ -4539,19 +5342,11 @@ namespace ValheimTTT.Server
 
             if (def != null)
             {
-                for (int i = 0; i < def.WeaponSpawns.Count; i++)
-                {
-                    LootMarkerDef w = def.WeaponSpawns[i];
-                    (float safeRelX, float safeRelZ) = FjordKeepCourtyardGeometry.PushClearOfCornerBarrels(arenaName, w.X, w.Z);
-                    dest.Add((cx + safeRelX, cy + w.Y, cz + safeRelZ));
-                }
-
-                for (int i = 0; i < def.Testers.Count; i++)
-                {
-                    TesterEntityDef t = def.Testers[i];
-                    (float safeRelX, float safeRelZ) = FjordKeepCourtyardGeometry.PushClearOfCornerBarrels(arenaName, t.X, t.Z);
-                    dest.Add((cx + safeRelX, cy + t.Y, cz + safeRelZ));
-                }
+                BotBlueprintNavigationIndex navIdx = BotBlueprintNavigationIndex.Build(def, cx, cy, cz);
+                navIdx.CollectNavigationWaypoints(
+                    def,
+                    dest,
+                    includeFloorJunctions: !TttGroundedSiteLocator.IsOpenWorldArenaName(arenaName));
             }
 
             IReadOnlyList<(string Id, float X, float Y, float Z)> testers = fsm.TrapController.GetTesters();

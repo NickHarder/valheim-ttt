@@ -88,7 +88,35 @@ namespace ValheimTTT.Server
             return GetSuspicion(observerId, candidateId) <= ProvenInnocentThreshold;
         }
 
+        public bool HasAnyConfirmedObserver(ulong candidateId)
+        {
+            if (candidateId == 0UL)
+            {
+                return false;
+            }
+
+            foreach (KeyValuePair<ulong, Dictionary<ulong, float>> kv in _scoresByObserver)
+            {
+                if (kv.Key == candidateId)
+                {
+                    continue;
+                }
+
+                if (kv.Value.TryGetValue(candidateId, out float score) && score >= HostileThreshold)
+                {
+                    return true;
+                }
+            }
+
+            return false;
+        }
+
         public ulong GetHighestHostileCandidate(ulong observerId)
+        {
+            return GetHighestHostileCandidate(observerId, isCandidateEligible: null);
+        }
+
+        public ulong GetHighestHostileCandidate(ulong observerId, Func<ulong, bool>? isCandidateEligible)
         {
             if (observerId == 0UL ||
                 !_scoresByObserver.TryGetValue(observerId, out Dictionary<ulong, float>? map) ||
@@ -106,10 +134,22 @@ namespace ValheimTTT.Server
                     continue;
                 }
 
-                if (kv.Value >= HostileThreshold && kv.Value > bestScore)
+                if (isCandidateEligible != null && !isCandidateEligible(kv.Key))
                 {
-                    bestScore = kv.Value;
-                    bestCandidate = kv.Key;
+                    continue;
+                }
+
+                if (kv.Value >= HostileThreshold)
+                {
+                    bool isHigher = kv.Value > bestScore + 0.0001f;
+                    bool isTieLowerId = bestCandidate != 0UL &&
+                                        Math.Abs(kv.Value - bestScore) <= 0.0001f &&
+                                        kv.Key < bestCandidate;
+                    if (bestCandidate == 0UL || isHigher || isTieLowerId)
+                    {
+                        bestScore = kv.Value;
+                        bestCandidate = kv.Key;
+                    }
                 }
             }
 
@@ -251,6 +291,8 @@ namespace ValheimTTT.Server
                    trimmed.IndexOf("Assassin Dagger", StringComparison.OrdinalIgnoreCase) >= 0 ||
                    trimmed.IndexOf("CorpseBag", StringComparison.OrdinalIgnoreCase) >= 0 ||
                    trimmed.IndexOf("Corpse Bag", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                   trimmed.IndexOf("CorpseMine", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                   trimmed.IndexOf("Corpse Mine", StringComparison.OrdinalIgnoreCase) >= 0 ||
                    trimmed.IndexOf("FlareGun", StringComparison.OrdinalIgnoreCase) >= 0 ||
                    trimmed.IndexOf("Flare Gun", StringComparison.OrdinalIgnoreCase) >= 0 ||
                    trimmed.IndexOf("RunicC4", StringComparison.OrdinalIgnoreCase) >= 0 ||
@@ -259,7 +301,9 @@ namespace ValheimTTT.Server
                    trimmed.IndexOf("_C4", StringComparison.OrdinalIgnoreCase) >= 0 ||
                    trimmed.IndexOf(" C4", StringComparison.OrdinalIgnoreCase) >= 0 ||
                    trimmed.IndexOf("FramingVial", StringComparison.OrdinalIgnoreCase) >= 0 ||
-                   trimmed.IndexOf("Framing Vial", StringComparison.OrdinalIgnoreCase) >= 0;
+                   trimmed.IndexOf("Framing Vial", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                   trimmed.IndexOf("PoisonedMead", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                   trimmed.IndexOf("Poisoned Mead", StringComparison.OrdinalIgnoreCase) >= 0;
         }
 
         private void ApplyHardEvidence(ulong observerId, ulong suspectId, float delta)

@@ -169,6 +169,25 @@ namespace ValheimTTT.Server
 
         public IReadOnlyList<(string Id, float X, float Y, float Z)> GetTesters() => _testerTupleCache;
 
+        public float GetTesterScanRadius(string testerId)
+        {
+            if (string.IsNullOrWhiteSpace(testerId))
+            {
+                return DefaultTesterScanRadius;
+            }
+
+            string trimmed = testerId.Trim();
+            for (int i = 0; i < _testers.Count; i++)
+            {
+                if (string.Equals(_testers[i].Id, trimmed, StringComparison.OrdinalIgnoreCase))
+                {
+                    return _testers[i].ScanRadius;
+                }
+            }
+
+            return DefaultTesterScanRadius;
+        }
+
         public void ClearButtonsForAllPeers(IEnumerable<PlayerSessionState> sessions, bool suppressNetwork = false)
         {
             if (sessions == null || suppressNetwork || !RoundStateMachine.IsValheimAssemblyAvailable())
