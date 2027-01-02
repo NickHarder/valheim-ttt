@@ -864,6 +864,23 @@ namespace ValheimTTT.Server
 
         public IReadOnlyList<ulong> GetActiveBotSteamIds() => _botOrder.ToArray();
 
+        /// <summary>
+        /// Pure-C# spawn clamping helper ensuring no bot spawns overlapping FjordKeep corner barrels,
+        /// courtyard standing fire braziers, wall torches, or the west-gallery astrolabe pedestal.
+        /// </summary>
+        public static (float X, float Z) ClampBotSpawnClearOfArenaHazards(
+            string? arenaName,
+            float centerX,
+            float centerZ,
+            float worldX,
+            float worldZ)
+        {
+            float relX = worldX - centerX;
+            float relZ = worldZ - centerZ;
+            (float safeRelX, float safeRelZ) = FjordKeepCourtyardGeometry.PushClearOfCourtyardFixtures(arenaName, relX, relZ);
+            return (centerX + safeRelX, centerZ + safeRelZ);
+        }
+
         public int SpawnBots(int count, RoundStateMachine? ownerFsm = null)
         {
             RoundStateMachine fsm = ownerFsm ?? RoundStateMachine.Instance;
@@ -883,6 +900,9 @@ namespace ValheimTTT.Server
             List<(float x, float y, float z)> waypoints = CollectWaypoints(fsm, customWaypoints: null);
             bool canSpawnUnityAvatars = !fsm.SuppressNetworkCalls && CanSpawnUnityAvatarsSafe();
             BuildWaypointGraphForArena(waypoints, validatePhysics: canSpawnUnityAvatars, fsm);
+            string activeArenaName = fsm.ActiveArenaDefinition?.Name ?? fsm.Settings.ActiveArenaName;
+            float arenaCenterX = fsm.Settings.ArenaCenterX;
+            float arenaCenterZ = fsm.Settings.ArenaCenterZ;
 
             for (int i = 1; i <= clamped; i++)
             {
@@ -898,6 +918,8 @@ namespace ValheimTTT.Server
                     sx += (float)Math.Cos(angle) * 1.4f;
                     sz += (float)Math.Sin(angle) * 1.4f;
                 }
+
+                (sx, sz) = ClampBotSpawnClearOfArenaHazards(activeArenaName, arenaCenterX, arenaCenterZ, sx, sz);
 
                 var agent = new BotAgentState
                 {
@@ -1195,6 +1217,9 @@ namespace ValheimTTT.Server
             List<(float x, float y, float z)> waypoints = CollectWaypoints(fsm, customWaypoints: null);
             bool canUseUnity = !fsm.SuppressNetworkCalls && CanSpawnUnityAvatarsSafe();
             BuildWaypointGraphForArena(waypoints, validatePhysics: canUseUnity, fsm);
+            string activeArenaName = fsm.ActiveArenaDefinition?.Name ?? fsm.Settings.ActiveArenaName;
+            float arenaCenterX = fsm.Settings.ArenaCenterX;
+            float arenaCenterZ = fsm.Settings.ArenaCenterZ;
 
             for (int i = 0; i < _botOrder.Count; i++)
             {
@@ -1205,6 +1230,7 @@ namespace ValheimTTT.Server
                 }
 
                 (float sx, float sy, float sz) = waypoints[i % waypoints.Count];
+                (sx, sz) = ClampBotSpawnClearOfArenaHazards(activeArenaName, arenaCenterX, arenaCenterZ, sx, sz);
                 agent.PosX = sx;
                 agent.PosY = sy;
                 agent.PosZ = sz;
@@ -5335,7 +5361,7 @@ namespace ValheimTTT.Server
                 {
                     float relX = spawns[i].x - cx;
                     float relZ = spawns[i].z - cz;
-                    (float safeRelX, float safeRelZ) = FjordKeepCourtyardGeometry.PushClearOfCornerBarrels(arenaName, relX, relZ);
+                    (float safeRelX, float safeRelZ) = FjordKeepCourtyardGeometry.PushClearOfCourtyardFixtures(arenaName, relX, relZ);
                     dest.Add((cx + safeRelX, spawns[i].y, cz + safeRelZ));
                 }
             }
@@ -5977,7 +6003,11 @@ namespace ValheimTTT.Server
             {
                 string n = cur.name;
                 if (!string.IsNullOrEmpty(n) &&
-                    n.IndexOf("barrel", StringComparison.OrdinalIgnoreCase) >= 0)
+                    (n.IndexOf("barrel", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                     n.IndexOf("torch", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                     n.IndexOf("brazier", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                     n.IndexOf("sconce", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                     n.IndexOf("astrolabe", StringComparison.OrdinalIgnoreCase) >= 0))
                 {
                     return true;
                 }

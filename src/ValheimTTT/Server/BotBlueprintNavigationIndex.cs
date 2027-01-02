@@ -416,28 +416,28 @@ namespace ValheimTTT.Server
             for (int i = 0; i < arena.PlayerSpawns.Count; i++)
             {
                 ArenaSpawnDef sp = arena.PlayerSpawns[i];
-                (float safeX, float safeZ) = FjordKeepCourtyardGeometry.PushClearOfCornerBarrels(arenaName, sp.X, sp.Z);
+                (float safeX, float safeZ) = FjordKeepCourtyardGeometry.PushClearOfCourtyardFixtures(arenaName, sp.X, sp.Z);
                 dest.Add((OriginX + safeX, OriginY + sp.Y, OriginZ + safeZ));
             }
 
             for (int i = 0; i < arena.WeaponSpawns.Count; i++)
             {
                 LootMarkerDef w = arena.WeaponSpawns[i];
-                (float safeX, float safeZ) = FjordKeepCourtyardGeometry.PushClearOfCornerBarrels(arenaName, w.X, w.Z);
+                (float safeX, float safeZ) = FjordKeepCourtyardGeometry.PushClearOfCourtyardFixtures(arenaName, w.X, w.Z);
                 dest.Add((OriginX + safeX, OriginY + w.Y, OriginZ + safeZ));
             }
 
             for (int i = 0; i < arena.AmmoSpawns.Count; i++)
             {
                 LootMarkerDef a = arena.AmmoSpawns[i];
-                (float safeX, float safeZ) = FjordKeepCourtyardGeometry.PushClearOfCornerBarrels(arenaName, a.X, a.Z);
+                (float safeX, float safeZ) = FjordKeepCourtyardGeometry.PushClearOfCourtyardFixtures(arenaName, a.X, a.Z);
                 dest.Add((OriginX + safeX, OriginY + a.Y, OriginZ + safeZ));
             }
 
             for (int i = 0; i < arena.Testers.Count; i++)
             {
                 TesterEntityDef t = arena.Testers[i];
-                (float safeX, float safeZ) = FjordKeepCourtyardGeometry.PushClearOfCornerBarrels(arenaName, t.X, t.Z);
+                (float safeX, float safeZ) = FjordKeepCourtyardGeometry.PushClearOfCourtyardFixtures(arenaName, t.X, t.Z);
                 dest.Add((OriginX + safeX, OriginY + t.Y, OriginZ + safeZ));
             }
 
@@ -493,9 +493,10 @@ namespace ValheimTTT.Server
             for (int i = 0; i < _floors.Count; i++)
             {
                 FloorTile f = _floors[i];
-                float wx = OriginX + f.X;
+                (float safeRelX, float safeRelZ) = FjordKeepCourtyardGeometry.PushClearOfCourtyardFixtures(arenaName, f.X, f.Z);
+                float wx = OriginX + safeRelX;
                 float wy = OriginY + f.Y + 1.0f;
-                float wz = OriginZ + f.Z;
+                float wz = OriginZ + safeRelZ;
                 if (HitsSolidWall(wx, wy, wz))
                 {
                     continue;

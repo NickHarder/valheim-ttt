@@ -297,6 +297,39 @@ namespace ValheimTTT.Arena
         };
 
         public const float MinCornerBarrelClearanceMeters = 1.6f;
+        public const float MinTorchBrazierClearanceMeters = 1.65f;
+        public const float MinAstrolabePedestalClearanceMeters = 1.75f;
+
+        // Standing wrought-iron courtyard fire braziers (matches SkyArenaManager.FjordKeepCourtyardTorchOffsets),
+        // West-gallery Astrolabe pedestal, and FjordKeep.blueprint wall-mounted torches so no bot/player spawns
+        // overlapping a wall torch, fire brazier, or stone pedestal.
+        // PushDirX/PushDirZ == (0, 0) pushes inward toward the open courtyard center (0, -29).
+        private static readonly (float X, float Z, float Clearance, float PushDirX, float PushDirZ)[] CourtyardTorchAndBrazierHazards =
+        {
+            // 4 primary courtyard standing braziers
+            (-4.8f, -33.8f, MinTorchBrazierClearanceMeters, 0f, 0f),
+            ( 4.8f, -33.8f, MinTorchBrazierClearanceMeters, 0f, 0f),
+            (-4.8f, -24.2f, MinTorchBrazierClearanceMeters, 0f, 0f),
+            ( 4.8f, -24.2f, MinTorchBrazierClearanceMeters, 0f, 0f),
+            // 4 west/east courtyard alcove standing braziers
+            (-9.2f, -33.2f, MinTorchBrazierClearanceMeters, 0f, 0f),
+            (-9.2f, -25.4f, MinTorchBrazierClearanceMeters, 0f, 0f),
+            ( 9.2f, -33.2f, MinTorchBrazierClearanceMeters, 0f, 0f),
+            ( 9.2f, -25.4f, MinTorchBrazierClearanceMeters, 0f, 0f),
+            // West-gallery Detective Astrolabe pedestal
+            (-8.2f, -28.0f, MinAstrolabePedestalClearanceMeters, 0f, 0f),
+            // FjordKeep.blueprint hall inner wall torches (piece_walltorch)
+            (-10.0f, -26.0f, MinTorchBrazierClearanceMeters, 0f, 0f),
+            ( 10.0f, -26.0f, MinTorchBrazierClearanceMeters, 0f, 0f),
+            // FjordKeep.blueprint outer wing & crypt wall torches
+            (-36.0f,  -4.0f, MinTorchBrazierClearanceMeters,  1f,  0f),
+            (-36.0f,   4.0f, MinTorchBrazierClearanceMeters,  1f,  0f),
+            ( 36.0f,  -4.0f, MinTorchBrazierClearanceMeters, -1f,  0f),
+            ( 36.0f,   4.0f, MinTorchBrazierClearanceMeters, -1f,  0f),
+            ( -8.0f,  22.0f, MinTorchBrazierClearanceMeters,  1f,  0f),
+            (  8.0f,  22.0f, MinTorchBrazierClearanceMeters, -1f,  0f),
+            (  0.0f,  24.6f, MinTorchBrazierClearanceMeters,  0f, -1f)
+        };
 
         public static bool IsFjordKeep(string? arenaName)
         {
@@ -327,6 +360,147 @@ namespace ValheimTTT.Arena
             }
 
             return false;
+        }
+
+        public static bool IsTooCloseToTorchOrBrazier(
+            string? arenaName,
+            float relX,
+            float relZ,
+            float? minClearanceOverride = null)
+        {
+            if (!IsFjordKeep(arenaName))
+            {
+                return false;
+            }
+
+            for (int i = 0; i < CourtyardTorchAndBrazierHazards.Length; i++)
+            {
+                var h = CourtyardTorchAndBrazierHazards[i];
+                float minClear = minClearanceOverride ?? h.Clearance;
+                float dx = relX - h.X;
+                float dz = relZ - h.Z;
+                if (dx * dx + dz * dz < minClear * minClear)
+                {
+                    return true;
+                }
+            }
+
+            return false;
+        }
+
+        /// <summary>
+        /// Pushes any FjordKeep courtyard spawn or patrol waypoint clear of decorative corner barrels,
+        /// standing fire braziers, wall-mounted torches, and the west-gallery astrolabe pedestal so no
+        /// bot or player spawns overlapping a torch, brazier, barrel, or pedestal.
+        /// </summary>
+        public static (float X, float Z) PushClearOfCourtyardFixtures(
+            string? arenaName,
+            float relX,
+            float relZ,
+            float minBarrelClearanceMeters = MinCornerBarrelClearanceMeters,
+            float? minTorchClearanceOverride = null)
+        {
+            if (!IsFjordKeep(arenaName))
+            {
+                return (relX, relZ);
+            }
+
+            float x = relX;
+            float z = relZ;
+            float barrelClear = Math.Max(0.5f, minBarrelClearanceMeters);
+            float barrelClearSq = barrelClear * barrelClear;
+            const float interiorCenterX = 0f;
+            const float interiorCenterZ = -29.0f;
+
+            for (int pass = 0; pass < 8; pass++)
+            {
+                bool moved = false;
+
+                for (int i = 0; i < CornerBarrelClusters.Length; i++)
+                {
+                    float bx = CornerBarrelClusters[i].X;
+                    float bz = CornerBarrelClusters[i].Z;
+                    float dx = x - bx;
+                    float dz = z - bz;
+                    float distSq = dx * dx + dz * dz;
+                    if (distSq >= barrelClearSq)
+                    {
+                        continue;
+                    }
+
+                    float inX = interiorCenterX - bx;
+                    float inZ = interiorCenterZ - bz;
+                    float inLen = (float)Math.Sqrt(inX * inX + inZ * inZ);
+                    if (inLen > 0.001f)
+                    {
+                        inX /= inLen;
+                        inZ /= inLen;
+                    }
+                    else
+                    {
+                        inX = 0f;
+                        inZ = 1f;
+                    }
+
+                    float dist = (float)Math.Sqrt(distSq);
+                    float push = (barrelClear - dist) + 0.15f;
+                    x += inX * push;
+                    z += inZ * push;
+                    moved = true;
+                }
+
+                for (int i = 0; i < CourtyardTorchAndBrazierHazards.Length; i++)
+                {
+                    var h = CourtyardTorchAndBrazierHazards[i];
+                    float minClear = Math.Max(0.5f, minTorchClearanceOverride ?? h.Clearance);
+                    float dx = x - h.X;
+                    float dz = z - h.Z;
+                    float distSq = dx * dx + dz * dz;
+                    if (distSq >= minClear * minClear)
+                    {
+                        continue;
+                    }
+
+                    float pushX;
+                    float pushZ;
+                    if (Math.Abs(h.PushDirX) > 0.001f || Math.Abs(h.PushDirZ) > 0.001f)
+                    {
+                        pushX = h.PushDirX;
+                        pushZ = h.PushDirZ;
+                    }
+                    else
+                    {
+                        pushX = interiorCenterX - h.X;
+                        pushZ = interiorCenterZ - h.Z;
+                    }
+
+                    float pushLen = (float)Math.Sqrt(pushX * pushX + pushZ * pushZ);
+                    if (pushLen > 0.001f)
+                    {
+                        pushX /= pushLen;
+                        pushZ /= pushLen;
+                    }
+                    else
+                    {
+                        pushX = 0f;
+                        pushZ = 1f;
+                    }
+
+                    float dist = (float)Math.Sqrt(distSq);
+                    float dot = dx * pushX + dz * pushZ;
+                    float push = (dot < 0f ? (-dot + minClear) : (minClear - dist)) + 0.15f;
+                    x += pushX * push;
+                    z += pushZ * push;
+                    moved = true;
+                }
+
+                if (!moved)
+                {
+                    break;
+                }
+            }
+
+            return (x, z);
         }
 
         /// <summary>
@@ -1126,6 +1300,7 @@ namespace ValheimTTT.Arena
 
             if (pkt.Phase == RoundPhase.Wait || pkt.Phase == RoundPhase.Prep)
             {
+                Instance.CleanupArenaRoundArtifacts();
                 Instance.RefreshZeroZdoArenaDecorations();
                 Instance.ResetTesterMonolithLights();
                 if (pkt.Phase == RoundPhase.Prep)
@@ -1163,7 +1338,7 @@ namespace ValheimTTT.Arena
             for (int i = 0; i < definition.PlayerSpawns.Count; i++)
             {
                 ArenaSpawnDef sp = definition.PlayerSpawns[i];
-                (float safeX, float safeZ) = FjordKeepCourtyardGeometry.PushClearOfCornerBarrels(definition.Name, sp.X, sp.Z);
+                (float safeX, float safeZ) = FjordKeepCourtyardGeometry.PushClearOfCourtyardFixtures(definition.Name, sp.X, sp.Z);
                 float spY = FjordKeepCourtyardGeometry.NormalizeSpawnY(definition.Name, safeX, sp.Y, safeZ);
                 _worldSpawns.Add((centerX + safeX, elevationY + spY, centerZ + safeZ, sp.Yaw));
             }
@@ -1451,7 +1626,7 @@ namespace ValheimTTT.Arena
             for (int i = 0; i < definition.PlayerSpawns.Count; i++)
             {
                 ArenaSpawnDef sp = definition.PlayerSpawns[i];
-                (float safeX, float safeZ) = FjordKeepCourtyardGeometry.PushClearOfCornerBarrels(definition.Name, sp.X, sp.Z);
+                (float safeX, float safeZ) = FjordKeepCourtyardGeometry.PushClearOfCourtyardFixtures(definition.Name, sp.X, sp.Z);
                 float spY = FjordKeepCourtyardGeometry.NormalizeSpawnY(definition.Name, safeX, sp.Y, safeZ);
                 _worldSpawns.Add((centerX + safeX, elevationY + spY, centerZ + safeZ, sp.Yaw));
             }
@@ -3664,6 +3839,21 @@ namespace ValheimTTT.Arena
             return TttGroundedSiteLocator.SampleLiveGroundHeight(worldX, worldZ, refY);
         }
 
+        /// <summary>
+        /// Cleans stray ground arrows/projectiles and round-scoped client crime-scene dressing on round reset.
+        /// </summary>
+        public int CleanupArenaRoundArtifacts(float radiusMeters = 260f)
+        {
+            float effectiveRadius = Math.Max(radiusMeters, _activeBoundaryRadius + 40f);
+            int cleaned = ZdoRoundCleaner.Instance.CleanupStrayArenaProjectiles(_centerX, _elevationY, _centerZ, effectiveRadius);
+            if (!GUIManager.IsHeadless())
+            {
+                TttValheimTwistsRuntime.ClearCorpseCrimeSceneDressing();
+            }
+
+            return cleaned;
+        }
+
         public void DestroyZeroZdoArenaDecorations()
         {
             TttSabotageFixture.ResetRoundState();
@@ -3830,7 +4020,7 @@ namespace ValheimTTT.Arena
             for (int i = 0; i < definition.PlayerSpawns.Count; i++)
             {
                 ArenaSpawnDef sp = definition.PlayerSpawns[i];
-                (float safeX, float safeZ) = FjordKeepCourtyardGeometry.PushClearOfCornerBarrels(definition.Name, sp.X, sp.Z);
+                (float safeX, float safeZ) = FjordKeepCourtyardGeometry.PushClearOfCourtyardFixtures(definition.Name, sp.X, sp.Z);
                 float spY = FjordKeepCourtyardGeometry.NormalizeSpawnY(definition.Name, safeX, sp.Y, safeZ);
                 _worldSpawns.Add((centerX + safeX, elevationY + spY, centerZ + safeZ, sp.Yaw));
             }

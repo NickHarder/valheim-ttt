@@ -359,5 +359,107 @@ namespace ValheimTTT.Tests
             Assert.True(nextX <= 5.0f, $"Bot must never step past deck edge X=5.0 (stepped to X={nextX:F2}).");
             Assert.True(Math.Abs(nextZ) > 0.1f, "Bot should deflect parallel to deck edge.");
         }
+
+        [Fact]
+        public void CrimeScenePropGrounding_FjordKeepTorchBrazierClearance_AndProjectileRoundCleanup()
+        {
+            // 1. Fallen shield orientation solver lays any disc flat in XZ regardless of prefab local thin axis
+            (float flatPitchY, float flatRollY) = ValheimTTT.Combat.TttValheimTwistsRuntime.ComputeFlatDiscOrientationOffsetDeg(0.90f, 0.12f, 0.90f);
+            Assert.Equal(0f, flatPitchY, precision: 3);
+            Assert.Equal(0f, flatRollY, precision: 3);
+
+            (float flatPitchZ, float flatRollZ) = ValheimTTT.Combat.TttValheimTwistsRuntime.ComputeFlatDiscOrientationOffsetDeg(0.90f, 0.90f, 0.12f);
+            Assert.Equal(90f, flatPitchZ, precision: 3);
+            Assert.Equal(0f, flatRollZ, precision: 3);
+
+            (float flatPitchX, float flatRollX) = ValheimTTT.Combat.TttValheimTwistsRuntime.ComputeFlatDiscOrientationOffsetDeg(0.12f, 0.90f, 0.90f);
+            Assert.Equal(0f, flatPitchX, precision: 3);
+            Assert.Equal(90f, flatRollX, precision: 3);
+
+            // 2. Grounding lift places buried shield/raven bounds min-Y crisply atop floorY (never sunken)
+            float shieldLift = ValheimTTT.Combat.TttValheimTwistsRuntime.ComputeGroundedPropVerticalLift(
+                floorY: 40.0f,
+                measuredMinY: 39.92f,
+                clearanceMeters: ValheimTTT.Combat.TttValheimTwistsRuntime.FallenShieldFloorClearanceMeters,
+                fallbackLiftMeters: ValheimTTT.Combat.TttValheimTwistsRuntime.FallenShieldFallbackLiftMeters,
+                hasMeasuredBounds: true,
+                enforceMinLiftWhenAboveFloor: false);
+            Assert.Equal(0.105f, shieldLift, precision: 3);
+
+            float ravenEmbeddedLift = ValheimTTT.Combat.TttValheimTwistsRuntime.ComputeGroundedPropVerticalLift(
+                floorY: 40.0f,
+                measuredMinY: 39.76f,
+                clearanceMeters: ValheimTTT.Combat.TttValheimTwistsRuntime.PerchedRavenFloorClearanceMeters,
+                fallbackLiftMeters: ValheimTTT.Combat.TttValheimTwistsRuntime.PerchedRavenMinFallbackLiftMeters,
+                hasMeasuredBounds: true,
+                enforceMinLiftWhenAboveFloor: true);
+            Assert.Equal(0.27f, ravenEmbeddedLift, precision: 3);
+
+            float ravenFallbackLift = ValheimTTT.Combat.TttValheimTwistsRuntime.ComputeGroundedPropVerticalLift(
+                floorY: 40.0f,
+                measuredMinY: 40.0f,
+                clearanceMeters: ValheimTTT.Combat.TttValheimTwistsRuntime.PerchedRavenFloorClearanceMeters,
+                fallbackLiftMeters: ValheimTTT.Combat.TttValheimTwistsRuntime.PerchedRavenMinFallbackLiftMeters,
+                hasMeasuredBounds: true,
+                enforceMinLiftWhenAboveFloor: true);
+            Assert.True(ravenFallbackLift >= 0.22f, $"Perched raven must lift at least +0.22m when bounds are unshifted (got {ravenFallbackLift:F3}m).");
+
+            // 3. FjordKeep torch/brazier/pedestal clearance pushes all courtyard spawns & bot clamps clear
+            var hazardSamples = new[] { (-4.8f, -33.8f), (4.8f, -24.2f), (-9.2f, -33.2f), (-8.0f, -28.0f), (-10.0f, -26.0f), (10.0f, -26.0f) };
+            foreach (var (hx, hz) in hazardSamples)
+            {
+                (float sx, float sz) = TttBotManager.ClampBotSpawnClearOfArenaHazards("FjordKeep", 100f, 200f, 100f + hx, 200f + hz);
+                Assert.False(FjordKeepCourtyardGeometry.IsTooCloseToTorchOrBrazier("FjordKeep", sx - 100f, sz - 200f),
+                    $"Clamped FjordKeep spawn ({sx - 100f:F2},{sz - 200f:F2}) still overlaps a torch/brazier/pedestal.");
+                Assert.False(FjordKeepCourtyardGeometry.IsTooCloseToCornerBarrels("FjordKeep", sx - 100f, sz - 200f),
+                    $"Clamped FjordKeep spawn ({sx - 100f:F2},{sz - 200f:F2}) overlaps corner barrels.");
+            }
+
+            // Every FjordKeep entity spawn/loot/tester waypoint clears both barrels AND torches/braziers/pedestal
+            ArenaDefinition fjordKeep = BlueprintArenaLoader.LoadArena("FjordKeep");
+            BotBlueprintNavigationIndex nav = BotBlueprintNavigationIndex.Build(fjordKeep, 0f, 50f, 0f);
+            var waypoints = new List<(float x, float y, float z)>(256);
+            nav.CollectNavigationWaypoints(fjordKeep, waypoints, includeFloorJunctions: false);
+            int entityWaypointCount = fjordKeep.PlayerSpawns.Count + fjordKeep.WeaponSpawns.Count +
+                                      fjordKeep.AmmoSpawns.Count + fjordKeep.Testers.Count;
+            for (int i = 0; i < entityWaypointCount; i++)
+            {
+                (float wx, _, float wz) = waypoints[i];
+                Assert.False(FjordKeepCourtyardGeometry.IsTooCloseToTorchOrBrazier("FjordKeep", wx, wz),
+                    $"FjordKeep waypoint #{i} ({wx:F2},{wz:F2}) overlaps a wall torch/brazier/pedestal.");
+                Assert.False(FjordKeepCourtyardGeometry.IsTooCloseToCornerBarrels("FjordKeep", wx, wz),
+                    $"FjordKeep waypoint #{i} ({wx:F2},{wz:F2}) overlaps corner barrels.");
+            }
+
+            // 4. Grounded round cleanup destroys stray arrow/bolt projectiles inside arena bounds while preserving world objects
+            Assert.True(ZdoRoundCleaner.IsRoundProjectilePrefabName("bow_projectile"));
+            Assert.True(ZdoRoundCleaner.IsRoundProjectilePrefabName("arbalest_projectile_bone"));
+            Assert.True(ZdoRoundCleaner.IsRoundProjectilePrefabName("TTT_FrostCrossbow_Projectile"));
+            Assert.False(ZdoRoundCleaner.IsRoundProjectilePrefabName("Oak1"));
+            Assert.True(ZdoRoundCleaner.ShouldDestroyZdoInRoundCleanup(
+                elevationY: 42f,
+                isProtectedPlayer: false,
+                isArenaPiece: false,
+                hasRoundDynamicTag: false,
+                hasCorpseTagOrPrefab: false,
+                isDroppedItem: false,
+                isTttRoundItemPrefab: false,
+                isRoundProjectile: true,
+                inHorizontalBounds: true,
+                inVerticalBounds: true,
+                zdoY: 42f));
+            Assert.False(ZdoRoundCleaner.ShouldDestroyZdoInRoundCleanup(
+                elevationY: 42f,
+                isProtectedPlayer: false,
+                isArenaPiece: false,
+                hasRoundDynamicTag: false,
+                hasCorpseTagOrPrefab: false,
+                isDroppedItem: false,
+                isTttRoundItemPrefab: false,
+                isRoundProjectile: true,
+                inHorizontalBounds: false,
+                inVerticalBounds: true,
+                zdoY: 42f));
+        }
     }
 }

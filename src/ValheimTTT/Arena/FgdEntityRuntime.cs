@@ -329,7 +329,11 @@ namespace ValheimTTT.Arena
             RestoreAllDestroyedTrapPieces();
             RoundStateMachine.Instance.ClearOpenTrapdoors();
             SkyArenaManager.Instance.RespawnAllMissingTaggedPieces();
-            ZdoRoundCleaner.Instance.CleanupDynamicRoundZdos(centerX, elevationY, centerZ);
+            ZdoRoundCleaner.Instance.CleanupArenaRoundArtifacts(
+                centerX,
+                elevationY,
+                centerZ,
+                Math.Max(260f, boundaryRadius + 40f));
             _cachedTesterLightsByTag.Clear();
             RebuildTesterLanternCache();
 

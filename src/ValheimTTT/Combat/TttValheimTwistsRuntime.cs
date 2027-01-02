@@ -2232,6 +2232,86 @@ namespace ValheimTTT.Combat
             SpawnClientTransientVfx(center, "vfx_fireball_explode", "vfx_surtlingfire_hit", 3.0f);
         }
 
+        public const float FallenShieldFloorClearanceMeters = 0.025f;
+        public const float FallenShieldFallbackLiftMeters = 0.05f;
+        public const float PerchedRavenFloorClearanceMeters = 0.03f;
+        public const float PerchedRavenMinFallbackLiftMeters = 0.22f;
+
+        /// <summary>
+        /// Pure-C# orientation solver that guarantees a round shield (or any flat disc prop)
+        /// lies completely flat in the horizontal XZ plane regardless of which local axis the
+        /// source Valheim prefab authors as its disc normal (X, Y, or Z).
+        /// </summary>
+        public static (float PitchXDeg, float RollZDeg) ComputeFlatDiscOrientationOffsetDeg(
+            float sizeX,
+            float sizeY,
+            float sizeZ)
+        {
+            if (float.IsNaN(sizeX) || float.IsInfinity(sizeX) ||
+                float.IsNaN(sizeY) || float.IsInfinity(sizeY) ||
+                float.IsNaN(sizeZ) || float.IsInfinity(sizeZ))
+            {
+                return (0f, 0f);
+            }
+
+            float ax = Math.Abs(sizeX);
+            float ay = Math.Abs(sizeY);
+            float az = Math.Abs(sizeZ);
+            if (ax <= 0.001f && ay <= 0.001f && az <= 0.001f)
+            {
+                return (0f, 0f);
+            }
+
+            // Disc already lies flat in XZ (thin normal axis is local Y).
+            if (ay <= ax && ay <= az)
+            {
+                return (0f, 0f);
+            }
+
+            // Disc stands upright in XY (thin normal axis is local Z) -> pitch +90 deg around X.
+            if (az <= ax && az <= ay)
+            {
+                return (90f, 0f);
+            }
+
+            // Disc stands upright in YZ (thin normal axis is local X) -> roll +90 deg around Z.
+            return (0f, 90f);
+        }
+
+        /// <summary>
+        /// Pure-C# vertical grounding solver that seats a prop's measured world-space bounds min-Y
+        /// cleanly onto <paramref name="floorY"/> + <paramref name="clearanceMeters"/>, falling back
+        /// to <paramref name="fallbackLiftMeters"/> when mesh bounds are unavailable or unshifted.
+        /// </summary>
+        public static float ComputeGroundedPropVerticalLift(
+            float floorY,
+            float measuredMinY,
+            float clearanceMeters,
+            float fallbackLiftMeters,
+            bool hasMeasuredBounds,
+            bool enforceMinLiftWhenAboveFloor = false)
+        {
+            if (!hasMeasuredBounds ||
+                float.IsNaN(floorY) || float.IsInfinity(floorY) ||
+                float.IsNaN(measuredMinY) || float.IsInfinity(measuredMinY))
+            {
+                return fallbackLiftMeters;
+            }
+
+            float lift = (floorY + clearanceMeters) - measuredMinY;
+            if (float.IsNaN(lift) || float.IsInfinity(lift) || lift < -1.5f || lift > 1.5f)
+            {
+                return fallbackLiftMeters;
+            }
+
+            if (enforceMinLiftWhenAboveFloor && measuredMinY >= floorY - 0.01f)
+            {
+                return Math.Max(lift, fallbackLiftMeters);
+            }
+
+            return lift;
+        }
+
         public static void SpawnCorpseCrimeSceneDressing(Vector3 corpsePos)
         {
             if (GUIManager.IsHeadless())
@@ -2269,16 +2349,17 @@ namespace ValheimTTT.Combat
 
             float baseAngle = Mathf.Abs(corpsePos.x * 1.37f + corpsePos.z * 2.13f) % (Mathf.PI * 2f);
 
-            // 1. Fallen Viking Round Shield tilted flat on the ground ~0.85m beside the body.
+            // 1. Fallen Viking Round Shield lying flat on top of the floor ~0.85m beside the body.
             Vector3 shieldOffset = new Vector3(Mathf.Cos(baseAngle), 0f, Mathf.Sin(baseAngle)) * 0.85f;
             Vector3 shieldPos = corpsePos + shieldOffset;
-            shieldPos.y = SampleCrimeSceneGroundY(shieldPos, corpsePos.y) + 0.04f;
-            Quaternion shieldRot = Quaternion.Euler(84f, baseAngle * Mathf.Rad2Deg + 25f, 12f);
+            float shieldFloorY = SampleCrimeSceneGroundY(shieldPos, corpsePos.y);
+            shieldPos.y = shieldFloorY;
+            float shieldYawDeg = baseAngle * Mathf.Rad2Deg + 25f;
 
             GameObject? shieldGo = TryInstantiateStrippedPrefab(
                 CrimeSceneShieldPrefabs,
                 shieldPos,
-                shieldRot,
+                Quaternion.identity,
                 "TTT_CrimeScene_FallenShield",
                 Vector3.one,
                 stripAudioAndBirds: true,
@@ -2286,16 +2367,32 @@ namespace ValheimTTT.Combat
             if (shieldGo != null)
             {
                 DisableAllCloneAnimators(shieldGo, disableComponent: true);
+                bool hasIdentityBounds = TryMeasureCrimeScenePropBounds(shieldGo, out Bounds identityBounds);
+                (float pitchX, float rollZ) = hasIdentityBounds
+                    ? ComputeFlatDiscOrientationOffsetDeg(identityBounds.size.x, identityBounds.size.y, identityBounds.size.z)
+                    : (0f, 0f);
+                shieldGo.transform.rotation = Quaternion.Euler(0f, shieldYawDeg, 0f) * Quaternion.Euler(pitchX, 0f, rollZ);
+
+                bool hasFlatBounds = TryMeasureCrimeScenePropBounds(shieldGo, out Bounds flatBounds);
+                float shieldLift = ComputeGroundedPropVerticalLift(
+                    shieldFloorY,
+                    flatBounds.min.y,
+                    FallenShieldFloorClearanceMeters,
+                    FallenShieldFallbackLiftMeters,
+                    hasFlatBounds,
+                    enforceMinLiftWhenAboveFloor: false);
+                shieldGo.transform.position = new Vector3(shieldPos.x, shieldFloorY + shieldLift, shieldPos.z);
             }
 
             // 2. Perched & Circling Zero-ZDO Ravens.
             GameObject? ravenPrefab = TryFindTwistPrefab(CrimeSceneRavenPrefabs);
             if (ravenPrefab != null)
             {
-                // Perched raven ~1.1m away facing the corpse.
+                // Perched raven ~1.1m away facing the corpse, with its base lifted cleanly onto the floor tiles.
                 float perchAngle = baseAngle + 2.35f;
                 Vector3 perchPos = corpsePos + new Vector3(Mathf.Cos(perchAngle), 0f, Mathf.Sin(perchAngle)) * 1.10f;
-                perchPos.y = SampleCrimeSceneGroundY(perchPos, corpsePos.y);
+                float perchFloorY = SampleCrimeSceneGroundY(perchPos, corpsePos.y);
+                perchPos.y = perchFloorY;
                 Vector3 toCorpse = corpsePos - perchPos;
                 toCorpse.y = 0f;
                 Quaternion perchRot = toCorpse.sqrMagnitude > 0.001f
@@ -2311,6 +2408,18 @@ namespace ValheimTTT.Combat
                     stripAudioAndBirds: true,
                     disableAnimators: true,
                     parentOverride: root.transform);
+                if (perchedRaven != null)
+                {
+                    bool hasRavenBounds = TryMeasureCrimeScenePropBounds(perchedRaven, out Bounds ravenBounds);
+                    float ravenLift = ComputeGroundedPropVerticalLift(
+                        perchFloorY,
+                        ravenBounds.min.y,
+                        PerchedRavenFloorClearanceMeters,
+                        PerchedRavenMinFallbackLiftMeters,
+                        hasRavenBounds,
+                        enforceMinLiftWhenAboveFloor: true);
+                    perchedRaven.transform.position = new Vector3(perchPos.x, perchFloorY + ravenLift, perchPos.z);
+                }
 
                 // Second raven slowly circling ~2.3m overhead — keep Animator enabled (with fireEvents=false)
                 // so the bird flaps and glides naturally instead of orbiting frozen.
@@ -2338,8 +2447,6 @@ namespace ValheimTTT.Combat
                     CrimeSceneRavenOrbitBehaviour orbit = circlingRaven.AddComponent<CrimeSceneRavenOrbitBehaviour>();
                     orbit.Initialize(corpsePos, orbitRadius: 1.65f, orbitHeight: 2.3f, angularSpeedRad: 0.72f, phase: baseAngle);
                 }
-
-                _ = perchedRaven;
             }
 
             ClientCorpseCrimeScenes.Add((corpsePos, root));
@@ -2372,12 +2479,172 @@ namespace ValheimTTT.Combat
         private static float SampleCrimeSceneGroundY(Vector3 probePos, float fallbackY)
         {
             Vector3 origin = new Vector3(probePos.x, fallbackY + 1.25f, probePos.z);
-            if (Physics.Raycast(origin, Vector3.down, out RaycastHit hit, 3.0f, Physics.DefaultRaycastLayers, QueryTriggerInteraction.Ignore))
+            RaycastHit[] hits = Physics.RaycastAll(origin, Vector3.down, 3.0f, Physics.DefaultRaycastLayers, QueryTriggerInteraction.Ignore);
+            if (hits != null && hits.Length > 0)
             {
-                return hit.point.y;
+                float bestY = float.MinValue;
+                bool found = false;
+                for (int i = 0; i < hits.Length; i++)
+                {
+                    Collider? col = hits[i].collider;
+                    if (col == null || col.isTrigger)
+                    {
+                        continue;
+                    }
+
+                    if (col.GetComponentInParent<Character>() != null ||
+                        col.GetComponentInParent<ValheimTTT.Death.TttCorpseComponent>() != null)
+                    {
+                        continue;
+                    }
+
+                    if (_visualRoot != null && col.transform.IsChildOf(_visualRoot.transform))
+                    {
+                        continue;
+                    }
+
+                    float hy = hits[i].point.y;
+                    if (hy >= fallbackY - 1.5f && hy <= fallbackY + 0.95f && hy > bestY)
+                    {
+                        bestY = hy;
+                        found = true;
+                    }
+                }
+
+                if (found)
+                {
+                    return bestY;
+                }
             }
 
             return fallbackY;
+        }
+
+        private static bool TryMeasureCrimeScenePropBounds(GameObject root, out Bounds combined)
+        {
+            combined = default;
+            if (root == null)
+            {
+                return false;
+            }
+
+            bool hasBounds = false;
+            Renderer[] renderers = root.GetComponentsInChildren<Renderer>(includeInactive: false);
+            for (int i = 0; i < renderers.Length; i++)
+            {
+                Renderer? r = renderers[i];
+                if (r == null || !r.enabled || !r.gameObject.activeInHierarchy)
+                {
+                    continue;
+                }
+
+                if (r is ParticleSystemRenderer || r is TrailRenderer || r is LineRenderer)
+                {
+                    continue;
+                }
+
+                if (r is SkinnedMeshRenderer smr)
+                {
+                    bool bakedOk = false;
+                    Mesh? baked = null;
+                    try
+                    {
+                        baked = new Mesh();
+                        smr.BakeMesh(baked);
+                        Bounds bakedBounds = baked.bounds;
+                        if (bakedBounds.size.sqrMagnitude > 0.00001f)
+                        {
+                            Matrix4x4 trs = Matrix4x4.TRS(smr.transform.position, smr.transform.rotation, Vector3.one);
+                            EncapsulateTransformedBounds(ref combined, ref hasBounds, bakedBounds, trs);
+                            bakedOk = true;
+                        }
+                    }
+                    catch
+                    {
+                        bakedOk = false;
+                    }
+                    finally
+                    {
+                        if (baked != null)
+                        {
+                            UnityEngine.Object.Destroy(baked);
+                        }
+                    }
+
+                    if (!bakedOk)
+                    {
+                        Bounds wb = smr.bounds;
+                        if (wb.size.sqrMagnitude > 0.00001f)
+                        {
+                            EncapsulateWorldBounds(ref combined, ref hasBounds, wb);
+                        }
+                    }
+
+                    continue;
+                }
+
+                MeshFilter? mf = r.GetComponent<MeshFilter>();
+                if (mf != null && mf.sharedMesh != null)
+                {
+                    Bounds localBounds = mf.sharedMesh.bounds;
+                    if (localBounds.size.sqrMagnitude > 0.00001f)
+                    {
+                        EncapsulateTransformedBounds(ref combined, ref hasBounds, localBounds, mf.transform.localToWorldMatrix);
+                        continue;
+                    }
+                }
+
+                Bounds fallbackWorld = r.bounds;
+                if (fallbackWorld.size.sqrMagnitude > 0.00001f)
+                {
+                    EncapsulateWorldBounds(ref combined, ref hasBounds, fallbackWorld);
+                }
+            }
+
+            return hasBounds;
+        }
+
+        private static void EncapsulateTransformedBounds(
+            ref Bounds combined,
+            ref bool hasBounds,
+            Bounds localBounds,
+            Matrix4x4 localToWorld)
+        {
+            Vector3 c = localBounds.center;
+            Vector3 e = localBounds.extents;
+            for (int sx = -1; sx <= 1; sx += 2)
+            {
+                for (int sy = -1; sy <= 1; sy += 2)
+                {
+                    for (int sz = -1; sz <= 1; sz += 2)
+                    {
+                        Vector3 worldCorner = localToWorld.MultiplyPoint3x4(
+                            new Vector3(c.x + sx * e.x, c.y + sy * e.y, c.z + sz * e.z));
+                        if (!hasBounds)
+                        {
+                            combined = new Bounds(worldCorner, Vector3.zero);
+                            hasBounds = true;
+                        }
+                        else
+                        {
+                            combined.Encapsulate(worldCorner);
+                        }
+                    }
+                }
+            }
+        }
+
+        private static void EncapsulateWorldBounds(ref Bounds combined, ref bool hasBounds, Bounds worldBounds)
+        {
+            if (!hasBounds)
+            {
+                combined = worldBounds;
+                hasBounds = true;
+            }
+            else
+            {
+                combined.Encapsulate(worldBounds);
+            }
         }
 
         public static void RemoveClientTarPuddleVisual(int puddleId)

@@ -11,6 +11,45 @@ namespace ValheimTTT.Arena
 
         private const float SkyArenaAltitudeThresholdY = 5000f;
 
+        private static readonly HashSet<string> TttRoundProjectilePrefabNames =
+            new HashSet<string>(StringComparer.OrdinalIgnoreCase)
+            {
+                "bow_projectile",
+                "bow_projectile_flint",
+                "bow_projectile_bronze",
+                "bow_projectile_iron",
+                "bow_projectile_silver",
+                "bow_projectile_obsidian",
+                "bow_projectile_needle",
+                "bow_projectile_fire",
+                "bow_projectile_frost",
+                "bow_projectile_poison",
+                "bow_projectile_carapace",
+                "bow_projectile_charred",
+                "arbalest_projectile_bone",
+                "arbalest_projectile_iron",
+                "arbalest_projectile_blackmetal",
+                "arbalest_projectile_carapace",
+                "arbalest_projectile_fire",
+                "arbalest_projectile_charred",
+                "spear_flint_projectile",
+                "spear_bronze_projectile",
+                "spear_ancientbark_projectile",
+                "spear_wolffang_projectile",
+                "spear_carapace_projectile",
+                "spear_chitin_projectile",
+                "spear_splitner_projectile",
+                "bomb_ooze_projectile",
+                "bomb_bile_projectile",
+                "bomb_lava_projectile",
+                "bomb_smoke_projectile",
+                "TTT_ThrowingKnives_Projectile",
+                "TTT_FrostCrossbow_Projectile",
+                "TTT_SmokeBomb_Projectile",
+                "TTT_FireBomb_Projectile",
+                "TTT_Discombobulator_Projectile"
+            };
+
         private static class ValheimHashes
         {
             public static readonly int PlayerPrefabHash = "Player".GetStableHashCode();
@@ -20,6 +59,18 @@ namespace ValheimTTT.Arena
             public static readonly int DarkwoodGateHash = "darkwood_gate".GetStableHashCode();
             public static readonly int WoodGateHash = "wood_gate".GetStableHashCode();
             public static readonly HashSet<int> TttRoundItemPrefabHashes = BuildTttRoundItemPrefabHashes();
+            public static readonly HashSet<int> TttRoundProjectilePrefabHashes = BuildTttRoundProjectilePrefabHashes();
+
+            private static HashSet<int> BuildTttRoundProjectilePrefabHashes()
+            {
+                var hashes = new HashSet<int>();
+                foreach (string name in TttRoundProjectilePrefabNames)
+                {
+                    hashes.Add(name.GetStableHashCode());
+                }
+
+                return hashes;
+            }
 
             private static HashSet<int> BuildTttRoundItemPrefabHashes()
             {
@@ -86,11 +137,22 @@ namespace ValheimTTT.Arena
             return ValheimHashes.TttRoundItemPrefabHashes.Contains(prefabHash);
         }
 
+        public static bool IsRoundProjectilePrefabName(string? prefabName)
+        {
+            return !string.IsNullOrWhiteSpace(prefabName) &&
+                   TttRoundProjectilePrefabNames.Contains(prefabName!.Trim());
+        }
+
+        public static bool IsRoundProjectilePrefabHash(int prefabHash)
+        {
+            return ValheimHashes.TttRoundProjectilePrefabHashes.Contains(prefabHash);
+        }
+
         /// <summary>
         /// Pure-C# round-cleanup decision predicate (directly testable under net8.0).
         /// CRITICAL: When elevationY &lt; 5000f (Grounded / Ocean / OpenWorld), NEVER destroys untagged world
-        /// trees, rocks, dungeons, or player bases — ONLY sweeps ZDOs carrying TttZdoKeys dynamic/corpse tags
-        /// or TTT round ItemDrops inside the arena bounds.
+        /// trees, rocks, dungeons, or player bases — ONLY sweeps ZDOs carrying TttZdoKeys dynamic/corpse tags,
+        /// stray fired round projectiles, or TTT round ItemDrops inside the arena bounds.
         /// </summary>
         public static bool ShouldDestroyZdoInRoundCleanup(
             float elevationY,
@@ -100,6 +162,33 @@ namespace ValheimTTT.Arena
             bool hasCorpseTagOrPrefab,
             bool isDroppedItem,
             bool isTttRoundItemPrefab,
+            bool inHorizontalBounds,
+            bool inVerticalBounds,
+            float zdoY)
+        {
+            return ShouldDestroyZdoInRoundCleanup(
+                elevationY,
+                isProtectedPlayer,
+                isArenaPiece,
+                hasRoundDynamicTag,
+                hasCorpseTagOrPrefab,
+                isDroppedItem,
+                isTttRoundItemPrefab,
+                isRoundProjectile: false,
+                inHorizontalBounds,
+                inVerticalBounds,
+                zdoY);
+        }
+
+        public static bool ShouldDestroyZdoInRoundCleanup(
+            float elevationY,
+            bool isProtectedPlayer,
+            bool isArenaPiece,
+            bool hasRoundDynamicTag,
+            bool hasCorpseTagOrPrefab,
+            bool isDroppedItem,
+            bool isTttRoundItemPrefab,
+            bool isRoundProjectile,
             bool inHorizontalBounds,
             bool inVerticalBounds,
             float zdoY)
@@ -114,6 +203,11 @@ namespace ValheimTTT.Arena
             if (elevationY < SkyArenaAltitudeThresholdY)
             {
                 if (isTaggedDynamic && inHorizontalBounds)
+                {
+                    return true;
+                }
+
+                if (isRoundProjectile && inHorizontalBounds && inVerticalBounds)
                 {
                     return true;
                 }
@@ -137,12 +231,103 @@ namespace ValheimTTT.Arena
                 return true;
             }
 
-            if (inHorizontalBounds && zdoY >= 4800f && isDroppedItem)
+            if (inHorizontalBounds && zdoY >= 4800f && (isDroppedItem || isRoundProjectile))
             {
                 return true;
             }
 
             return false;
+        }
+
+        /// <summary>
+        /// Full round-reset artifact sweep: destroys dynamic round ZDOs on the server AND clears
+        /// any stray/stuck ground arrows, crossbow bolts, spears, or thrown projectiles inside the arena.
+        /// </summary>
+        public int CleanupArenaRoundArtifacts(float centerX, float elevationY, float centerZ, float radiusMeters = 260f)
+        {
+            int removedZdos = CleanupDynamicRoundZdos(centerX, elevationY, centerZ, radiusMeters);
+            int removedProjectiles = CleanupStrayArenaProjectiles(centerX, elevationY, centerZ, radiusMeters);
+            return removedZdos + removedProjectiles;
+        }
+
+        /// <summary>
+        /// Sweeps active or ground-embedded Unity Projectile instances (stuck arrows, crossbow bolts,
+        /// thrown spears/knives) inside the arena bounds on round reset without touching inactive prefab templates.
+        /// </summary>
+        public int CleanupStrayArenaProjectiles(float centerX, float elevationY, float centerZ, float radiusMeters = 260f)
+        {
+            float effectiveRadius = Math.Max(260f, radiusMeters);
+            float radiusSq = effectiveRadius * effectiveRadius;
+            float minY = elevationY - 120f;
+            float maxY = elevationY + 300f;
+
+            bool isServer = ZNet.instance != null && ZNet.instance.IsServer();
+            long sessionId = isServer && ZDOMan.instance != null ? ZDOMan.GetSessionID() : 0L;
+
+            Projectile[]? projectiles = UnityEngine.Object.FindObjectsByType<Projectile>(FindObjectsSortMode.None);
+            if (projectiles == null || projectiles.Length == 0)
+            {
+                return 0;
+            }
+
+            int removed = 0;
+            bool destroyedAnyZdo = false;
+
+            for (int i = 0; i < projectiles.Length; i++)
+            {
+                Projectile? proj = projectiles[i];
+                if (proj == null || proj.gameObject == null || !proj.gameObject.activeInHierarchy)
+                {
+                    continue;
+                }
+
+                Vector3 pos = proj.transform.position;
+                float dx = pos.x - centerX;
+                float dz = pos.z - centerZ;
+                if ((dx * dx + dz * dz) > radiusSq || pos.y < minY || pos.y > maxY)
+                {
+                    continue;
+                }
+
+                ZNetView? view = proj.GetComponent<ZNetView>();
+                if (view != null && view.IsValid())
+                {
+                    if (!isServer || ZDOMan.instance == null)
+                    {
+                        // Remote clients let the authoritative server ZDO destruction replicate cleanly.
+                        continue;
+                    }
+
+                    ZDO? zdo = view.GetZDO();
+                    if (zdo != null && zdo.IsValid())
+                    {
+                        if (zdo.GetBool(TttZdoKeys.ArenaPieceTag, false))
+                        {
+                            continue;
+                        }
+
+                        zdo.SetOwner(sessionId);
+                        if (ZNetScene.instance != null && ZNetScene.instance.m_instances != null)
+                        {
+                            ZNetScene.instance.m_instances.Remove(zdo);
+                        }
+
+                        view.ResetZDO();
+                        ZDOMan.instance.DestroyZDO(zdo);
+                        destroyedAnyZdo = true;
+                    }
+                }
+
+                UnityEngine.Object.Destroy(proj.gameObject);
+                removed++;
+            }
+
+            if (destroyedAnyZdo && ZDOMan.instance != null)
+            {
+                ZDOMan.instance.SendDestroyed();
+            }
+
+            return removed;
         }
 
         public int CleanupDynamicRoundZdos(float centerX, float elevationY, float centerZ, float radiusMeters = 260f)
@@ -191,6 +376,7 @@ namespace ValheimTTT.Arena
                 bool hasCorpseTagOrPrefab = zdo.GetInt(TttZdoKeys.CorpseUid, 0) != 0 || prefabHash == ValheimHashes.CorpsePrefabHash;
                 bool isDroppedItem = IsDroppedItemZdo(zdo);
                 bool isTttRoundItemPrefab = IsTttRoundItemPrefabHash(prefabHash);
+                bool isRoundProjectile = IsProjectileZdo(zdo, prefabHash);
 
                 if (ShouldDestroyZdoInRoundCleanup(
                         elevationY,
@@ -200,6 +386,7 @@ namespace ValheimTTT.Arena
                         hasCorpseTagOrPrefab: hasCorpseTagOrPrefab,
                         isDroppedItem: isDroppedItem,
                         isTttRoundItemPrefab: isTttRoundItemPrefab,
+                        isRoundProjectile: isRoundProjectile,
                         inHorizontalBounds: inHorizontalBounds,
                         inVerticalBounds: inVerticalBounds,
                         zdoY: pos.y))
@@ -277,6 +464,24 @@ namespace ValheimTTT.Arena
                 ZNetScene.instance.m_instances.TryGetValue(zdo, out ZNetView view) &&
                 view != null &&
                 view.GetComponent<Door>() != null)
+            {
+                return true;
+            }
+
+            return false;
+        }
+
+        private static bool IsProjectileZdo(ZDO zdo, int prefabHash)
+        {
+            if (IsRoundProjectilePrefabHash(prefabHash))
+            {
+                return true;
+            }
+
+            if (ZNetScene.instance != null &&
+                ZNetScene.instance.m_instances.TryGetValue(zdo, out ZNetView view) &&
+                view != null &&
+                view.GetComponent<Projectile>() != null)
             {
                 return true;
             }
