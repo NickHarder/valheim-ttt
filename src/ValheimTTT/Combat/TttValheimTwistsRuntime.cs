@@ -2312,7 +2312,8 @@ namespace ValheimTTT.Combat
                     disableAnimators: true,
                     parentOverride: root.transform);
 
-                // Second raven slowly circling ~2.3m overhead.
+                // Second raven slowly circling ~2.3m overhead — keep Animator enabled (with fireEvents=false)
+                // so the bird flaps and glides naturally instead of orbiting frozen.
                 Vector3 orbitStartPos = corpsePos + new Vector3(1.65f, 2.3f, 0f);
                 GameObject? circlingRaven = InstantiateStrippedPrefabDirect(
                     ravenPrefab,
@@ -2321,10 +2322,19 @@ namespace ValheimTTT.Combat
                     "TTT_CrimeScene_CirclingRaven",
                     Vector3.one,
                     stripAudioAndBirds: true,
-                    disableAnimators: true,
+                    disableAnimators: false,
                     parentOverride: root.transform);
                 if (circlingRaven != null)
                 {
+                    Animator[] circlingAnimators = circlingRaven.GetComponentsInChildren<Animator>(true);
+                    for (int ai = 0; ai < circlingAnimators.Length; ai++)
+                    {
+                        if (circlingAnimators[ai] != null)
+                        {
+                            circlingAnimators[ai].fireEvents = false;
+                        }
+                    }
+
                     CrimeSceneRavenOrbitBehaviour orbit = circlingRaven.AddComponent<CrimeSceneRavenOrbitBehaviour>();
                     orbit.Initialize(corpsePos, orbitRadius: 1.65f, orbitHeight: 2.3f, angularSpeedRad: 0.72f, phase: baseAngle);
                 }

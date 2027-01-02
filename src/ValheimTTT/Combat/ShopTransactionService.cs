@@ -5260,6 +5260,10 @@ namespace ValheimTTT.Combat
         private static Material? _shortCircuitMat;
         private static Material? _shortCircuitLineMat;
 
+        private static readonly int EmissionColorPropId = Shader.PropertyToID("_EmissionColor");
+        private static readonly Color ArmedRuneBaseEmission = new Color(1.0f, 0.18f, 0.14f, 1.0f);
+        private static readonly Color DefusedEmeraldEmission = new Color(0.14f, 0.72f, 0.38f, 1.0f);
+
         private int _uid;
         private float _initialFuseSeconds = 45f;
         private float _nextBeepTime;
@@ -5267,6 +5271,8 @@ namespace ValheimTTT.Combat
         private float _beepFlashIntensity = 0.8f;
         private Light? _light;
         private AudioSource? _audioSource;
+        private Renderer[]? _cachedRenderers;
+        private MaterialPropertyBlock? _mpb;
 
         public float RemainingFuse { get; private set; } = 45f;
         public bool IsResolved { get; private set; }
@@ -5283,6 +5289,9 @@ namespace ValheimTTT.Combat
 
             if (!GUIManager.IsHeadless())
             {
+                _cachedRenderers = GetComponentsInChildren<Renderer>(includeInactive: false);
+                _mpb = new MaterialPropertyBlock();
+
                 _audioSource = gameObject.AddComponent<AudioSource>();
                 _audioSource.spatialBlend = 1f;
                 _audioSource.minDistance = 2f;
@@ -5324,10 +5333,38 @@ namespace ValheimTTT.Combat
                 SpawnSparkShower(transform.position + Vector3.up * 0.34f, sparkColor, sparkCount, 0.32f, 1.8f, ref _fuseSparkMat);
             }
 
+            _beepFlashIntensity = Mathf.MoveTowards(_beepFlashIntensity, 0.65f, Time.deltaTime * 14f);
             if (_light != null)
             {
-                _beepFlashIntensity = Mathf.MoveTowards(_beepFlashIntensity, 0.65f, Time.deltaTime * 14f);
                 _light.intensity = _beepFlashIntensity;
+            }
+
+            if (!GUIManager.IsHeadless())
+            {
+                float flashT = Mathf.InverseLerp(0.65f, 4.2f, _beepFlashIntensity);
+                float emissionMult = Mathf.Lerp(0.85f, 4.10f, flashT);
+                ApplyRuneEmissionColor(ArmedRuneBaseEmission * emissionMult);
+            }
+        }
+
+        private void ApplyRuneEmissionColor(Color color)
+        {
+            if (_mpb == null || _cachedRenderers == null)
+            {
+                return;
+            }
+
+            for (int i = 0; i < _cachedRenderers.Length; i++)
+            {
+                Renderer? r = _cachedRenderers[i];
+                if (r == null || r is ParticleSystemRenderer)
+                {
+                    continue;
+                }
+
+                r.GetPropertyBlock(_mpb);
+                _mpb.SetColor(EmissionColorPropId, color);
+                r.SetPropertyBlock(_mpb);
             }
         }
 
@@ -5395,12 +5432,13 @@ namespace ValheimTTT.Combat
             IsResolved = true;
             if (_light != null)
             {
-                _light.color = Color.green;
-                _light.intensity = 1.0f;
+                _light.color = new Color(0.22f, 0.90f, 0.50f);
+                _light.intensity = 0.85f;
             }
 
             if (!GUIManager.IsHeadless())
             {
+                ApplyRuneEmissionColor(DefusedEmeraldEmission);
                 Vector3 sparkOrigin = transform.position + Vector3.up * 0.34f;
                 SpawnSparkShower(sparkOrigin, new Color(0.22f, 0.85f, 1.0f), 8, 0.58f, 2.4f, ref _defuseBlueSparkMat);
                 SpawnSparkShower(sparkOrigin, new Color(0.30f, 1.0f, 0.60f), 6, 0.52f, 2.0f, ref _defuseGreenSparkMat);
@@ -5595,10 +5633,16 @@ namespace ValheimTTT.Combat
 
     public sealed class TttHealingStationBehaviour : MonoBehaviour, Hoverable, Interactable
     {
+        private static readonly int EmissionColorPropId = Shader.PropertyToID("_EmissionColor");
+        private static readonly Color HealingAuraEmission = new Color(0.24f, 0.78f, 0.38f, 1.0f);
+
         private int _uid;
         private float _maxPool = 200f;
         private float _remainingPool = 200f;
         private float _nextHealTime;
+        private Light? _light;
+        private Renderer[]? _cachedRenderers;
+        private MaterialPropertyBlock? _mpb;
 
         public void Initialize(int uid, float initialPoolHp = 200f)
         {
@@ -5607,6 +5651,46 @@ namespace ValheimTTT.Combat
             _maxPool = clamped;
             _remainingPool = clamped;
             _nextHealTime = 0f;
+            _light = GetComponent<Light>();
+            if (!GUIManager.IsHeadless())
+            {
+                _cachedRenderers = GetComponentsInChildren<Renderer>(includeInactive: false);
+                _mpb = new MaterialPropertyBlock();
+            }
+        }
+
+        private void Update()
+        {
+            if (GUIManager.IsHeadless() || _remainingPool <= 0.5f)
+            {
+                return;
+            }
+
+            float poolRatio = Mathf.Clamp01(_remainingPool / Mathf.Max(1f, _maxPool));
+            float wave = 0.5f + 0.5f * Mathf.Sin(Time.unscaledTime * 2.1f + _uid * 0.73f);
+            float pulse = Mathf.Lerp(0.82f, 1.24f, wave) * (0.45f + 0.55f * poolRatio);
+
+            if (_light != null)
+            {
+                _light.intensity = 1.75f * pulse;
+            }
+
+            if (_mpb != null && _cachedRenderers != null)
+            {
+                Color aura = HealingAuraEmission * (0.28f * pulse);
+                for (int i = 0; i < _cachedRenderers.Length; i++)
+                {
+                    Renderer? r = _cachedRenderers[i];
+                    if (r == null || r is ParticleSystemRenderer)
+                    {
+                        continue;
+                    }
+
+                    r.GetPropertyBlock(_mpb);
+                    _mpb.SetColor(EmissionColorPropId, aura);
+                    r.SetPropertyBlock(_mpb);
+                }
+            }
         }
 
         public void UpdateRemainingPool(float remainingPool)
@@ -5979,13 +6063,58 @@ namespace ValheimTTT.Combat
 
     public sealed class TttBanquetMeadBehaviour : MonoBehaviour, Hoverable, Interactable
     {
+        private static readonly int EmissionColorPropId = Shader.PropertyToID("_EmissionColor");
+        private static readonly Color WarmMeadAuraEmission = new Color(0.85f, 0.56f, 0.16f, 1.0f);
+
         private int _uid;
         private float _nextInteractTime;
+        private Light? _light;
+        private Renderer[]? _cachedRenderers;
+        private MaterialPropertyBlock? _mpb;
 
         public void Initialize(int uid)
         {
             _uid = uid;
             _nextInteractTime = 0f;
+            _light = GetComponent<Light>();
+            if (!GUIManager.IsHeadless())
+            {
+                _cachedRenderers = GetComponentsInChildren<Renderer>(includeInactive: false);
+                _mpb = new MaterialPropertyBlock();
+            }
+        }
+
+        private void Update()
+        {
+            if (GUIManager.IsHeadless())
+            {
+                return;
+            }
+
+            float wave = 0.5f + 0.5f * Mathf.Sin(Time.unscaledTime * 1.85f + _uid * 1.17f);
+            float pulse = Mathf.Lerp(0.84f, 1.20f, wave);
+
+            if (_light != null)
+            {
+                _light.intensity = 1.35f * pulse;
+            }
+
+            if (_mpb != null && _cachedRenderers != null)
+            {
+                Color aura = WarmMeadAuraEmission * (0.22f * pulse);
+                for (int i = 0; i < _cachedRenderers.Length; i++)
+                {
+                    Renderer? r = _cachedRenderers[i];
+                    if (r == null || r is ParticleSystemRenderer)
+                    {
+                        continue;
+                    }
+
+                    r.GetPropertyBlock(_mpb);
+                    _mpb.SetColor(EmissionColorPropId, aura);
+                    r.SetPropertyBlock(_mpb);
+                }
+            }
         }
 
         public string GetHoverText()

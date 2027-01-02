@@ -7,6 +7,8 @@ using System.Text;
 using Jotunn.Managers;
 using UnityEngine;
 using UnityEngine.Rendering;
+using ValheimTTT.Death;
+using ValheimTTT.UI;
 
 namespace ValheimTTT.Arena
 {
@@ -206,9 +208,14 @@ namespace ValheimTTT.Arena
             emissionB: 1.0f,
             emissionIntensity: 1.9f);
 
+        public const float AstrolabeRotorCentroidMinY = 0.68f;
+        public const float AstrolabeRotorOriginY = 0.92f;
+
         private static readonly Dictionary<string, CachedModelAssets> CachedAssetsByKey =
             new Dictionary<string, CachedModelAssets>(StringComparer.Ordinal);
 
+        private static Mesh? _astrolabeBaseMesh;
+        private static Mesh? _astrolabeRotorMesh;
         private static Mesh? _bloodOathSkirtMesh;
         private static Mesh? _bloodOathApronMesh;
         private static Texture2D? _bloodOathApronAlbedo;
@@ -217,6 +224,7 @@ namespace ValheimTTT.Arena
         private static Texture2D? _softFlameGlowTexture;
         private static Material? _additiveFlameMaterial;
         private static Material? _softEmberMaterial;
+        private static AudioClip? _divinerChimeClip;
 
         private sealed class TttModelLightFlicker : MonoBehaviour
         {
@@ -465,9 +473,168 @@ namespace ValheimTTT.Arena
         }
 
         /// <summary>
+        /// Partitions parsed <c>ttt_detective_astrolabe</c> OBJ triangles into stationary base geometry
+        /// and rotating upper celestial rings/orb geometry (triangle centroid <c>cy &gt; 0.68f</c>,
+        /// with rotor vertices translated by <c>-(0f, 0.92f, 0f)</c> so local origin is the ring center).
+        /// Pure-C# for direct net8.0 unit testing.
+        /// </summary>
+        public static void PartitionAstrolabeObjTriangles(
+            ParsedCustomObjMeshData parsed,
+            out ParsedCustomObjMeshData baseMeshData,
+            out ParsedCustomObjMeshData rotorMeshData)
+        {
+            if (parsed == null)
+            {
+                throw new ArgumentNullException(nameof(parsed));
+            }
+
+            var baseVx = new List<float>(parsed.VertexCount);
+            var baseVy = new List<float>(parsed.VertexCount);
+            var baseVz = new List<float>(parsed.VertexCount);
+            var baseU = new List<float>(parsed.VertexCount);
+            var baseV = new List<float>(parsed.VertexCount);
+            var baseNx = new List<float>(parsed.VertexCount);
+            var baseNy = new List<float>(parsed.VertexCount);
+            var baseNz = new List<float>(parsed.VertexCount);
+            var baseTris = new List<int>(parsed.Triangles.Length);
+            var baseRemap = new Dictionary<int, int>(parsed.VertexCount);
+
+            var rotorVx = new List<float>(parsed.VertexCount);
+            var rotorVy = new List<float>(parsed.VertexCount);
+            var rotorVz = new List<float>(parsed.VertexCount);
+            var rotorU = new List<float>(parsed.VertexCount);
+            var rotorV = new List<float>(parsed.VertexCount);
+            var rotorNx = new List<float>(parsed.VertexCount);
+            var rotorNy = new List<float>(parsed.VertexCount);
+            var rotorNz = new List<float>(parsed.VertexCount);
+            var rotorTris = new List<int>(parsed.Triangles.Length);
+            var rotorRemap = new Dictionary<int, int>(parsed.VertexCount);
+
+            float baseMinY = float.PositiveInfinity;
+            float baseMaxY = float.NegativeInfinity;
+            float rotorMinY = float.PositiveInfinity;
+            float rotorMaxY = float.NegativeInfinity;
+
+            int triLen = parsed.Triangles.Length;
+            for (int t = 0; t + 2 < triLen; t += 3)
+            {
+                int i0 = parsed.Triangles[t];
+                int i1 = parsed.Triangles[t + 1];
+                int i2 = parsed.Triangles[t + 2];
+                float cy = (parsed.VerticesY[i0] + parsed.VerticesY[i1] + parsed.VerticesY[i2]) / 3.0f;
+
+                if (cy > AstrolabeRotorCentroidMinY)
+                {
+                    rotorTris.Add(AddPartitionVertex(
+                        parsed, i0, AstrolabeRotorOriginY,
+                        rotorRemap, rotorVx, rotorVy, rotorVz, rotorU, rotorV, rotorNx, rotorNy, rotorNz,
+                        ref rotorMinY, ref rotorMaxY));
+                    rotorTris.Add(AddPartitionVertex(
+                        parsed, i1, AstrolabeRotorOriginY,
+                        rotorRemap, rotorVx, rotorVy, rotorVz, rotorU, rotorV, rotorNx, rotorNy, rotorNz,
+                        ref rotorMinY, ref rotorMaxY));
+                    rotorTris.Add(AddPartitionVertex(
+                        parsed, i2, AstrolabeRotorOriginY,
+                        rotorRemap, rotorVx, rotorVy, rotorVz, rotorU, rotorV, rotorNx, rotorNy, rotorNz,
+                        ref rotorMinY, ref rotorMaxY));
+                }
+                else
+                {
+                    baseTris.Add(AddPartitionVertex(
+                        parsed, i0, 0f,
+                        baseRemap, baseVx, baseVy, baseVz, baseU, baseV, baseNx, baseNy, baseNz,
+                        ref baseMinY, ref baseMaxY));
+                    baseTris.Add(AddPartitionVertex(
+                        parsed, i1, 0f,
+                        baseRemap, baseVx, baseVy, baseVz, baseU, baseV, baseNx, baseNy, baseNz,
+                        ref baseMinY, ref baseMaxY));
+                    baseTris.Add(AddPartitionVertex(
+                        parsed, i2, 0f,
+                        baseRemap, baseVx, baseVy, baseVz, baseU, baseV, baseNx, baseNy, baseNz,
+                        ref baseMinY, ref baseMaxY));
+                }
+            }
+
+            if (float.IsInfinity(baseMinY)) baseMinY = 0f;
+            if (float.IsInfinity(baseMaxY)) baseMaxY = 0f;
+            if (float.IsInfinity(rotorMinY)) rotorMinY = 0f;
+            if (float.IsInfinity(rotorMaxY)) rotorMaxY = 0f;
+
+            baseMeshData = new ParsedCustomObjMeshData(
+                baseVx.ToArray(),
+                baseVy.ToArray(),
+                baseVz.ToArray(),
+                baseU.ToArray(),
+                baseV.ToArray(),
+                baseNx.ToArray(),
+                baseNy.ToArray(),
+                baseNz.ToArray(),
+                baseTris.ToArray(),
+                parsed.HasUvs,
+                parsed.HasNormals,
+                baseMinY,
+                baseMaxY);
+
+            rotorMeshData = new ParsedCustomObjMeshData(
+                rotorVx.ToArray(),
+                rotorVy.ToArray(),
+                rotorVz.ToArray(),
+                rotorU.ToArray(),
+                rotorV.ToArray(),
+                rotorNx.ToArray(),
+                rotorNy.ToArray(),
+                rotorNz.ToArray(),
+                rotorTris.ToArray(),
+                parsed.HasUvs,
+                parsed.HasNormals,
+                rotorMinY,
+                rotorMaxY);
+        }
+
+        private static int AddPartitionVertex(
+            ParsedCustomObjMeshData parsed,
+            int srcIndex,
+            float yOffsetToSubtract,
+            Dictionary<int, int> remap,
+            List<float> dstVx,
+            List<float> dstVy,
+            List<float> dstVz,
+            List<float> dstU,
+            List<float> dstV,
+            List<float> dstNx,
+            List<float> dstNy,
+            List<float> dstNz,
+            ref float minY,
+            ref float maxY)
+        {
+            if (remap.TryGetValue(srcIndex, out int existing))
+            {
+                return existing;
+            }
+
+            int dstIndex = dstVx.Count;
+            remap[srcIndex] = dstIndex;
+
+            float vy = parsed.VerticesY[srcIndex] - yOffsetToSubtract;
+            dstVx.Add(parsed.VerticesX[srcIndex]);
+            dstVy.Add(vy);
+            dstVz.Add(parsed.VerticesZ[srcIndex]);
+            dstU.Add(parsed.UvsX[srcIndex]);
+            dstV.Add(parsed.UvsY[srcIndex]);
+            dstNx.Add(parsed.NormalsX[srcIndex]);
+            dstNy.Add(parsed.NormalsY[srcIndex]);
+            dstNz.Add(parsed.NormalsZ[srcIndex]);
+
+            if (vy < minY) minY = vy;
+            if (vy > maxY) maxY = vy;
+            return dstIndex;
+        }
+
+        /// <summary>
         /// Creates a zero-ZDO client visual instance of the custom 3D Blood-Oath Runestone.
         /// Raises the base plinth by +0.16m with a grounded stone foundation skirt so all 3 flagstone
-        /// steps sit proud above meadow terrain, and attaches a warm crimson-amber bowl light + rising embers.
+        /// steps sit proud above meadow terrain, and attaches a warm crimson-amber bowl light, rising embers,
+        /// living rune breathing/verdict animator, and Valheim 1.0 piece-layer Hoverable/Interactable collider.
         /// Returns null on headless servers or if assets fail to load.
         /// </summary>
         public static GameObject? CreateBloodOathStoneInstance(
@@ -492,10 +659,43 @@ namespace ValheimTTT.Arena
                 return null;
             }
 
+            int pieceLayer = LayerMask.NameToLayer("piece");
+            go.layer = pieceLayer >= 0 ? pieceLayer : 0;
+
+            BoxCollider interactCol = go.AddComponent<BoxCollider>();
+            interactCol.isTrigger = false;
+            interactCol.center = new Vector3(0f, 1.15f, 0f);
+            interactCol.size = new Vector3(1.55f, 2.35f, 1.55f);
+
+            string testerId = ExtractTesterIdFromInstanceName(instanceName);
+
+            TttBloodOathAnimator animator = go.AddComponent<TttBloodOathAnimator>();
+            animator.Initialize(testerId, go.GetComponent<MeshRenderer>());
+
+            TttBloodOathInteractable interactable = go.AddComponent<TttBloodOathInteractable>();
+            interactable.TesterId = testerId;
+
             AttachBloodOathFoundationSkirt(go);
             AttachBloodOathClearingApron(go);
             AttachBloodOathBowlVfxAndLight(go);
             return go;
+        }
+
+        private static string ExtractTesterIdFromInstanceName(string? instanceName)
+        {
+            if (string.IsNullOrWhiteSpace(instanceName))
+            {
+                return string.Empty;
+            }
+
+            const string prefix = "ValheimTTT_BloodOathMonolith_";
+            if (instanceName!.StartsWith(prefix, StringComparison.OrdinalIgnoreCase) &&
+                instanceName.Length > prefix.Length)
+            {
+                return instanceName.Substring(prefix.Length);
+            }
+
+            return string.Empty;
         }
 
         /// <summary>
@@ -538,7 +738,10 @@ namespace ValheimTTT.Arena
         }
 
         /// <summary>
-        /// Creates a zero-ZDO client visual instance of the custom 3D Detective Brass Astrolabe.
+        /// Creates a zero-ZDO client visual instance of the custom 3D Detective Brass Astrolabe
+        /// with a separately rotating upper celestial ring rotor, living cyan rune breathing animator,
+        /// and piece-layer <see cref="TttRunicDivinerInteractable"/> collider.
+        /// Falls back cleanly to a single mesh if 0 rotor triangles match.
         /// Returns null on headless servers or if assets fail to load.
         /// </summary>
         public static GameObject? CreateDetectiveAstrolabeInstance(
@@ -547,7 +750,211 @@ namespace ValheimTTT.Arena
             Quaternion worldRot,
             Transform? parent)
         {
-            return CreateModelInstance(DetectiveAstrolabeSpec, instanceName, worldPos, worldRot, parent);
+            if (GUIManager.IsHeadless())
+            {
+                return null;
+            }
+
+            Material? material = GetOrBuildMaterial(DetectiveAstrolabeSpec);
+            if (material == null)
+            {
+                return null;
+            }
+
+            EnsureAstrolabeSplitMeshesBuilt();
+            Mesh? baseMesh = _astrolabeBaseMesh;
+            Mesh? rotorMesh = _astrolabeRotorMesh;
+
+            GameObject? go;
+            Transform? rotorTransform = null;
+            MeshRenderer? baseRenderer;
+            MeshRenderer? rotorRenderer = null;
+
+            if (baseMesh != null && rotorMesh != null)
+            {
+                go = new GameObject(string.IsNullOrWhiteSpace(instanceName) ? DetectiveAstrolabeSpec.DefaultInstanceName : instanceName);
+                go.hideFlags = HideFlags.HideAndDontSave;
+                if (parent != null)
+                {
+                    go.transform.SetParent(parent, worldPositionStays: false);
+                }
+
+                go.transform.position = worldPos;
+                go.transform.rotation = worldRot;
+                go.transform.localScale = Vector3.one;
+
+                MeshFilter baseMf = go.AddComponent<MeshFilter>();
+                baseMf.sharedMesh = baseMesh;
+
+                baseRenderer = go.AddComponent<MeshRenderer>();
+                baseRenderer.sharedMaterial = material;
+                baseRenderer.shadowCastingMode = ShadowCastingMode.On;
+                baseRenderer.receiveShadows = true;
+
+                var rotorGo = new GameObject("AstrolabeCelestialRotor");
+                rotorGo.hideFlags = HideFlags.HideAndDontSave;
+                rotorGo.transform.SetParent(go.transform, worldPositionStays: false);
+                rotorGo.transform.localPosition = new Vector3(0f, AstrolabeRotorOriginY, 0f);
+                rotorGo.transform.localRotation = Quaternion.identity;
+                rotorGo.transform.localScale = Vector3.one;
+
+                MeshFilter rotorMf = rotorGo.AddComponent<MeshFilter>();
+                rotorMf.sharedMesh = rotorMesh;
+
+                rotorRenderer = rotorGo.AddComponent<MeshRenderer>();
+                rotorRenderer.sharedMaterial = material;
+                rotorRenderer.shadowCastingMode = ShadowCastingMode.On;
+                rotorRenderer.receiveShadows = true;
+
+                rotorTransform = rotorGo.transform;
+            }
+            else
+            {
+                go = CreateModelInstance(DetectiveAstrolabeSpec, instanceName, worldPos, worldRot, parent);
+                if (go == null)
+                {
+                    return null;
+                }
+
+                baseRenderer = go.GetComponent<MeshRenderer>();
+            }
+
+            int pieceLayer = LayerMask.NameToLayer("piece");
+            go.layer = pieceLayer >= 0 ? pieceLayer : 0;
+
+            BoxCollider col = go.AddComponent<BoxCollider>();
+            col.isTrigger = false;
+            col.center = new Vector3(0f, 0.72f, 0f);
+            col.size = new Vector3(0.95f, 1.45f, 0.95f);
+
+            TttAstrolabeAnimator animator = go.AddComponent<TttAstrolabeAnimator>();
+            animator.Initialize(rotorTransform, baseRenderer, rotorRenderer);
+
+            TttRunicDivinerInteractable interactable = go.AddComponent<TttRunicDivinerInteractable>();
+            interactable.Initialize(animator);
+
+            return go;
+        }
+
+        private static void EnsureAstrolabeSplitMeshesBuilt()
+        {
+            if (GUIManager.IsHeadless())
+            {
+                return;
+            }
+
+            if (_astrolabeBaseMesh != null && _astrolabeRotorMesh != null)
+            {
+                return;
+            }
+
+            string? objText = ReadEmbeddedAssetText(DetectiveAstrolabeSpec.ObjFile);
+            if (string.IsNullOrWhiteSpace(objText))
+            {
+                return;
+            }
+
+            ParsedCustomObjMeshData parsed = ParseObjText(objText!);
+            if (parsed.VertexCount == 0 || parsed.Triangles.Length == 0)
+            {
+                return;
+            }
+
+            PartitionAstrolabeObjTriangles(parsed, out ParsedCustomObjMeshData baseData, out ParsedCustomObjMeshData rotorData);
+            if (rotorData.TriangleCount == 0 || baseData.TriangleCount == 0)
+            {
+                return;
+            }
+
+            _astrolabeBaseMesh = BuildUnityMeshFromParsedData(baseData, DetectiveAstrolabeSpec.AssetPrefix + "_BaseMesh");
+            _astrolabeRotorMesh = BuildUnityMeshFromParsedData(rotorData, DetectiveAstrolabeSpec.AssetPrefix + "_RotorMesh");
+        }
+
+        private static Mesh? BuildUnityMeshFromParsedData(ParsedCustomObjMeshData parsed, string meshName)
+        {
+            if (GUIManager.IsHeadless() || parsed == null || parsed.VertexCount == 0 || parsed.Triangles.Length == 0)
+            {
+                return null;
+            }
+
+            int vCount = parsed.VertexCount;
+            var vertices = new Vector3[vCount];
+            var uvs = new Vector2[vCount];
+            var normals = new Vector3[vCount];
+
+            for (int i = 0; i < vCount; i++)
+            {
+                vertices[i] = new Vector3(parsed.VerticesX[i], parsed.VerticesY[i], parsed.VerticesZ[i]);
+                uvs[i] = new Vector2(parsed.UvsX[i], parsed.UvsY[i]);
+                normals[i] = new Vector3(parsed.NormalsX[i], parsed.NormalsY[i], parsed.NormalsZ[i]);
+            }
+
+            var mesh = new Mesh
+            {
+                name = meshName,
+                hideFlags = HideFlags.HideAndDontSave,
+                vertices = vertices
+            };
+
+            if (parsed.HasUvs)
+            {
+                mesh.uv = uvs;
+            }
+
+            if (parsed.HasNormals)
+            {
+                mesh.normals = normals;
+            }
+
+            mesh.triangles = parsed.Triangles;
+
+            if (!parsed.HasNormals)
+            {
+                mesh.RecalculateNormals();
+            }
+
+            mesh.RecalculateBounds();
+            mesh.RecalculateTangents();
+            return mesh;
+        }
+
+        internal static AudioClip? GetOrCreateDivinerChimeClip()
+        {
+            if (GUIManager.IsHeadless())
+            {
+                return null;
+            }
+
+            if (_divinerChimeClip != null)
+            {
+                return _divinerChimeClip;
+            }
+
+            try
+            {
+                const int sampleRate = 22050;
+                const int lengthSamples = 17640; // ~0.8s crystalline astral chime
+                var samples = new float[lengthSamples];
+                for (int i = 0; i < lengthSamples; i++)
+                {
+                    float t = i / (float)sampleRate;
+                    float env = Mathf.Clamp01(t / 0.02f) * Mathf.Exp(-t * 4.2f);
+                    float toneA = Mathf.Sin(2f * Mathf.PI * 783.99f * t) * 0.42f;
+                    float toneB = Mathf.Sin(2f * Mathf.PI * 1174.66f * t) * 0.30f;
+                    float toneC = Mathf.Sin(2f * Mathf.PI * 1567.98f * t) * 0.18f;
+                    samples[i] = Mathf.Clamp((toneA + toneB + toneC) * env, -1f, 1f);
+                }
+
+                var clip = AudioClip.Create("ValheimTTT_RunicDivinerChime", lengthSamples, 1, sampleRate, stream: false);
+                clip.hideFlags = HideFlags.HideAndDontSave;
+                clip.SetData(samples, 0);
+                _divinerChimeClip = clip;
+                return _divinerChimeClip;
+            }
+            catch
+            {
+                return null;
+            }
         }
 
         private static GameObject? CreateModelInstance(
@@ -638,6 +1045,24 @@ namespace ValheimTTT.Arena
             }
 
             CachedAssetsByKey.Clear();
+
+            if (_astrolabeBaseMesh != null)
+            {
+                UnityEngine.Object.Destroy(_astrolabeBaseMesh);
+                _astrolabeBaseMesh = null;
+            }
+
+            if (_astrolabeRotorMesh != null)
+            {
+                UnityEngine.Object.Destroy(_astrolabeRotorMesh);
+                _astrolabeRotorMesh = null;
+            }
+
+            if (_divinerChimeClip != null)
+            {
+                UnityEngine.Object.Destroy(_divinerChimeClip);
+                _divinerChimeClip = null;
+            }
 
             if (_bloodOathSkirtMesh != null)
             {
@@ -1975,5 +2400,492 @@ namespace ValheimTTT.Arena
             resolved = zeroBased;
             return true;
         }
+    }
+
+    /// <summary>
+    /// Drives continuous celestial spin, gentle precession wobble, cyan rune breathing,
+    /// 4.0m local-player proximity highlight, and [E] attune spin surge on the Detective Brass Astrolabe.
+    /// Zero ZDO writes; uses MaterialPropertyBlock exclusively.
+    /// </summary>
+    public sealed class TttAstrolabeAnimator : MonoBehaviour
+    {
+        public const float IdleYawDegreesPerSecond = 28.0f;
+        public const float SurgeYawDegreesPerSecond = 140.0f;
+        public const float PrecessionWobbleDegrees = 7.0f;
+        public const float SurgeDurationSeconds = 4.5f;
+        public const float ProximityHighlightRadiusMeters = 4.0f;
+
+        private static readonly int EmissionColorId = Shader.PropertyToID("_EmissionColor");
+        private static readonly Color BaseCyanEmission = new Color(0.26f * 1.9f, 0.84f * 1.9f, 1.0f * 1.9f, 1.0f);
+
+        private Transform? _rotorTransform;
+        private MeshRenderer? _baseRenderer;
+        private MeshRenderer? _rotorRenderer;
+        private MaterialPropertyBlock? _mpb;
+        private float _yawDegrees;
+        private float _surgeRemainingSeconds;
+        private float _phaseOffset;
+
+        public bool IsSurging => _surgeRemainingSeconds > 0f;
+
+        public void Initialize(Transform? rotorTransform, MeshRenderer? baseRenderer, MeshRenderer? rotorRenderer)
+        {
+            _rotorTransform = rotorTransform;
+            _baseRenderer = baseRenderer;
+            _rotorRenderer = rotorRenderer;
+            _phaseOffset = (transform.position.x * 0.27f + transform.position.z * 0.31f);
+            if (!GUIManager.IsHeadless())
+            {
+                _mpb = new MaterialPropertyBlock();
+            }
+        }
+
+        public void TriggerPulse()
+        {
+            _surgeRemainingSeconds = SurgeDurationSeconds;
+        }
+
+        private void Update()
+        {
+            if (GUIManager.IsHeadless())
+            {
+                return;
+            }
+
+            float dt = Time.deltaTime;
+            float t = Time.unscaledTime + _phaseOffset;
+
+            float surgeFactor = 0f;
+            if (_surgeRemainingSeconds > 0f)
+            {
+                _surgeRemainingSeconds = Mathf.Max(0f, _surgeRemainingSeconds - dt);
+                surgeFactor = Mathf.Clamp01(_surgeRemainingSeconds / SurgeDurationSeconds);
+            }
+
+            float spinSpeed = _surgeRemainingSeconds > 0f
+                ? Mathf.Lerp(IdleYawDegreesPerSecond, SurgeYawDegreesPerSecond, Mathf.Clamp01(surgeFactor * 1.35f))
+                : IdleYawDegreesPerSecond;
+
+            _yawDegrees = (_yawDegrees + spinSpeed * dt) % 360f;
+
+            if (_rotorTransform != null)
+            {
+                float wobbleX = Mathf.Sin(t * 0.92f) * PrecessionWobbleDegrees;
+                float wobbleZ = Mathf.Cos(t * 0.74f) * PrecessionWobbleDegrees;
+                _rotorTransform.localRotation = Quaternion.Euler(wobbleX, _yawDegrees, wobbleZ);
+            }
+
+            bool playerNear = false;
+            Player? local = Player.m_localPlayer;
+            if (local != null && !local.IsDead())
+            {
+                float proxSq = ProximityHighlightRadiusMeters * ProximityHighlightRadiusMeters;
+                playerNear = (local.transform.position - transform.position).sqrMagnitude <= proxSq;
+            }
+
+            float breathe = 0.92f + 0.16f * Mathf.Sin(t * 2.1f);
+            float proxBoost = playerNear ? 1.38f : 1.0f;
+            float surgeBoost = _surgeRemainingSeconds > 0f ? (1.0f + 1.15f * surgeFactor) : 1.0f;
+            Color targetEmission = BaseCyanEmission * (breathe * proxBoost * surgeBoost);
+
+            ApplyEmissionColor(targetEmission);
+        }
+
+        private void ApplyEmissionColor(Color emissionColor)
+        {
+            if (_mpb == null)
+            {
+                return;
+            }
+
+            if (_baseRenderer != null)
+            {
+                _baseRenderer.GetPropertyBlock(_mpb);
+                _mpb.SetColor(EmissionColorId, emissionColor);
+                _baseRenderer.SetPropertyBlock(_mpb);
+            }
+
+            if (_rotorRenderer != null)
+            {
+                _rotorRenderer.GetPropertyBlock(_mpb);
+                _mpb.SetColor(EmissionColorId, emissionColor);
+                _rotorRenderer.SetPropertyBlock(_mpb);
+            }
+        }
+    }
+
+    /// <summary>
+    /// Valheim 1.0 3-method Hoverable + Interactable for the Detective Brass Astrolabe ("Runic Diviner").
+    /// Triggers the celestial spin surge, plays a localized chime, and displays a brief local HUD direction
+    /// hint toward the nearest unsearched corpse (15s local cooldown, zero ZDO writes).
+    /// </summary>
+    public sealed class TttRunicDivinerInteractable : MonoBehaviour, Hoverable, Interactable
+    {
+        public const float AttuneCooldownSeconds = 15.0f;
+
+        private TttAstrolabeAnimator? _animator;
+        private AudioSource? _audioSource;
+        private float _nextAttuneTime;
+
+        public void Initialize(TttAstrolabeAnimator? animator)
+        {
+            _animator = animator;
+            if (!GUIManager.IsHeadless())
+            {
+                _audioSource = gameObject.GetComponent<AudioSource>() ?? gameObject.AddComponent<AudioSource>();
+                _audioSource.spatialBlend = 1.0f;
+                _audioSource.rolloffMode = AudioRolloffMode.Logarithmic;
+                _audioSource.minDistance = 2.0f;
+                _audioSource.maxDistance = 20.0f;
+                _audioSource.playOnAwake = false;
+                _audioSource.loop = false;
+            }
+        }
+
+        public string GetHoverName() => "Runic Diviner";
+
+        public string GetHoverText()
+        {
+            return "Runic Diviner\n[<color=yellow><b>$KEY_Use</b></color>] Attune Diviner — Sense Unsearched Bodies & Aura";
+        }
+
+        public float GetHoverOffset() => 0.50f;
+
+        public bool Interact(Humanoid user, bool hold, bool alt)
+        {
+            if (hold || !(user is Player player) || player != Player.m_localPlayer || player.IsDead())
+            {
+                return false;
+            }
+
+            if (SilentDeathPatches.IsLocalPlayerSpectating || SilentDeathPatches.IsLocalDeathPending)
+            {
+                return false;
+            }
+
+            float now = Time.unscaledTime;
+            if (now < _nextAttuneTime)
+            {
+                int remaining = Mathf.Max(1, Mathf.CeilToInt(_nextAttuneTime - now));
+                TttHudOverlay.NotifyToast($"Runic Diviner recharging ({remaining}s)...", 2.2f);
+                return true;
+            }
+
+            _nextAttuneTime = now + AttuneCooldownSeconds;
+            _animator?.TriggerPulse();
+
+            if (!GUIManager.IsHeadless() && _audioSource != null)
+            {
+                AudioClip? chime = TttCustomModelBuilder.GetOrCreateDivinerChimeClip();
+                if (chime != null)
+                {
+                    _audioSource.PlayOneShot(chime, 0.72f);
+                }
+            }
+
+            TttCorpseComponent? nearestUnsearched = null;
+            float bestDistSq = float.MaxValue;
+            Vector3 origin = player.transform.position;
+            List<TttCorpseComponent> corpses = TttCorpseComponent.ActiveCorpses;
+            for (int i = corpses.Count - 1; i >= 0; i--)
+            {
+                TttCorpseComponent? c = corpses[i];
+                if (c == null || c.IsConfirmed)
+                {
+                    continue;
+                }
+
+                float dSq = (c.transform.position - origin).sqrMagnitude;
+                if (dSq < bestDistSq)
+                {
+                    bestDistSq = dSq;
+                    nearestUnsearched = c;
+                }
+            }
+
+            if (nearestUnsearched != null)
+            {
+                Vector3 delta = nearestUnsearched.transform.position - origin;
+                float dist = Mathf.Sqrt(bestDistSq);
+                string dirLabel = FormatCardinalDirection(delta.x, delta.z);
+                TttHudOverlay.NotifyToast($"Runic Diviner: Unsearched body sensed ~{Mathf.RoundToInt(dist)}m {dirLabel}!", 4.0f);
+            }
+            else
+            {
+                TttHudOverlay.NotifyToast("Runic Diviner attuned — no unsearched bodies sensed nearby.", 3.2f);
+            }
+
+            return true;
+        }
+
+        public bool UseItem(Humanoid user, ItemDrop.ItemData item) => false;
+
+        internal static string FormatCardinalDirection(float dx, float dz)
+        {
+            if (dx * dx + dz * dz < 0.01f)
+            {
+                return "right beside you";
+            }
+
+            double deg = Math.Atan2(dx, dz) * (180.0 / Math.PI);
+            if (deg < 0.0) deg += 360.0;
+            int sector = (int)Math.Round(deg / 45.0) % 8;
+            return sector switch
+            {
+                0 => "North",
+                1 => "North-East",
+                2 => "East",
+                3 => "South-East",
+                4 => "South",
+                5 => "South-West",
+                6 => "West",
+                _ => "North-West"
+            };
+        }
+    }
+
+    /// <summary>
+    /// Living rune emission animator for the Blood-Oath Runestone:
+    /// idle crimson breathing (0.88x..1.18x), 4.5m local-player proximity wakeup (1.55x),
+    /// 3.5s charging amber surge on scan start, and 8.0s sapphire Innocent / crimson Traitor verdict shift.
+    /// Zero ZDO writes; uses MaterialPropertyBlock exclusively.
+    /// </summary>
+    public sealed class TttBloodOathAnimator : MonoBehaviour
+    {
+        public const float IdleBreathMin = 0.88f;
+        public const float IdleBreathMax = 1.18f;
+        public const float ProximityRadiusMeters = 4.5f;
+        public const float ProximityMultiplier = 1.55f;
+        public const float ChargingDurationSeconds = 3.5f;
+        public const float VerdictDurationSeconds = 8.0f;
+
+        private static readonly int EmissionColorId = Shader.PropertyToID("_EmissionColor");
+        private static readonly Color IdleCrimsonEmission = new Color(2.45f, 0.22f, 0.08f, 1.0f);
+        private static readonly Color ChargingAmberEmission = new Color(2.85f, 1.65f, 0.20f, 1.0f);
+        private static readonly Color VerdictInnocentSapphire = new Color(0.28f, 1.45f, 3.10f, 1.0f);
+        private static readonly Color VerdictTraitorCrimson = new Color(3.40f, 0.16f, 0.12f, 1.0f);
+
+        private static readonly List<TttBloodOathAnimator> ActiveAnimators = new List<TttBloodOathAnimator>();
+
+        private string _testerId = string.Empty;
+        private MeshRenderer? _renderer;
+        private MaterialPropertyBlock? _mpb;
+        private float _phaseOffset;
+        private float _chargingEndsAt;
+        private float _verdictEndsAt;
+        private bool _verdictIsTraitor;
+
+        public string TesterId => _testerId;
+
+        public void Initialize(string testerId, MeshRenderer? renderer)
+        {
+            _testerId = testerId ?? string.Empty;
+            _renderer = renderer;
+            _phaseOffset = (transform.position.x * 0.19f + transform.position.z * 0.23f);
+            if (!GUIManager.IsHeadless())
+            {
+                _mpb = new MaterialPropertyBlock();
+            }
+        }
+
+        private void OnEnable()
+        {
+            if (!ActiveAnimators.Contains(this))
+            {
+                ActiveAnimators.Add(this);
+            }
+        }
+
+        private void OnDisable()
+        {
+            ActiveAnimators.Remove(this);
+        }
+
+        private void OnDestroy()
+        {
+            ActiveAnimators.Remove(this);
+        }
+
+        public static void NotifyScanStartedAll(string? testerId)
+        {
+            for (int i = ActiveAnimators.Count - 1; i >= 0; i--)
+            {
+                TttBloodOathAnimator? anim = ActiveAnimators[i];
+                if (anim == null)
+                {
+                    ActiveAnimators.RemoveAt(i);
+                    continue;
+                }
+
+                if (anim.MatchesTesterId(testerId))
+                {
+                    anim.BeginChargingSurge();
+                }
+            }
+        }
+
+        public static void NotifyTesterResultAll(string? testerId, bool isTraitor)
+        {
+            for (int i = ActiveAnimators.Count - 1; i >= 0; i--)
+            {
+                TttBloodOathAnimator? anim = ActiveAnimators[i];
+                if (anim == null)
+                {
+                    ActiveAnimators.RemoveAt(i);
+                    continue;
+                }
+
+                if (anim.MatchesTesterId(testerId))
+                {
+                    anim.ApplyVerdictShift(isTraitor);
+                }
+            }
+        }
+
+        public void BeginChargingSurge()
+        {
+            _verdictEndsAt = 0f;
+            _chargingEndsAt = Time.unscaledTime + ChargingDurationSeconds;
+        }
+
+        public void ApplyVerdictShift(bool isTraitor)
+        {
+            _chargingEndsAt = 0f;
+            _verdictIsTraitor = isTraitor;
+            _verdictEndsAt = Time.unscaledTime + VerdictDurationSeconds;
+        }
+
+        private bool MatchesTesterId(string? testerId)
+        {
+            return string.IsNullOrWhiteSpace(testerId) ||
+                   string.IsNullOrWhiteSpace(_testerId) ||
+                   string.Equals(_testerId, testerId, StringComparison.OrdinalIgnoreCase);
+        }
+
+        private void Update()
+        {
+            if (GUIManager.IsHeadless() || _renderer == null || _mpb == null)
+            {
+                return;
+            }
+
+            float now = Time.unscaledTime;
+            float t = now + _phaseOffset;
+            Color targetColor;
+
+            if (now < _verdictEndsAt)
+            {
+                float verdictPulse = 0.94f + 0.14f * Mathf.Sin(t * 4.5f);
+                Color baseVerdict = _verdictIsTraitor ? VerdictTraitorCrimson : VerdictInnocentSapphire;
+                targetColor = baseVerdict * verdictPulse;
+            }
+            else if (now < _chargingEndsAt)
+            {
+                float chargePulse = 0.85f + 0.45f * Mathf.Abs(Mathf.Sin(t * 7.5f));
+                targetColor = ChargingAmberEmission * chargePulse;
+            }
+            else
+            {
+                float wave01 = 0.5f + 0.5f * Mathf.Sin(t * 1.85f);
+                float breathMult = Mathf.Lerp(IdleBreathMin, IdleBreathMax, wave01);
+
+                bool playerNear = false;
+                Player? local = Player.m_localPlayer;
+                if (local != null && !local.IsDead())
+                {
+                    float proxSq = ProximityRadiusMeters * ProximityRadiusMeters;
+                    playerNear = (local.transform.position - transform.position).sqrMagnitude <= proxSq;
+                }
+
+                float totalMult = playerNear ? breathMult * ProximityMultiplier : breathMult;
+                targetColor = IdleCrimsonEmission * totalMult;
+            }
+
+            _renderer.GetPropertyBlock(_mpb);
+            _mpb.SetColor(EmissionColorId, targetColor);
+            _renderer.SetPropertyBlock(_mpb);
+        }
+    }
+
+    /// <summary>
+    /// Pure-C# formatting helpers for interactive Blood-Oath Runestone, Dvergr Tester, and Runic Diviner UI copy.
+    /// Zero Unity or assembly_valheim references so net8.0 unit tests can verify directly.
+    /// </summary>
+    public static class TttInteractableTextFormatter
+    {
+        public static string FormatTesterStatusRichLabel(bool isScanning, float cooldownRemainingSeconds)
+        {
+            if (isScanning)
+            {
+                return "<color=#FFC844>SCANNING...</color>";
+            }
+
+            if (cooldownRemainingSeconds > 0.5f)
+            {
+                int sec = Math.Max(1, (int)Math.Ceiling(cooldownRemainingSeconds));
+                return $"<color=#CCCCCC>COOLDOWN {sec}s</color>";
+            }
+
+            return "<color=#66FF88>READY</color>";
+        }
+
+        public static string FormatBloodOathHoverText(string statusText, int occupantsInRing)
+        {
+            int clampedOcc = occupantsInRing < 0 ? 0 : occupantsInRing;
+            string occLabel = clampedOcc <= 1 ? $"{clampedOcc}/1 Viking in Ring" : $"{clampedOcc}/1 Vikings in Ring";
+            return $"Blood-Oath Runestone — {statusText} ({occLabel})\n[<color=yellow><b>$KEY_Use</b></color>] Test Loyalty (Blue = Innocent, Red = Traitor)";
+        }
+
+        public static string FormatTesterProximityPrompt(
+            bool useBloodOathVenueName,
+            bool isScanning,
+            float cooldownRemainingSeconds,
+            int occupantsInRing)
+        {
+            string title = useBloodOathVenueName ? "Blood-Oath Runestone" : "Dvergr Traitor Tester";
+            string status = isScanning
+                ? "SCANNING..."
+                : (cooldownRemainingSeconds > 0.5f
+                    ? $"COOLDOWN {Math.Max(1, (int)Math.Ceiling(cooldownRemainingSeconds))}s"
+                    : "READY");
+            int occ = Math.Max(0, occupantsInRing);
+            string occText = occ <= 1 ? $"{occ}/1 Viking in Ring" : $"{occ}/1 Vikings in Ring";
+            return $"[E] {title} — {status} ({occText}) | Blue = Innocent, Red = Traitor";
+        }
+    }
+
+    /// <summary>
+    /// Valheim 1.0 3-method Hoverable + Interactable for the Blood-Oath Runestone traitor tester.
+    /// Displays live status (READY / SCANNING... / COOLDOWN Xs), occupant count, and triggers the tester on [E].
+    /// </summary>
+    public sealed class TttBloodOathInteractable : MonoBehaviour, Hoverable, Interactable
+    {
+        public string TesterId { get; set; } = string.Empty;
+
+        public string GetHoverName() => "Blood-Oath Runestone";
+
+        public string GetHoverText()
+        {
+            FgdEntityRuntime.GetTesterLiveStatusSummary(
+                transform.position,
+                TesterId,
+                out string statusText,
+                out int occupants);
+            return TttInteractableTextFormatter.FormatBloodOathHoverText(statusText, occupants);
+        }
+
+        public float GetHoverOffset() => 0.55f;
+
+        public bool Interact(Humanoid user, bool hold, bool alt)
+        {
+            if (hold || !(user is Player player) || player != Player.m_localPlayer || player.IsDead())
+            {
+                return false;
+            }
+
+            return FgdEntityRuntime.TryTriggerNearestTesterLocal();
+        }
+
+        public bool UseItem(Humanoid user, ItemDrop.ItemData item) => false;
     }
 }

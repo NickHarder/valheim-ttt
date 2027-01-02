@@ -446,7 +446,8 @@ namespace ValheimTTT.Server
             bool isAttacking,
             bool isRangedAttack = false,
             bool isFlinching = false,
-            string? emoteTrigger = null)
+            string? emoteTrigger = null,
+            float sidewaySpeed = 0f)
         {
             if (visual == null || visual.Root == null || visual.Animator == null || GUIManager.IsHeadless())
             {
@@ -467,6 +468,9 @@ namespace ValheimTTT.Server
             float safeForward = float.IsNaN(forwardSpeed) || float.IsInfinity(forwardSpeed)
                 ? 0f
                 : Mathf.Clamp(forwardSpeed, -10f, 10f);
+            float safeSideway = float.IsNaN(sidewaySpeed) || float.IsInfinity(sidewaySpeed)
+                ? 0f
+                : Mathf.Clamp(sidewaySpeed, -10f, 10f);
             float safeTurn = float.IsNaN(turnSpeed) || float.IsInfinity(turnSpeed)
                 ? 0f
                 : Mathf.Clamp(turnSpeed, -6f, 6f);
@@ -480,7 +484,7 @@ namespace ValheimTTT.Server
 
             if (validParams.Contains(HashSidewaySpeed))
             {
-                animator.SetFloat(HashSidewaySpeed, 0f);
+                animator.SetFloat(HashSidewaySpeed, safeSideway);
             }
 
             if (validParams.Contains(HashTurnSpeed))
@@ -505,7 +509,7 @@ namespace ValheimTTT.Server
                 animator.SetFloat(HashStateF, visual.CurrentStateF);
             }
 
-            bool isMoving = Mathf.Abs(safeForward) > 0.35f;
+            bool isMoving = Mathf.Abs(safeForward) > 0.35f || Mathf.Abs(safeSideway) > 0.35f;
             if ((isMoving || isAttacking || isFlinching) && !string.IsNullOrEmpty(visual.ActiveLoopEmote))
             {
                 ClearActiveLoopEmote(visual, validParams);

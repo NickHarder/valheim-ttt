@@ -296,10 +296,106 @@ namespace ValheimTTT.Arena
             (-10.85f, 3.10f, -27.0f, Rot90Y, Rot90W)
         };
 
+        public const float MinCornerBarrelClearanceMeters = 1.6f;
+
         public static bool IsFjordKeep(string? arenaName)
         {
             return !string.IsNullOrWhiteSpace(arenaName) &&
                    string.Equals(arenaName!.Trim(), "FjordKeep", StringComparison.OrdinalIgnoreCase);
+        }
+
+        public static bool IsTooCloseToCornerBarrels(
+            string? arenaName,
+            float relX,
+            float relZ,
+            float minClearanceMeters = MinCornerBarrelClearanceMeters)
+        {
+            if (!IsFjordKeep(arenaName))
+            {
+                return false;
+            }
+
+            float minSq = minClearanceMeters * minClearanceMeters;
+            for (int i = 0; i < CornerBarrelClusters.Length; i++)
+            {
+                float dx = relX - CornerBarrelClusters[i].X;
+                float dz = relZ - CornerBarrelClusters[i].Z;
+                if (dx * dx + dz * dz < minSq)
+                {
+                    return true;
+                }
+            }
+
+            return false;
+        }
+
+        /// <summary>
+        /// Pushes any FjordKeep courtyard spawn or patrol waypoint at least
+        /// <paramref name="minClearanceMeters"/> (default 1.6m) clear of decorative corner barrel clusters
+        /// toward the courtyard interior so AI bots never spawn or perch atop corner barrels.
+        /// </summary>
+        public static (float X, float Z) PushClearOfCornerBarrels(
+            string? arenaName,
+            float relX,
+            float relZ,
+            float minClearanceMeters = MinCornerBarrelClearanceMeters)
+        {
+            if (!IsFjordKeep(arenaName))
+            {
+                return (relX, relZ);
+            }
+
+            float x = relX;
+            float z = relZ;
+            float minClear = Math.Max(0.5f, minClearanceMeters);
+            float minSq = minClear * minClear;
+            const float interiorCenterX = 0f;
+            const float interiorCenterZ = -29.0f;
+
+            for (int pass = 0; pass < 6; pass++)
+            {
+                bool moved = false;
+                for (int i = 0; i < CornerBarrelClusters.Length; i++)
+                {
+                    float bx = CornerBarrelClusters[i].X;
+                    float bz = CornerBarrelClusters[i].Z;
+                    float dx = x - bx;
+                    float dz = z - bz;
+                    float distSq = dx * dx + dz * dz;
+                    if (distSq >= minSq)
+                    {
+                        continue;
+                    }
+
+                    // Prefer nudging inward toward courtyard center so bots never get pushed into outer keep walls.
+                    float inX = interiorCenterX - bx;
+                    float inZ = interiorCenterZ - bz;
+                    float inLen = (float)Math.Sqrt(inX * inX + inZ * inZ);
+                    if (inLen > 0.001f)
+                    {
+                        inX /= inLen;
+                        inZ /= inLen;
+                    }
+                    else
+                    {
+                        inX = 0f;
+                        inZ = 1f;
+                    }
+
+                    float dist = (float)Math.Sqrt(distSq);
+                    float push = (minClear - dist) + 0.15f;
+                    x += inX * push;
+                    z += inZ * push;
+                    moved = true;
+                }
+
+                if (!moved)
+                {
+                    break;
+                }
+            }
+
+            return (x, z);
         }
 
         public static float NormalizeSpawnY(string? arenaName, float x, float y, float z)
@@ -1067,8 +1163,9 @@ namespace ValheimTTT.Arena
             for (int i = 0; i < definition.PlayerSpawns.Count; i++)
             {
                 ArenaSpawnDef sp = definition.PlayerSpawns[i];
-                float spY = FjordKeepCourtyardGeometry.NormalizeSpawnY(definition.Name, sp.X, sp.Y, sp.Z);
-                _worldSpawns.Add((centerX + sp.X, elevationY + spY, centerZ + sp.Z, sp.Yaw));
+                (float safeX, float safeZ) = FjordKeepCourtyardGeometry.PushClearOfCornerBarrels(definition.Name, sp.X, sp.Z);
+                float spY = FjordKeepCourtyardGeometry.NormalizeSpawnY(definition.Name, safeX, sp.Y, safeZ);
+                _worldSpawns.Add((centerX + safeX, elevationY + spY, centerZ + safeZ, sp.Yaw));
             }
 
             if (_worldSpawns.Count == 0)
@@ -1354,8 +1451,9 @@ namespace ValheimTTT.Arena
             for (int i = 0; i < definition.PlayerSpawns.Count; i++)
             {
                 ArenaSpawnDef sp = definition.PlayerSpawns[i];
-                float spY = FjordKeepCourtyardGeometry.NormalizeSpawnY(definition.Name, sp.X, sp.Y, sp.Z);
-                _worldSpawns.Add((centerX + sp.X, elevationY + spY, centerZ + sp.Z, sp.Yaw));
+                (float safeX, float safeZ) = FjordKeepCourtyardGeometry.PushClearOfCornerBarrels(definition.Name, sp.X, sp.Z);
+                float spY = FjordKeepCourtyardGeometry.NormalizeSpawnY(definition.Name, safeX, sp.Y, safeZ);
+                _worldSpawns.Add((centerX + safeX, elevationY + spY, centerZ + safeZ, sp.Yaw));
             }
 
             if (_worldSpawns.Count == 0)
@@ -3721,8 +3819,9 @@ namespace ValheimTTT.Arena
             for (int i = 0; i < definition.PlayerSpawns.Count; i++)
             {
                 ArenaSpawnDef sp = definition.PlayerSpawns[i];
-                float spY = FjordKeepCourtyardGeometry.NormalizeSpawnY(definition.Name, sp.X, sp.Y, sp.Z);
-                _worldSpawns.Add((centerX + sp.X, elevationY + spY, centerZ + sp.Z, sp.Yaw));
+                (float safeX, float safeZ) = FjordKeepCourtyardGeometry.PushClearOfCornerBarrels(definition.Name, sp.X, sp.Z);
+                float spY = FjordKeepCourtyardGeometry.NormalizeSpawnY(definition.Name, safeX, sp.Y, safeZ);
+                _worldSpawns.Add((centerX + safeX, elevationY + spY, centerZ + safeZ, sp.Yaw));
             }
 
             if (_worldSpawns.Count == 0)

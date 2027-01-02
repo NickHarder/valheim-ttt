@@ -1755,6 +1755,22 @@ namespace ValheimTTT.Server
             }
         }
 
+        private static string StripOptionalBotPrefix(string? value)
+        {
+            if (string.IsNullOrWhiteSpace(value))
+            {
+                return string.Empty;
+            }
+
+            string trimmed = value!.Trim();
+            if (trimmed.StartsWith("Bot ", StringComparison.OrdinalIgnoreCase) && trimmed.Length > 4)
+            {
+                return trimmed.Substring(4).Trim();
+            }
+
+            return trimmed;
+        }
+
         internal static bool TryResolveTargetSession(
             RoundStateMachine fsm,
             ulong defaultSteamId,
@@ -1773,6 +1789,7 @@ namespace ValheimTTT.Server
             }
 
             string q = targetQuery.Trim();
+            string normalizedQ = StripOptionalBotPrefix(q);
 
             // 1. Exact numeric SteamID64 match
             if (ulong.TryParse(q, NumberStyles.Integer, CultureInfo.InvariantCulture, out ulong parsedId) &&
@@ -1791,6 +1808,19 @@ namespace ValheimTTT.Server
                 }
             }
 
+            // 2b. Normalized exact match stripping optional leading "Bot " prefix (e.g. "Bot Erik" -> "Erik")
+            if (!string.IsNullOrEmpty(normalizedQ))
+            {
+                foreach (PlayerSessionState s in fsm.Sessions.Values)
+                {
+                    if (string.Equals(StripOptionalBotPrefix(s.PlayerName), normalizedQ, StringComparison.OrdinalIgnoreCase))
+                    {
+                        session = s;
+                        return true;
+                    }
+                }
+            }
+
             // 3. Prefix match on PlayerName (case-insensitive)
             foreach (PlayerSessionState s in fsm.Sessions.Values)
             {
@@ -1799,6 +1829,22 @@ namespace ValheimTTT.Server
                 {
                     session = s;
                     return true;
+                }
+            }
+
+            // 3b. Normalized prefix match stripping optional leading "Bot " prefix
+            if (!string.IsNullOrEmpty(normalizedQ) &&
+                !string.Equals(normalizedQ, q, StringComparison.OrdinalIgnoreCase))
+            {
+                foreach (PlayerSessionState s in fsm.Sessions.Values)
+                {
+                    string candidate = StripOptionalBotPrefix(s.PlayerName);
+                    if (!string.IsNullOrEmpty(candidate) &&
+                        candidate.StartsWith(normalizedQ, StringComparison.OrdinalIgnoreCase))
+                    {
+                        session = s;
+                        return true;
+                    }
                 }
             }
 

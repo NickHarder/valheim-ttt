@@ -177,7 +177,10 @@ namespace ValheimTTT.UI
         private static int _lastWaitBannerPlayers = -1;
         private static int _lastWaitBannerMinPlayers = -1;
         private static int _lastWaitBannerKeybindRev = -1;
+        private static bool _lastWaitBannerGrounded;
         private static string _cachedWaitBannerText = string.Empty;
+        private static int _lastPrepBannerSec = -1;
+        private static string _cachedPrepBannerText = string.Empty;
 
         private static int _lastBlindTenths = -1;
         private static string _cachedBlindBannerText = string.Empty;
@@ -1656,13 +1659,18 @@ namespace ValheimTTT.UI
 
         internal static bool ShouldShowNewcomerCue(TttRole role, TttGameMode mode)
         {
-            if (role == TttRole.None || role == TttRole.Traitor)
+            if (role == TttRole.None)
             {
                 return false;
             }
 
             return mode == TttGameMode.ClassicTtt ||
                    mode == TttGameMode.JackalHunt ||
+                   mode == TttGameMode.Murder ||
+                   mode == TttGameMode.Duel ||
+                   mode == TttGameMode.Infection ||
+                   mode == TttGameMode.Hunter ||
+                   role == TttRole.Traitor ||
                    role == TttRole.Infected ||
                    role == TttRole.Hunter;
         }
@@ -2900,6 +2908,7 @@ namespace ValheimTTT.UI
                     DrawCrosshairHitmarker(virtualWidth, virtualHeight);
                     DrawToast(virtualWidth, virtualHeight);
                     DrawWaitLobbyGuidanceBanner(virtualWidth);
+                    DrawPrepPhaseGuidanceBanner(virtualWidth);
                     DrawSpectatorBar(virtualWidth);
                     DrawSpectatorRespawnRoleBanner(virtualWidth);
                     DrawActiveGadgetPrompt(virtualWidth, virtualHeight);
@@ -2989,6 +2998,37 @@ namespace ValheimTTT.UI
             GUI.color = prev;
         }
 
+        internal static string FormatWaitLobbyHeadline(bool isGroundedOpenWorld, int players, int minPlayers)
+        {
+            string label = isGroundedOpenWorld ? "WAITING FOR VIKINGS" : "WAITING IN SKY LOBBY";
+            return $"{label} ({players} / {minPlayers})";
+        }
+
+        internal static string FormatPrepPhaseGuidanceBanner(float remainingSeconds)
+        {
+            int sec = Math.Max(0, (int)Math.Ceiling(Math.Max(0f, remainingSeconds)));
+            return $"PREP PHASE — Scavenge weapons & scout the area! Roles assigned in {sec}s";
+        }
+
+        private static bool IsGroundedOpenWorldVenue()
+        {
+            if (SkyArenaManager.Instance.IsOpenWorldActive)
+            {
+                return true;
+            }
+
+            if (SkyArenaManager.Instance.IsArenaLoaded)
+            {
+                (_, float cy, _) = SkyArenaManager.Instance.GetArenaCenter();
+                if (cy < 5000f && !TttGroundedSiteLocator.IsOceanFjordArena(SkyArenaManager.Instance.ActiveArena?.Name))
+                {
+                    return true;
+                }
+            }
+
+            return false;
+        }
+
         private void DrawWaitLobbyGuidanceBanner(float virtualWidth)
         {
             if (_roundState.Phase != RoundPhase.Wait || TttHostMenuModal.IsOpen)
@@ -2998,24 +3038,49 @@ namespace ValheimTTT.UI
 
             int players = ResolveConnectedPlayerCount() + Math.Max(0, TttEffectiveConfig.Current.BotCount);
             int minPlayers = Mathf.Max(1, TttEffectiveConfig.Current.MinPlayers);
+            bool isGroundedOpenWorld = IsGroundedOpenWorldVenue();
 
             if (_lastWaitBannerPlayers != players ||
                 _lastWaitBannerMinPlayers != minPlayers ||
                 _lastWaitBannerKeybindRev != _keybindRevision ||
+                _lastWaitBannerGrounded != isGroundedOpenWorld ||
                 string.IsNullOrEmpty(_cachedWaitBannerText))
             {
                 _lastWaitBannerPlayers = players;
                 _lastWaitBannerMinPlayers = minPlayers;
                 _lastWaitBannerKeybindRev = _keybindRevision;
+                _lastWaitBannerGrounded = isGroundedOpenWorld;
                 string hostKey = TttConfig.Instance?.HostMenuKeyLabel ?? "F6";
+                string headline = FormatWaitLobbyHeadline(isGroundedOpenWorld, players, minPlayers);
                 _cachedWaitBannerText =
-                    $"<color=#FFE082><b>WAITING IN SKY LOBBY ({players} / {minPlayers})</b></color> <color=#FFFDF7>— Press</color> <color=#FFE082><b>[{hostKey}] Host Setup</b></color> <color=#FFFDF7>to Add Bots, Pick Mode, or Start</color>";
+                    $"<color=#FFE082><b>{headline}</b></color> <color=#FFFDF7>— Press</color> <color=#FFE082><b>[{hostKey}] Host Setup</b></color> <color=#FFFDF7>to Add Bots, Pick Mode, or Start</color>";
             }
 
             float w = Mathf.Min(820f, virtualWidth - 36f);
             const float h = 32f;
             Rect rect = new Rect((virtualWidth - w) * 0.5f, 16f, w, h);
             DrawDropShadowedBannerText(rect, _cachedWaitBannerText, _contextBarStyle, _contextBarShadowStyle);
+        }
+
+        private void DrawPrepPhaseGuidanceBanner(float virtualWidth)
+        {
+            if (_roundState.Phase != RoundPhase.Prep || TttHostMenuModal.IsOpen || IsRoleRevealBannerActive)
+            {
+                return;
+            }
+
+            int sec = Math.Max(0, Mathf.CeilToInt(Mathf.Max(0f, _roundState.RemainingSeconds)));
+            if (_lastPrepBannerSec != sec || string.IsNullOrEmpty(_cachedPrepBannerText))
+            {
+                _lastPrepBannerSec = sec;
+                _cachedPrepBannerText =
+                    $"<color=#FFE082><b>PREP PHASE</b></color> <color=#FFFDF7>— Scavenge weapons & scout the area! Roles assigned in</color> <color=#FFE082><b>{sec}s</b></color>";
+            }
+
+            float w = Mathf.Min(820f, virtualWidth - 36f);
+            const float h = 32f;
+            Rect rect = new Rect((virtualWidth - w) * 0.5f, 16f, w, h);
+            DrawDropShadowedBannerText(rect, _cachedPrepBannerText, _contextBarStyle, _contextBarShadowStyle);
         }
 
         private void DrawSpectatorRespawnRoleBanner(float virtualWidth)

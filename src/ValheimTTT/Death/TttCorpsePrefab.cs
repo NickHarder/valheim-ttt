@@ -4,6 +4,7 @@ using Jotunn.Managers;
 using UnityEngine;
 using ValheimTTT.Core;
 using ValheimTTT.Network;
+using ValheimTTT.Server;
 
 namespace ValheimTTT.Death
 {
@@ -159,7 +160,11 @@ namespace ValheimTTT.Death
             }
 
             Vector3 spawnPos = new Vector3(meta.PosX, meta.PosY, meta.PosZ);
-            GameObject corpse = UnityEngine.Object.Instantiate(prefab, spawnPos, Quaternion.identity);
+            Vector3 hitDir = ResolveHorizontalKnockbackDirection(meta);
+            Quaternion spawnRot = hitDir.sqrMagnitude > 0.0001f
+                ? Quaternion.LookRotation(-hitDir, Vector3.up)
+                : Quaternion.Euler(0f, (meta.CorpseUid * 53) % 360, 0f);
+            GameObject corpse = UnityEngine.Object.Instantiate(prefab, spawnPos, spawnRot);
 
             ZNetView? corpseView = corpse.GetComponent<ZNetView>();
             ZDO? corpseZdo = corpseView != null && corpseView.IsValid() ? corpseView.GetZDO() : null;
@@ -205,7 +210,73 @@ namespace ValheimTTT.Death
                 component.Initialize(meta.CorpseUid);
             }
 
+            ApplyRagdollKnockbackImpulse(corpse, hitDir);
+
             return corpse;
+        }
+
+        private const float RagdollKnockbackImpulseMetersPerSec = 2.8f;
+
+        private static Vector3 ResolveHorizontalKnockbackDirection(CorpseMetadata meta)
+        {
+            if (meta.KillerSteamId != 0UL &&
+                RoundStateMachine.Instance.TryGetSession(meta.KillerSteamId, out PlayerSessionState killer))
+            {
+                Vector3 fromKiller = new Vector3(meta.PosX - killer.LastX, 0f, meta.PosZ - killer.LastZ);
+                if (fromKiller.sqrMagnitude > 0.01f)
+                {
+                    return fromKiller.normalized;
+                }
+            }
+
+            float angleRad = ((meta.CorpseUid * 137.5f) % 360f) * Mathf.Deg2Rad;
+            return new Vector3(Mathf.Sin(angleRad), 0f, Mathf.Cos(angleRad)).normalized;
+        }
+
+        private static void ApplyRagdollKnockbackImpulse(GameObject corpse, Vector3 horizontalHitDir)
+        {
+            if (corpse == null || horizontalHitDir.sqrMagnitude < 0.0001f)
+            {
+                return;
+            }
+
+            Rigidbody[] bodies = corpse.GetComponentsInChildren<Rigidbody>(includeInactive: true);
+            if (bodies == null || bodies.Length == 0)
+            {
+                return;
+            }
+
+            Vector3 dir = horizontalHitDir.normalized;
+            Vector3 primaryImpulse = dir * RagdollKnockbackImpulseMetersPerSec + Vector3.up * 0.42f;
+            bool appliedPrimary = false;
+
+            for (int i = 0; i < bodies.Length; i++)
+            {
+                Rigidbody? rb = bodies[i];
+                if (rb == null || rb.isKinematic)
+                {
+                    continue;
+                }
+
+                string boneName = rb.name ?? string.Empty;
+                bool isTorsoOrPelvis =
+                    boneName.IndexOf("Hip", System.StringComparison.OrdinalIgnoreCase) >= 0 ||
+                    boneName.IndexOf("Pelvis", System.StringComparison.OrdinalIgnoreCase) >= 0 ||
+                    boneName.IndexOf("Spine", System.StringComparison.OrdinalIgnoreCase) >= 0 ||
+                    boneName.IndexOf("Chest", System.StringComparison.OrdinalIgnoreCase) >= 0 ||
+                    boneName.IndexOf("Torso", System.StringComparison.OrdinalIgnoreCase) >= 0;
+
+                if (isTorsoOrPelvis)
+                {
+                    rb.AddForce(primaryImpulse, ForceMode.VelocityChange);
+                    appliedPrimary = true;
+                }
+            }
+
+            if (!appliedPrimary && bodies[0] != null && !bodies[0].isKinematic)
+            {
+                bodies[0].AddForce(primaryImpulse, ForceMode.VelocityChange);
+            }
         }
 
         public static void MoveCorpseZdo(int corpseUid, float x, float y, float z)

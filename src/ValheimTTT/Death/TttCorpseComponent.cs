@@ -29,7 +29,10 @@ namespace ValheimTTT.Death
         private const float LedgeFloorCheckDepthMeters = 1.8f;
         private const float FallingSyncIntervalSeconds = 0.10f;
         private const float MaxFallingSyncSeconds = 6.0f;
+        public const float UnconfirmedProximityHighlightRadiusMeters = 3.8f;
 
+        private static readonly int EmissionColorPropId = Shader.PropertyToID("_EmissionColor");
+        private static readonly Color UnconfirmedWarmAmberHighlight = new Color(0.62f, 0.36f, 0.08f, 1.0f);
         private static readonly RaycastHit[] LedgeFloorHits = new RaycastHit[8];
 
         /// <summary>
@@ -44,6 +47,10 @@ namespace ValheimTTT.Death
 
         private ZNetView? _nview;
         private Rigidbody[]? _cachedRigidbodies;
+        private Renderer[]? _cachedRenderers;
+        private MaterialPropertyBlock? _proximityMpb;
+        private BoxCollider? _hoverProxyCollider;
+        private bool _proximityHighlightApplied;
         private int _cachedCorpseUid;
         private float _spawnTime;
         private bool _bodiesPutToSleep;
@@ -320,6 +327,31 @@ namespace ValheimTTT.Death
             {
                 DestroyImmediate(strayRagdoll);
             }
+
+            EnsureUnconfirmedHoverProxy();
+        }
+
+        private void EnsureUnconfirmedHoverProxy()
+        {
+            if (_hoverProxyCollider != null)
+            {
+                return;
+            }
+
+            var proxyGo = new GameObject("TTT_CorpseHoverProxy");
+            proxyGo.hideFlags = HideFlags.HideAndDontSave;
+            int pieceLayer = LayerMask.NameToLayer("piece");
+            proxyGo.layer = pieceLayer >= 0 ? pieceLayer : 0;
+            proxyGo.transform.SetParent(transform, worldPositionStays: false);
+            proxyGo.transform.localPosition = Vector3.zero;
+            proxyGo.transform.localRotation = Quaternion.identity;
+            proxyGo.transform.localScale = Vector3.one;
+
+            BoxCollider col = proxyGo.AddComponent<BoxCollider>();
+            col.isTrigger = true;
+            col.center = new Vector3(0f, 0.35f, 0f);
+            col.size = new Vector3(1.1f, 0.8f, 1.1f);
+            _hoverProxyCollider = col;
         }
 
         private void OnEnable()
@@ -534,6 +566,91 @@ namespace ValheimTTT.Death
                     }
                 }
             }
+
+            UpdateUnconfirmedHoverProxyAndHighlight();
+        }
+
+        private void UpdateUnconfirmedHoverProxyAndHighlight()
+        {
+            bool confirmed = IsConfirmed;
+            if (_hoverProxyCollider != null && _hoverProxyCollider.enabled == confirmed)
+            {
+                _hoverProxyCollider.enabled = !confirmed;
+            }
+
+            if (GUIManager.IsHeadless())
+            {
+                return;
+            }
+
+            bool shouldHighlight = false;
+            if (!confirmed &&
+                !SilentDeathPatches.IsLocalPlayerSpectating &&
+                !SilentDeathPatches.IsLocalDeathPending)
+            {
+                Player? local = Player.m_localPlayer;
+                if (local != null && !local.IsDead())
+                {
+                    float maxSq = UnconfirmedProximityHighlightRadiusMeters * UnconfirmedProximityHighlightRadiusMeters;
+                    shouldHighlight = (local.transform.position - transform.position).sqrMagnitude <= maxSq;
+                }
+            }
+
+            if (!shouldHighlight)
+            {
+                if (_proximityHighlightApplied)
+                {
+                    ClearProximityHighlight();
+                }
+                return;
+            }
+
+            if (_cachedRenderers == null || _cachedRenderers.Length == 0)
+            {
+                _cachedRenderers = GetComponentsInChildren<Renderer>(includeInactive: false);
+            }
+
+            if (_cachedRenderers == null || _cachedRenderers.Length == 0)
+            {
+                return;
+            }
+
+            _proximityMpb ??= new MaterialPropertyBlock();
+            float pulse = 0.60f + 0.40f * (0.5f + 0.5f * Mathf.Sin(Time.unscaledTime * 2.8f));
+            Color glow = UnconfirmedWarmAmberHighlight * pulse;
+
+            for (int i = 0; i < _cachedRenderers.Length; i++)
+            {
+                Renderer? r = _cachedRenderers[i];
+                if (r == null || r is ParticleSystemRenderer)
+                {
+                    continue;
+                }
+
+                r.GetPropertyBlock(_proximityMpb);
+                _proximityMpb.SetColor(EmissionColorPropId, glow);
+                r.SetPropertyBlock(_proximityMpb);
+            }
+
+            _proximityHighlightApplied = true;
+        }
+
+        private void ClearProximityHighlight()
+        {
+            _proximityHighlightApplied = false;
+            if (_cachedRenderers == null)
+            {
+                return;
+            }
+
+            for (int i = 0; i < _cachedRenderers.Length; i++)
+            {
+                Renderer? r = _cachedRenderers[i];
+                if (r != null && !(r is ParticleSystemRenderer))
+                {
+                    r.SetPropertyBlock(null);
+                }
+            }
         }
 
         public string GetHoverText()
@@ -714,6 +831,7 @@ namespace ValheimTTT.Death
             private bool _hasBaggedCorpse;
             private int _baggedCorpseUid;
             private float _bagRequestTime;
+            private GUIStyle? _corpsePromptStyle;
 
             public void ResetState()
             {
@@ -722,6 +840,104 @@ namespace ValheimTTT.Death
                 _hasBaggedCorpse = false;
                 _baggedCorpseUid = 0;
                 _bagRequestTime = 0f;
+            }
+
+            private void OnGUI()
+            {
+                if (GUIManager.IsHeadless()
+                    || !SilentDeathPatches.IsTttSessionActive
+                    || SilentDeathPatches.IsLocalPlayerSpectating
+                    || SilentDeathPatches.IsLocalDeathPending
+                    || SilentDeathPatches.LocalRoundPhase != RoundPhase.Active
+                    || TttHudOverlay.IsRoleRevealBannerActive)
+                {
+                    return;
+                }
+
+                if (Event.current == null || Event.current.type != EventType.Repaint)
+                {
+                    return;
+                }
+
+                if (ActiveCorpses.Count == 0 || IsUiBlockingInput())
+                {
+                    return;
+                }
+
+                Player? local = Player.m_localPlayer;
+                Camera? cam = Utils.GetMainCamera();
+                if (local == null || local.IsDead() || cam == null)
+                {
+                    return;
+                }
+
+                if (_corpsePromptStyle == null)
+                {
+                    _corpsePromptStyle = new GUIStyle(GUI.skin.label)
+                    {
+                        alignment = TextAnchor.MiddleCenter,
+                        fontSize = 14,
+                        fontStyle = FontStyle.Bold,
+                        richText = true
+                    };
+                }
+
+                float maxDistSq = UnconfirmedProximityHighlightRadiusMeters * UnconfirmedProximityHighlightRadiusMeters;
+                Vector3 playerPos = local.transform.position;
+                TttCorpseComponent? nearest = null;
+                float nearestDistSq = maxDistSq;
+
+                for (int i = ActiveCorpses.Count - 1; i >= 0; i--)
+                {
+                    TttCorpseComponent? corpse = ActiveCorpses[i];
+                    if (corpse == null)
+                    {
+                        ActiveCorpses.RemoveAt(i);
+                        continue;
+                    }
+
+                    if (corpse.IsConfirmed)
+                    {
+                        continue;
+                    }
+
+                    float dSq = (corpse.transform.position - playerPos).sqrMagnitude;
+                    if (dSq <= nearestDistSq)
+                    {
+                        nearestDistSq = dSq;
+                        nearest = corpse;
+                    }
+                }
+
+                if (nearest == null)
+                {
+                    return;
+                }
+
+                Vector3 worldPromptPos = nearest.transform.position + Vector3.up * 0.75f;
+                Vector3 screenPos = cam.WorldToScreenPoint(worldPromptPos);
+                if (screenPos.z <= 0.1f)
+                {
+                    return;
+                }
+
+                Matrix4x4 prevMatrix = TttUiScale.BeginGuiScale(out _, out _, out float scale);
+                try
+                {
+                    float guiX = screenPos.x / scale;
+                    float guiY = (Screen.height - screenPos.y) / scale;
+                    Rect rect = new Rect(guiX - 110f, guiY - 14f, 220f, 28f);
+                    Color prev = GUI.color;
+                    GUI.color = new Color(0f, 0f, 0f, 0.80f);
+                    GUI.Label(new Rect(rect.x + 1f, rect.y + 1f, rect.width, rect.height), "[E] Search Body", _corpsePromptStyle);
+                    GUI.color = new Color(1.0f, 0.86f, 0.42f, 1.0f);
+                    GUI.Label(rect, "[E] Search Body", _corpsePromptStyle);
+                    GUI.color = prev;
+                }
+                finally
+                {
+                    TttUiScale.EndGuiScale(prevMatrix);
+                }
             }
 
             private void Update()

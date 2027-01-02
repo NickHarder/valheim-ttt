@@ -839,8 +839,8 @@ namespace ValheimTTT.Tests
             Assert.Contains("SPECTATOR", spectatorCue);
             Assert.Contains("[F1]", spectatorCue);
 
-            // Round 9 Heraldic Role Plaque & unified [M] Armory copy checks
-            Assert.False(TttHudOverlay.ShouldShowNewcomerCue(TttRole.Traitor, TttGameMode.ClassicTtt));
+            // Round 11 Heraldic Role Plaque & unified [M] Armory copy checks
+            Assert.True(TttHudOverlay.ShouldShowNewcomerCue(TttRole.Traitor, TttGameMode.ClassicTtt));
             Assert.Equal(
                 "You are the lone Traitor — strike from the shadows and leave no witnesses.",
                 TttHudOverlay.BuildRoleBannerSubtitle(TttRole.Traitor, hasGlitchWarning: false, TttGameMode.ClassicTtt));

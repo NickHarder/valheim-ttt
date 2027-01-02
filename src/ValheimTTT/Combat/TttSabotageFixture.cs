@@ -29,6 +29,10 @@ namespace ValheimTTT.Combat
         public const float BrazierDimIntensityMultiplier = 0.06f;
         public const float MeadHealAmount = 10f;
         public const float PoisonedMeadDamage = 28f;
+        public const float TraitorProximityHighlightRadiusMeters = 4.2f;
+
+        private static readonly int EmissionColorPropId = Shader.PropertyToID("_EmissionColor");
+        private static readonly Color TraitorCrimsonHighlight = new Color(0.95f, 0.16f, 0.12f, 1.0f);
 
         private readonly struct SavedLightState
         {
@@ -56,11 +60,19 @@ namespace ValheimTTT.Combat
         private bool _blackoutActive;
         private bool _isPoisoned;
         private GameObject? _poisonMistRoot;
+        private Renderer[]? _cachedRenderers;
+        private MaterialPropertyBlock? _highlightMpb;
+        private bool _highlightApplied;
         private readonly List<SavedLightState> _dimmedLights = new List<SavedLightState>();
 
         public SabotageFixtureKind Kind => _kind;
         public bool IsPoisoned => _isPoisoned;
         public bool IsBlackoutActive => _blackoutActive && Time.time < _blackoutEndsAt;
+        public bool IsOnWinchCooldown => Time.time < _winchCooldownEndsAt;
+        public float WinchCooldownRemainingSeconds => Mathf.Max(0f, _winchCooldownEndsAt - Time.time);
+        public float BlackoutRemainingSeconds => _blackoutActive ? Mathf.Max(0f, _blackoutEndsAt - Time.time) : 0f;
+
+        internal static IReadOnlyList<TttSabotageFixture> GetActiveFixtures() => ActiveFixtures;
 
         public void Initialize(SabotageFixtureKind kind)
         {
@@ -136,6 +148,80 @@ namespace ValheimTTT.Combat
             if (_blackoutActive && Time.time >= _blackoutEndsAt)
             {
                 RestoreDimmedLights();
+            }
+
+            UpdateTraitorProximityHighlight();
+        }
+
+        private void UpdateTraitorProximityHighlight()
+        {
+            if (GUIManager.IsHeadless())
+            {
+                return;
+            }
+
+            bool shouldHighlight = false;
+            Player? local = Player.m_localPlayer;
+            if (local != null && !local.IsDead() && IsLocalTraitor() && IsLocalLivingPlayer())
+            {
+                float maxSq = TraitorProximityHighlightRadiusMeters * TraitorProximityHighlightRadiusMeters;
+                shouldHighlight = (local.transform.position - transform.position).sqrMagnitude <= maxSq;
+            }
+
+            if (!shouldHighlight)
+            {
+                if (_highlightApplied)
+                {
+                    ClearProximityHighlight();
+                }
+                return;
+            }
+
+            if (_cachedRenderers == null || _cachedRenderers.Length == 0)
+            {
+                _cachedRenderers = GetComponentsInChildren<Renderer>(includeInactive: false);
+            }
+
+            if (_cachedRenderers == null || _cachedRenderers.Length == 0)
+            {
+                return;
+            }
+
+            _highlightMpb ??= new MaterialPropertyBlock();
+            float pulse = 0.55f + 0.35f * (0.5f + 0.5f * Mathf.Sin(Time.unscaledTime * 3.4f));
+            Color glow = TraitorCrimsonHighlight * pulse;
+
+            for (int i = 0; i < _cachedRenderers.Length; i++)
+            {
+                Renderer? r = _cachedRenderers[i];
+                if (r == null || r is ParticleSystemRenderer)
+                {
+                    continue;
+                }
+
+                r.GetPropertyBlock(_highlightMpb);
+                _highlightMpb.SetColor(EmissionColorPropId, glow);
+                r.SetPropertyBlock(_highlightMpb);
+            }
+
+            _highlightApplied = true;
+        }
+
+        private void ClearProximityHighlight()
+        {
+            _highlightApplied = false;
+            if (_cachedRenderers == null)
+            {
+                return;
+            }
+
+            for (int i = 0; i < _cachedRenderers.Length; i++)
+            {
+                Renderer? r = _cachedRenderers[i];
+                if (r != null && !(r is ParticleSystemRenderer))
+                {
+                    r.SetPropertyBlock(null);
+                }
             }
         }
 

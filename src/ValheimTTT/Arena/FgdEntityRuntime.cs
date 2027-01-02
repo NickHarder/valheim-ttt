@@ -84,6 +84,9 @@ namespace ValheimTTT.Arena
         private float _lastTesterInteractTime;
         private float _lastButtonInteractTime;
         private float _nextMurderShardPollTime;
+        private float _localTesterScanEndsAt;
+        private float _localTesterCooldownEndsAt;
+        private string _localTesterScanId = string.Empty;
         private int _lastPreppedRoundId = -1;
         private bool _eventsBound;
 
@@ -237,6 +240,9 @@ namespace ValheimTTT.Arena
             _lastTesterInteractTime = 0f;
             _lastButtonInteractTime = 0f;
             _nextMurderShardPollTime = 0f;
+            _localTesterScanEndsAt = 0f;
+            _localTesterCooldownEndsAt = 0f;
+            _localTesterScanId = string.Empty;
         }
 
         private void Awake()
@@ -916,6 +922,9 @@ namespace ValheimTTT.Arena
 
             // Show amber scanning glow locally on server/listen-host during the 3.5s containment cycle
             SetTesterLanternColor(new Color(1.0f, 0.72f, 0.15f), testerId);
+            _localTesterScanId = testerId ?? string.Empty;
+            _localTesterScanEndsAt = Time.time + TesterContainmentSeconds;
+            TttBloodOathAnimator.NotifyScanStartedAll(testerId);
         }
 
         private static List<ZDO> LockTesterGatesNear(Vector3 testerPos)
@@ -984,8 +993,214 @@ namespace ValheimTTT.Arena
         private void HandleClientTesterResultReceived(string testerId, bool isTraitor)
         {
             // Strictly localized 3D chamber lighting + localized 3D audio cue — NO map-wide Center HUD spoiler!
-            ApplyTesterVisual(testerId, isTraitor);
-            PlayLocalizedTesterAudio(ResolveTesterWorldPosition(testerId), isTraitor);
+            _localTesterScanEndsAt = 0f;
+            float cooldownSec = ResolveTesterCooldownSeconds(testerId);
+            _localTesterCooldownEndsAt = Time.time + cooldownSec;
+            _localTesterScanId = testerId ?? string.Empty;
+            ApplyTesterVisual(_localTesterScanId, isTraitor);
+            TttBloodOathAnimator.NotifyTesterResultAll(_localTesterScanId, isTraitor);
+            PlayLocalizedTesterAudio(ResolveTesterWorldPosition(_localTesterScanId), isTraitor);
+        }
+
+        private static float ResolveTesterCooldownSeconds(string? testerId)
+        {
+            ArenaDefinition? arena = SkyArenaManager.Instance.ActiveArena;
+            if (arena != null && arena.Testers.Count > 0)
+            {
+                for (int i = 0; i < arena.Testers.Count; i++)
+                {
+                    TesterEntityDef t = arena.Testers[i];
+                    if (string.IsNullOrEmpty(testerId) || string.Equals(t.Id, testerId, StringComparison.OrdinalIgnoreCase))
+                    {
+                        return Math.Max(1.0f, t.CooldownSeconds);
+                    }
+                }
+
+                return Math.Max(1.0f, arena.Testers[0].CooldownSeconds);
+            }
+
+            return 30.0f;
+        }
+
+        public static bool TryTriggerNearestTesterLocal()
+        {
+            FgdEntityRuntime? runtime = Instance;
+            if (runtime == null || !IsClassicTttFamily(runtime._localActiveMode))
+            {
+                return false;
+            }
+
+            if (SilentDeathPatches.IsLocalPlayerSpectating || SilentDeathPatches.IsLocalDeathPending)
+            {
+                return false;
+            }
+
+            Player? local = Player.m_localPlayer;
+            if (local == null || local.IsDead() || runtime._localIsDead || runtime._localPhase != RoundPhase.Active)
+            {
+                return false;
+            }
+
+            float now = Time.time;
+            if (now - runtime._lastTesterInteractTime < 0.5f)
+            {
+                return false;
+            }
+
+            ArenaDefinition? arena = SkyArenaManager.Instance.ActiveArena;
+            if (arena == null || arena.Testers.Count == 0)
+            {
+                return false;
+            }
+
+            (float cx, float cy, float cz) = SkyArenaManager.Instance.GetArenaCenter();
+            Vector3 playerPos = local.transform.position;
+
+            TesterEntityDef? bestTester = null;
+            Vector3 bestTesterPos = Vector3.zero;
+            float bestDist = float.MaxValue;
+
+            for (int i = 0; i < arena.Testers.Count; i++)
+            {
+                TesterEntityDef tester = arena.Testers[i];
+                Vector3 testerPos = new Vector3(cx + tester.X, cy + tester.Y, cz + tester.Z);
+                float dist = Vector3.Distance(playerPos, testerPos);
+                if (dist <= tester.Radius + 2.5f && dist < bestDist)
+                {
+                    bestDist = dist;
+                    bestTester = tester;
+                    bestTesterPos = testerPos;
+                }
+            }
+
+            if (bestTester == null)
+            {
+                return false;
+            }
+
+            runtime._lastTesterInteractTime = now;
+            UnicastRpcBus.SendActivateTester(bestTester.Id);
+
+            // Provide immediate local 3.5s amber charging surge when ready and at least 1 Viking is in the ring.
+            if (now >= runtime._localTesterScanEndsAt && now >= runtime._localTesterCooldownEndsAt)
+            {
+                int occupants = CountLivingOccupantsInRing(bestTesterPos, Math.Max(0.5f, bestTester.Radius));
+                if (occupants > 0)
+                {
+                    runtime._localTesterScanId = bestTester.Id;
+                    runtime._localTesterScanEndsAt = now + TesterContainmentSeconds;
+                    TttBloodOathAnimator.NotifyScanStartedAll(bestTester.Id);
+                }
+            }
+
+            return true;
+        }
+
+        internal static void GetTesterLiveStatusSummary(
+            Vector3 referencePos,
+            string? testerId,
+            out string statusText,
+            out int occupantsInRing)
+        {
+            Vector3 testerPos = referencePos;
+            float scanRadius = 3.5f;
+
+            ArenaDefinition? arena = SkyArenaManager.Instance.ActiveArena;
+            if (arena != null && arena.Testers.Count > 0)
+            {
+                (float cx, float cy, float cz) = SkyArenaManager.Instance.GetArenaCenter();
+                TesterEntityDef? matched = null;
+                float bestSq = float.MaxValue;
+                for (int i = 0; i < arena.Testers.Count; i++)
+                {
+                    TesterEntityDef t = arena.Testers[i];
+                    if (!string.IsNullOrWhiteSpace(testerId) &&
+                        string.Equals(t.Id, testerId, StringComparison.OrdinalIgnoreCase))
+                    {
+                        matched = t;
+                        break;
+                    }
+
+                    Vector3 tp = new Vector3(cx + t.X, cy + t.Y, cz + t.Z);
+                    float dSq = (tp - referencePos).sqrMagnitude;
+                    if (dSq < bestSq)
+                    {
+                        bestSq = dSq;
+                        matched = t;
+                    }
+                }
+
+                if (matched != null)
+                {
+                    testerPos = new Vector3(cx + matched.X, cy + matched.Y, cz + matched.Z);
+                    scanRadius = Math.Max(0.5f, matched.Radius);
+                }
+            }
+
+            occupantsInRing = CountLivingOccupantsInRing(testerPos, scanRadius);
+
+            FgdEntityRuntime? runtime = Instance;
+            float now = Time.time;
+            bool isScanning = runtime != null && now < runtime._localTesterScanEndsAt;
+            float cooldownRem = runtime != null ? Mathf.Max(0f, runtime._localTesterCooldownEndsAt - now) : 0f;
+            statusText = FormatTesterStatusLabel(isScanning, cooldownRem);
+        }
+
+        internal static string FormatTesterStatusLabel(bool isScanning, float cooldownRemainingSeconds) =>
+            TttInteractableTextFormatter.FormatTesterStatusRichLabel(isScanning, cooldownRemainingSeconds);
+
+        internal static string FormatTesterProximityPrompt(
+            bool useBloodOathVenueName,
+            bool isScanning,
+            float cooldownRemainingSeconds,
+            int occupantsInRing) =>
+            TttInteractableTextFormatter.FormatTesterProximityPrompt(
+                useBloodOathVenueName,
+                isScanning,
+                cooldownRemainingSeconds,
+                occupantsInRing);
+
+        private static int CountLivingOccupantsInRing(Vector3 center, float radius)
+        {
+            int count = 0;
+            float radiusSq = radius * radius;
+
+            List<Player>? players = Player.GetAllPlayers();
+            if (players != null)
+            {
+                for (int i = 0; i < players.Count; i++)
+                {
+                    Player? p = players[i];
+                    if (p == null || p.IsDead())
+                    {
+                        continue;
+                    }
+
+                    Vector3 delta = p.transform.position - center;
+                    if (Mathf.Abs(delta.y) <= 3.0f && (delta.x * delta.x + delta.z * delta.z) <= radiusSq)
+                    {
+                        count++;
+                    }
+                }
+            }
+
+            List<TttBotAvatar> bots = TttBotAvatar.ActiveAvatars;
+            for (int i = 0; i < bots.Count; i++)
+            {
+                TttBotAvatar? bot = bots[i];
+                if (bot == null || !bot.gameObject.activeInHierarchy)
+                {
+                    continue;
+                }
+
+                Vector3 delta = bot.transform.position - center;
+                if (Mathf.Abs(delta.y) <= 3.0f && (delta.x * delta.x + delta.z * delta.z) <= radiusSq)
+                {
+                    count++;
+                }
+            }
+
+            return count;
         }
 
         private void ApplyTesterVisual(string testerId, bool isTraitor)
@@ -1277,6 +1492,13 @@ namespace ValheimTTT.Arena
             _localPhase = packet.Phase;
             _localActiveMode = packet.ActiveMode;
             _localIsDead = packet.LocalIsDead;
+            if (packet.Phase == RoundPhase.Wait || packet.Phase == RoundPhase.Prep)
+            {
+                _localTesterScanEndsAt = 0f;
+                _localTesterCooldownEndsAt = 0f;
+                _localTesterScanId = string.Empty;
+            }
+
             if (_localPhase != RoundPhase.Active || _localIsDead || !IsClassicTttFamily(_localActiveMode))
             {
                 _clientTraitorButtons.Clear();
@@ -1609,24 +1831,7 @@ namespace ValheimTTT.Arena
             }
 
             // 2) Traitor Tester activation (available to any living player standing at tester chamber)
-            ArenaDefinition? arena = SkyArenaManager.Instance.ActiveArena;
-            if (arena != null && arena.Testers.Count > 0 && now - _lastTesterInteractTime >= 0.5f)
-            {
-                (float cx, float cy, float cz) = SkyArenaManager.Instance.GetArenaCenter();
-                Vector3 playerPos = local.transform.position;
-
-                for (int i = 0; i < arena.Testers.Count; i++)
-                {
-                    TesterEntityDef tester = arena.Testers[i];
-                    Vector3 testerPos = new Vector3(cx + tester.X, cy + tester.Y, cz + tester.Z);
-                    if (Vector3.Distance(playerPos, testerPos) <= tester.Radius + 2.0f)
-                    {
-                        _lastTesterInteractTime = now;
-                        UnicastRpcBus.SendActivateTester(tester.Id);
-                        break;
-                    }
-                }
-            }
+            TryTriggerNearestTesterLocal();
         }
 
         private void OnGUI()
@@ -1689,24 +1894,119 @@ namespace ValheimTTT.Arena
                     }
                 }
 
-                // 2) Living-player proximity prompt for active arena Dvergr Tester
+                // 1b) Traitor-only 3D diamond markers on grounded TttSabotageFixture props (BrazierWinch, MeadCauldron)
+                if (_localRole == TttRole.Traitor)
+                {
+                    IReadOnlyList<TttSabotageFixture> fixtures = TttSabotageFixture.GetActiveFixtures();
+                    for (int i = 0; i < fixtures.Count; i++)
+                    {
+                        TttSabotageFixture? fixture = fixtures[i];
+                        if (fixture == null || !fixture.gameObject.activeInHierarchy) continue;
+
+                        Vector3 worldPos = fixture.transform.position + Vector3.up * (fixture.Kind == SabotageFixtureKind.BrazierWinch ? 1.75f : 1.05f);
+                        Vector3 screenPos = cam.WorldToScreenPoint(worldPos);
+                        if (screenPos.z <= 0.1f) continue;
+
+                        float guiX = screenPos.x / scale;
+                        float guiY = (Screen.height - screenPos.y) / scale;
+                        float dist = Vector3.Distance(playerPos, fixture.transform.position);
+                        bool inRange = dist <= TttSabotageFixture.TraitorProximityHighlightRadiusMeters;
+
+                        Color prevColor = GUI.color;
+                        bool onCooldown = fixture.Kind == SabotageFixtureKind.BrazierWinch &&
+                                          (fixture.IsBlackoutActive || fixture.IsOnWinchCooldown);
+                        bool alreadyPoisoned = fixture.Kind == SabotageFixtureKind.MeadCauldron && fixture.IsPoisoned;
+
+                        if (onCooldown)
+                        {
+                            GUI.color = new Color(0.72f, 0.48f, 0.25f, 0.85f);
+                        }
+                        else if (alreadyPoisoned)
+                        {
+                            GUI.color = new Color(0.32f, 0.96f, 0.42f, 0.95f);
+                        }
+                        else if (inRange)
+                        {
+                            GUI.color = new Color(1.0f, 0.22f, 0.22f, 1.0f);
+                        }
+                        else
+                        {
+                            GUI.color = new Color(1.0f, 0.48f, 0.20f, 0.92f);
+                        }
+
+                        GUI.Label(new Rect(guiX - 16f, guiY - 16f, 32f, 32f), "\u25C6", _diamondStyle);
+
+                        string label;
+                        if (fixture.Kind == SabotageFixtureKind.BrazierWinch)
+                        {
+                            if (fixture.IsBlackoutActive)
+                            {
+                                label = $"Brazier Blackout ({Mathf.Max(1, Mathf.CeilToInt(fixture.BlackoutRemainingSeconds))}s)";
+                            }
+                            else if (fixture.IsOnWinchCooldown)
+                            {
+                                label = $"Brazier Winch ({Mathf.Max(1, Mathf.CeilToInt(fixture.WinchCooldownRemainingSeconds))}s)";
+                            }
+                            else
+                            {
+                                label = inRange
+                                    ? "[E] Sabotage Brazier Winch"
+                                    : $"Brazier Winch [{Mathf.RoundToInt(dist)}m]";
+                            }
+                        }
+                        else
+                        {
+                            if (alreadyPoisoned)
+                            {
+                                label = "Mead Cauldron [POISONED]";
+                            }
+                            else
+                            {
+                                label = inRange
+                                    ? "[Shift+E] Poison Mead Cauldron"
+                                    : $"Mead Cauldron [{Mathf.RoundToInt(dist)}m]";
+                            }
+                        }
+
+                        GUI.Label(new Rect(guiX - 125f, guiY + 12f, 250f, 24f), label, _labelStyle);
+                        GUI.color = prevColor;
+                    }
+                }
+
+                // 2) Living-player proximity prompt for active arena Blood-Oath Runestone / Dvergr Tester
                 ArenaDefinition? arena = SkyArenaManager.Instance.ActiveArena;
                 if (arena != null && arena.Testers.Count > 0)
                 {
                     (float cx, float cy, float cz) = SkyArenaManager.Instance.GetArenaCenter();
+                    bool useBloodOathName = SkyArenaManager.Instance.IsOpenWorldActive ||
+                                            SkyArenaManager.Instance.PrimaryBloodOathShrinePos.HasValue ||
+                                            cy < 5000f;
+                    float now = Time.time;
+                    bool isScanning = now < _localTesterScanEndsAt;
+                    float cooldownRem = Mathf.Max(0f, _localTesterCooldownEndsAt - now);
+
                     for (int i = 0; i < arena.Testers.Count; i++)
                     {
                         TesterEntityDef tester = arena.Testers[i];
                         Vector3 testerPos = new Vector3(cx + tester.X, cy + tester.Y, cz + tester.Z);
                         if (Vector3.Distance(playerPos, testerPos) <= 4.5f)
                         {
-                            Rect promptRect = new Rect(virtualWidth * 0.5f - 180f, virtualHeight * 0.62f, 360f, 32f);
+                            int occupants = CountLivingOccupantsInRing(testerPos, Math.Max(0.5f, tester.Radius));
+                            string promptText = FormatTesterProximityPrompt(
+                                useBloodOathName,
+                                isScanning,
+                                cooldownRem,
+                                occupants);
+
+                            Rect promptRect = new Rect(virtualWidth * 0.5f - 310f, virtualHeight * 0.62f, 620f, 34f);
                             Color prev = GUI.color;
-                            GUI.color = new Color(0f, 0f, 0f, 0.75f);
+                            GUI.color = new Color(0f, 0f, 0f, 0.78f);
                             GUI.Label(new Rect(promptRect.x + 1f, promptRect.y + 1f, promptRect.width, promptRect.height),
-                                "[E] Activate Dvergr Traitor Tester", _testerPromptStyle);
-                            GUI.color = new Color(0.75f, 0.95f, 1.0f, 1.0f);
-                            GUI.Label(promptRect, "[E] Activate Dvergr Traitor Tester", _testerPromptStyle);
+                                promptText, _testerPromptStyle);
+                            GUI.color = isScanning
+                                ? new Color(1.0f, 0.85f, 0.35f, 1.0f)
+                                : new Color(0.82f, 0.96f, 1.0f, 1.0f);
+                            GUI.Label(promptRect, promptText, _testerPromptStyle);
                             GUI.color = prev;
                             break;
                         }
