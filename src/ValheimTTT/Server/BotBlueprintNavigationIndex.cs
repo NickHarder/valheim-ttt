@@ -147,10 +147,37 @@ namespace ValheimTTT.Server
             }
         }
 
+        public readonly struct DivinerInspectionPoint
+        {
+            public readonly string TesterId;
+            public readonly float StandX;
+            public readonly float StandY;
+            public readonly float StandZ;
+            public readonly float LookAtX;
+            public readonly float LookAtZ;
+
+            public DivinerInspectionPoint(
+                string testerId,
+                float standX,
+                float standY,
+                float standZ,
+                float lookAtX,
+                float lookAtZ)
+            {
+                TesterId = testerId;
+                StandX = standX;
+                StandY = standY;
+                StandZ = standZ;
+                LookAtX = lookAtX;
+                LookAtZ = lookAtZ;
+            }
+        }
+
         private readonly List<FloorTile> _floors = new List<FloorTile>(256);
         private readonly List<StairTile> _stairs = new List<StairTile>(32);
         private readonly List<DoorTile> _doors = new List<DoorTile>(16);
         private readonly List<WallBox> _walls = new List<WallBox>(256);
+        private readonly List<DivinerInspectionPoint> _divinerInspectionPoints = new List<DivinerInspectionPoint>(4);
 
         private readonly Dictionary<long, List<int>> _floorCells = new Dictionary<long, List<int>>(256);
         private readonly Dictionary<long, List<int>> _stairCells = new Dictionary<long, List<int>>(64);
@@ -165,6 +192,7 @@ namespace ValheimTTT.Server
         public int StairCount => _stairs.Count;
         public int DoorCount => _doors.Count;
         public int WallCount => _walls.Count;
+        public IReadOnlyList<DivinerInspectionPoint> DivinerInspectionPoints => _divinerInspectionPoints;
 
         private BotBlueprintNavigationIndex(string arenaName, float originX, float originY, float originZ)
         {
@@ -262,7 +290,73 @@ namespace ValheimTTT.Server
                 }
             }
 
+            index.PopulateDivinerInspectionPoints(arena);
             return index;
+        }
+
+        private void PopulateDivinerInspectionPoints(ArenaDefinition arena)
+        {
+            _divinerInspectionPoints.Clear();
+            if (arena.Testers == null || arena.Testers.Count == 0)
+            {
+                return;
+            }
+
+            const float standOffMeters = 1.35f;
+            float[] angleOffsetsDeg = { 0f, 35f, -35f, 70f, -70f, 110f, -110f, 145f, -145f, 180f };
+
+            for (int i = 0; i < arena.Testers.Count; i++)
+            {
+                TesterEntityDef t = arena.Testers[i];
+                (float ox, float oz) = SkyArenaManager.ComputeTesterAstrolabeLocalOffset(t.Yaw);
+                float astroLocalX = t.X + ox;
+                float astroLocalZ = t.Z + oz;
+                float astroWorldX = OriginX + astroLocalX;
+                float astroWorldZ = OriginZ + astroLocalZ;
+                float worldY = OriginY + t.Y;
+
+                float outLen = (float)Math.Sqrt(ox * ox + oz * oz);
+                float baseDirX = outLen > 1e-4f ? (ox / outLen) : 1f;
+                float baseDirZ = outLen > 1e-4f ? (oz / outLen) : 0f;
+                float minTesterClearance = Math.Max(t.Radius + 0.25f, 2.55f);
+
+                for (int a = 0; a < angleOffsetsDeg.Length; a++)
+                {
+                    (float dx, float dz) = TttGroundedBotNavMath.RotateHorizontalDirection(baseDirX, baseDirZ, angleOffsetsDeg[a]);
+                    float candLocalX = astroLocalX + dx * standOffMeters;
+                    float candLocalZ = astroLocalZ + dz * standOffMeters;
+
+                    float distFromTesterSq = (candLocalX - t.X) * (candLocalX - t.X) + (candLocalZ - t.Z) * (candLocalZ - t.Z);
+                    if (distFromTesterSq < minTesterClearance * minTesterClearance)
+                    {
+                        continue;
+                    }
+
+                    (float safeLocalX, float safeLocalZ) = FjordKeepCourtyardGeometry.PushClearOfCourtyardFixtures(
+                        ArenaName,
+                        candLocalX,
+                        candLocalZ);
+                    float safeTesterDistSq = (safeLocalX - t.X) * (safeLocalX - t.X) + (safeLocalZ - t.Z) * (safeLocalZ - t.Z);
+                    if (safeTesterDistSq < minTesterClearance * minTesterClearance)
+                    {
+                        continue;
+                    }
+
+                    float wx = OriginX + safeLocalX;
+                    float wz = OriginZ + safeLocalZ;
+                    if (HasWalkableSupport(wx, worldY, wz) && !HitsSolidWall(wx, worldY, wz))
+                    {
+                        _divinerInspectionPoints.Add(new DivinerInspectionPoint(
+                            t.Id ?? string.Empty,
+                            wx,
+                            worldY,
+                            wz,
+                            astroWorldX,
+                            astroWorldZ));
+                        break;
+                    }
+                }
+            }
         }
 
         public bool HasWalkableSupport(float worldX, float worldY, float worldZ, float padMeters = 0.35f)
@@ -479,6 +573,13 @@ namespace ValheimTTT.Server
                         }
                     }
                 }
+            }
+
+            // 1.35m stand-off Runic Diviner inspection points beside each Tester astrolabe (outside Tester chamber).
+            for (int i = 0; i < _divinerInspectionPoints.Count; i++)
+            {
+                DivinerInspectionPoint pt = _divinerInspectionPoints[i];
+                dest.Add((pt.StandX, pt.StandY, pt.StandZ));
             }
 
             if (!includeFloorJunctions)

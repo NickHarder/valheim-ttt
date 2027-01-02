@@ -42,6 +42,11 @@ namespace ValheimTTT.UI
         private static readonly Dictionary<Player, GameObject> InfectedMiasmaEffects = new Dictionary<Player, GameObject>();
         private static readonly Dictionary<Player, List<(Renderer Renderer, ShadowCastingMode OriginalMode)>> CloakedHunterRenderers =
             new Dictionary<Player, List<(Renderer, ShadowCastingMode)>>();
+        private static readonly Dictionary<TttBotAvatar, GameObject> BotDetectiveHalos = new Dictionary<TttBotAvatar, GameObject>();
+        private static readonly Dictionary<TttBotAvatar, GameObject> BotPhantomSmokeEffects = new Dictionary<TttBotAvatar, GameObject>();
+        private static readonly Dictionary<TttBotAvatar, GameObject> BotInfectedMiasmaEffects = new Dictionary<TttBotAvatar, GameObject>();
+        private static readonly Dictionary<TttBotAvatar, List<(Renderer Renderer, ShadowCastingMode OriginalMode)>> BotCloakedHunterRenderers =
+            new Dictionary<TttBotAvatar, List<(Renderer, ShadowCastingMode)>>();
 
         // Precomputed rich-text bracket labels indexed by (int)HealthBracket (0..4).
         private static readonly string[] BracketRichTexts =
@@ -69,6 +74,14 @@ namespace ValheimTTT.UI
         private static readonly List<Player> MiasmaToRemoveScratch = new List<Player>(8);
         private static readonly HashSet<Player> ActiveCloakedScratch = new HashSet<Player>();
         private static readonly List<Player> CloaksToRestoreScratch = new List<Player>(8);
+        private static readonly HashSet<TttBotAvatar> ActiveBotDetectivesScratch = new HashSet<TttBotAvatar>();
+        private static readonly List<TttBotAvatar> BotHalosToRemoveScratch = new List<TttBotAvatar>(8);
+        private static readonly HashSet<TttBotAvatar> ActiveBotHauntedScratch = new HashSet<TttBotAvatar>();
+        private static readonly List<TttBotAvatar> BotSmokeToRemoveScratch = new List<TttBotAvatar>(8);
+        private static readonly HashSet<TttBotAvatar> ActiveBotInfectedScratch = new HashSet<TttBotAvatar>();
+        private static readonly List<TttBotAvatar> BotMiasmaToRemoveScratch = new List<TttBotAvatar>(8);
+        private static readonly HashSet<TttBotAvatar> ActiveBotCloakedScratch = new HashSet<TttBotAvatar>();
+        private static readonly List<TttBotAvatar> BotCloaksToRestoreScratch = new List<TttBotAvatar>(8);
         private static readonly List<Renderer> HunterRendererScratch = new List<Renderer>(32);
 
         private static bool _eventsWired;
@@ -112,6 +125,14 @@ namespace ValheimTTT.UI
             MiasmaToRemoveScratch.Clear();
             ActiveCloakedScratch.Clear();
             CloaksToRestoreScratch.Clear();
+            ActiveBotDetectivesScratch.Clear();
+            BotHalosToRemoveScratch.Clear();
+            ActiveBotHauntedScratch.Clear();
+            BotSmokeToRemoveScratch.Clear();
+            ActiveBotInfectedScratch.Clear();
+            BotMiasmaToRemoveScratch.Clear();
+            ActiveBotCloakedScratch.Clear();
+            BotCloaksToRestoreScratch.Clear();
             HunterRendererScratch.Clear();
             ClearAllDetectiveHalos();
             ClearAllPhantomSmokeEffects();
@@ -145,7 +166,7 @@ namespace ValheimTTT.UI
         private static void OnEffectiveConfigChanged(TttConfigSnapshotPacket snapshot)
         {
             _nextDetectiveHaloCheckTime = 0f;
-            if (snapshot != null && !snapshot.DetectiveHaloEnabled && DetectiveHalos.Count > 0)
+            if (snapshot != null && !snapshot.DetectiveHaloEnabled && (DetectiveHalos.Count > 0 || BotDetectiveHalos.Count > 0))
             {
                 ClearAllDetectiveHalos();
             }
@@ -184,12 +205,12 @@ namespace ValheimTTT.UI
             _nextInfectedMiasmaCheckTime = 0f;
             _nextHunterCloakCheckTime = 0f;
 
-            if (InfectedSteamIds.Count == 0 && InfectedMiasmaEffects.Count > 0)
+            if (InfectedSteamIds.Count == 0 && (InfectedMiasmaEffects.Count > 0 || BotInfectedMiasmaEffects.Count > 0))
             {
                 ClearAllInfectedMiasmaEffects();
             }
 
-            if (CloakedHunterSteamIds.Count == 0 && CloakedHunterRenderers.Count > 0)
+            if (CloakedHunterSteamIds.Count == 0 && (CloakedHunterRenderers.Count > 0 || BotCloakedHunterRenderers.Count > 0))
             {
                 RestoreAllCloakedHunterRenderers();
             }
@@ -210,7 +231,7 @@ namespace ValheimTTT.UI
             }
 
             _nextPhantomSmokeCheckTime = 0f;
-            if (HauntedSteamIds.Count == 0 && PhantomSmokeEffects.Count > 0)
+            if (HauntedSteamIds.Count == 0 && (PhantomSmokeEffects.Count > 0 || BotPhantomSmokeEffects.Count > 0))
             {
                 ClearAllPhantomSmokeEffects();
             }
@@ -245,7 +266,7 @@ namespace ValheimTTT.UI
 
             // Immediately refresh Detective halos on mid-round promotions (e.g. Deputy -> Detective) or role swaps.
             _nextDetectiveHaloCheckTime = 0f;
-            if (DetectiveIds.Count == 0 && DetectiveHalos.Count > 0)
+            if (DetectiveIds.Count == 0 && (DetectiveHalos.Count > 0 || BotDetectiveHalos.Count > 0))
             {
                 ClearAllDetectiveHalos();
             }
@@ -493,11 +514,81 @@ namespace ValheimTTT.UI
             return hitChar == targetPlayer || (localPlayer != null && hitChar == localPlayer);
         }
 
+        private static bool HasLineOfSightToBot(Vector3 origin, Vector3 targetHead, Player? localPlayer, TttBotAvatar targetBot)
+        {
+            Vector3 toTarget = targetHead - origin;
+            float dist = toTarget.magnitude;
+            if (dist <= 0.01f)
+            {
+                return true;
+            }
+
+            if (VikingArsenalFactory.HasActiveSmokeClouds)
+            {
+                Vector3 dir = toTarget / dist;
+                int hitCount = Physics.RaycastNonAlloc(
+                    origin,
+                    dir,
+                    SmokeRaycastScratch,
+                    dist,
+                    Physics.DefaultRaycastLayers,
+                    QueryTriggerInteraction.Collide);
+                for (int i = 0; i < hitCount; i++)
+                {
+                    Collider? col = SmokeRaycastScratch[i].collider;
+                    if (col != null &&
+                        string.Equals(col.gameObject.name, VikingArsenalFactory.SmokeOccluderName, StringComparison.Ordinal))
+                    {
+                        return false;
+                    }
+                }
+
+                if (dist > 1.5f)
+                {
+                    int overlapCount = Physics.OverlapSphereNonAlloc(
+                        origin,
+                        0.08f,
+                        SmokeOverlapScratch,
+                        Physics.DefaultRaycastLayers,
+                        QueryTriggerInteraction.Collide);
+                    for (int i = 0; i < overlapCount; i++)
+                    {
+                        Collider? col = SmokeOverlapScratch[i];
+                        if (col != null &&
+                            string.Equals(col.gameObject.name, VikingArsenalFactory.SmokeOccluderName, StringComparison.Ordinal))
+                        {
+                            return false;
+                        }
+                    }
+                }
+            }
+
+            int mask = GetSolidLosMask();
+            if (!Physics.Linecast(origin, targetHead, out RaycastHit hit, mask, QueryTriggerInteraction.Ignore))
+            {
+                return true;
+            }
+
+            if (hit.collider == null)
+            {
+                return true;
+            }
+
+            TttBotAvatar? hitBot = hit.collider.GetComponentInParent<TttBotAvatar>();
+            if (hitBot == targetBot)
+            {
+                return true;
+            }
+
+            Character? hitChar = hit.collider.GetComponentInParent<Character>();
+            return localPlayer != null && hitChar == localPlayer;
+        }
+
         private static void UpdateDetectiveHalos()
         {
             if (DetectiveIds.Count == 0 || !IsEnabled || !TttEffectiveConfig.Current.DetectiveHaloEnabled)
             {
-                if (DetectiveHalos.Count > 0)
+                if (DetectiveHalos.Count > 0 || BotDetectiveHalos.Count > 0)
                 {
                     ClearAllDetectiveHalos();
                 }
@@ -512,28 +603,26 @@ namespace ValheimTTT.UI
             _nextDetectiveHaloCheckTime = now + 0.5f;
 
             List<Player>? allPlayers = Player.GetAllPlayers();
-            if (allPlayers == null)
-            {
-                return;
-            }
-
             Player? local = Player.m_localPlayer;
             ActiveDetectivesScratch.Clear();
 
-            for (int i = 0; i < allPlayers.Count; i++)
+            if (allPlayers != null)
             {
-                Player p = allPlayers[i];
-                if (p == null || p.IsDead() || p == local)
+                for (int i = 0; i < allPlayers.Count; i++)
                 {
-                    continue;
-                }
-
-                if (TryResolveSteamId(p, out ulong sid) && DetectiveIds.Contains(sid))
-                {
-                    ActiveDetectivesScratch.Add(p);
-                    if (!DetectiveHalos.TryGetValue(p, out GameObject? halo) || halo == null)
+                    Player p = allPlayers[i];
+                    if (p == null || p.IsDead() || p == local)
                     {
-                        DetectiveHalos[p] = CreateDetectiveHalo(p);
+                        continue;
+                    }
+
+                    if (TryResolveSteamId(p, out ulong sid) && DetectiveIds.Contains(sid))
+                    {
+                        ActiveDetectivesScratch.Add(p);
+                        if (!DetectiveHalos.TryGetValue(p, out GameObject? halo) || halo == null)
+                        {
+                            DetectiveHalos[p] = CreateDetectiveHalo(p.transform);
+                        }
                     }
                 }
             }
@@ -562,12 +651,57 @@ namespace ValheimTTT.UI
             }
 
             ActiveDetectivesScratch.Clear();
+
+            ActiveBotDetectivesScratch.Clear();
+            List<TttBotAvatar> activeBots = TttBotAvatar.ActiveAvatars;
+            for (int i = 0; i < activeBots.Count; i++)
+            {
+                TttBotAvatar bot = activeBots[i];
+                if (bot == null || !bot.gameObject.activeInHierarchy)
+                {
+                    continue;
+                }
+
+                if (DetectiveIds.Contains(bot.BotSteamId))
+                {
+                    ActiveBotDetectivesScratch.Add(bot);
+                    if (!BotDetectiveHalos.TryGetValue(bot, out GameObject? botHalo) || botHalo == null)
+                    {
+                        BotDetectiveHalos[bot] = CreateDetectiveHalo(bot.transform);
+                    }
+                }
+            }
+
+            if (BotDetectiveHalos.Count > ActiveBotDetectivesScratch.Count)
+            {
+                BotHalosToRemoveScratch.Clear();
+                foreach (KeyValuePair<TttBotAvatar, GameObject> kv in BotDetectiveHalos)
+                {
+                    if (kv.Key == null || !ActiveBotDetectivesScratch.Contains(kv.Key))
+                    {
+                        if (kv.Value != null)
+                        {
+                            UnityEngine.Object.Destroy(kv.Value);
+                        }
+                        BotHalosToRemoveScratch.Add(kv.Key!);
+                    }
+                }
+
+                for (int i = 0; i < BotHalosToRemoveScratch.Count; i++)
+                {
+                    BotDetectiveHalos.Remove(BotHalosToRemoveScratch[i]);
+                }
+
+                BotHalosToRemoveScratch.Clear();
+            }
+
+            ActiveBotDetectivesScratch.Clear();
         }
 
-        private static GameObject CreateDetectiveHalo(Player detective)
+        private static GameObject CreateDetectiveHalo(Transform targetTransform)
         {
             var root = new GameObject("TTT_DetectiveHalo");
-            root.transform.SetParent(detective.transform, false);
+            root.transform.SetParent(targetTransform, false);
             root.transform.localPosition = new Vector3(0f, 2.25f, 0f);
 
             var light = root.AddComponent<Light>();
@@ -682,6 +816,15 @@ namespace ValheimTTT.UI
             }
             DetectiveHalos.Clear();
 
+            foreach (GameObject halo in BotDetectiveHalos.Values)
+            {
+                if (halo != null)
+                {
+                    UnityEngine.Object.Destroy(halo);
+                }
+            }
+            BotDetectiveHalos.Clear();
+
             if (_detectiveHaloMaterial != null)
             {
                 UnityEngine.Object.Destroy(_detectiveHaloMaterial);
@@ -699,7 +842,7 @@ namespace ValheimTTT.UI
         {
             if (HauntedSteamIds.Count == 0 || !IsEnabled)
             {
-                if (PhantomSmokeEffects.Count > 0)
+                if (PhantomSmokeEffects.Count > 0 || BotPhantomSmokeEffects.Count > 0)
                 {
                     ClearAllPhantomSmokeEffects();
                 }
@@ -714,27 +857,25 @@ namespace ValheimTTT.UI
             _nextPhantomSmokeCheckTime = now + 0.5f;
 
             List<Player>? allPlayers = Player.GetAllPlayers();
-            if (allPlayers == null)
-            {
-                return;
-            }
-
             ActiveHauntedScratch.Clear();
 
-            for (int i = 0; i < allPlayers.Count; i++)
+            if (allPlayers != null)
             {
-                Player p = allPlayers[i];
-                if (p == null || p.IsDead())
+                for (int i = 0; i < allPlayers.Count; i++)
                 {
-                    continue;
-                }
-
-                if (TryResolveSteamId(p, out ulong sid) && HauntedSteamIds.Contains(sid))
-                {
-                    ActiveHauntedScratch.Add(p);
-                    if (!PhantomSmokeEffects.TryGetValue(p, out GameObject? smoke) || smoke == null)
+                    Player p = allPlayers[i];
+                    if (p == null || p.IsDead())
                     {
-                        PhantomSmokeEffects[p] = CreatePhantomSmoke(p);
+                        continue;
+                    }
+
+                    if (TryResolveSteamId(p, out ulong sid) && HauntedSteamIds.Contains(sid))
+                    {
+                        ActiveHauntedScratch.Add(p);
+                        if (!PhantomSmokeEffects.TryGetValue(p, out GameObject? smoke) || smoke == null)
+                        {
+                            PhantomSmokeEffects[p] = CreatePhantomSmoke(p.transform);
+                        }
                     }
                 }
             }
@@ -763,12 +904,57 @@ namespace ValheimTTT.UI
             }
 
             ActiveHauntedScratch.Clear();
+
+            ActiveBotHauntedScratch.Clear();
+            List<TttBotAvatar> activeBots = TttBotAvatar.ActiveAvatars;
+            for (int i = 0; i < activeBots.Count; i++)
+            {
+                TttBotAvatar bot = activeBots[i];
+                if (bot == null || !bot.gameObject.activeInHierarchy)
+                {
+                    continue;
+                }
+
+                if (HauntedSteamIds.Contains(bot.BotSteamId))
+                {
+                    ActiveBotHauntedScratch.Add(bot);
+                    if (!BotPhantomSmokeEffects.TryGetValue(bot, out GameObject? botSmoke) || botSmoke == null)
+                    {
+                        BotPhantomSmokeEffects[bot] = CreatePhantomSmoke(bot.transform);
+                    }
+                }
+            }
+
+            if (BotPhantomSmokeEffects.Count > ActiveBotHauntedScratch.Count)
+            {
+                BotSmokeToRemoveScratch.Clear();
+                foreach (KeyValuePair<TttBotAvatar, GameObject> kv in BotPhantomSmokeEffects)
+                {
+                    if (kv.Key == null || !ActiveBotHauntedScratch.Contains(kv.Key))
+                    {
+                        if (kv.Value != null)
+                        {
+                            UnityEngine.Object.Destroy(kv.Value);
+                        }
+                        BotSmokeToRemoveScratch.Add(kv.Key!);
+                    }
+                }
+
+                for (int i = 0; i < BotSmokeToRemoveScratch.Count; i++)
+                {
+                    BotPhantomSmokeEffects.Remove(BotSmokeToRemoveScratch[i]);
+                }
+
+                BotSmokeToRemoveScratch.Clear();
+            }
+
+            ActiveBotHauntedScratch.Clear();
         }
 
-        private static GameObject CreatePhantomSmoke(Player hauntedPlayer)
+        private static GameObject CreatePhantomSmoke(Transform targetTransform)
         {
             var root = new GameObject("TTT_PhantomSmoke");
-            root.transform.SetParent(hauntedPlayer.transform, false);
+            root.transform.SetParent(targetTransform, false);
             root.transform.localPosition = new Vector3(0f, 1.15f, 0f);
 
             var ps = root.AddComponent<ParticleSystem>();
@@ -826,13 +1012,22 @@ namespace ValheimTTT.UI
                 }
             }
             PhantomSmokeEffects.Clear();
+
+            foreach (GameObject smoke in BotPhantomSmokeEffects.Values)
+            {
+                if (smoke != null)
+                {
+                    UnityEngine.Object.Destroy(smoke);
+                }
+            }
+            BotPhantomSmokeEffects.Clear();
         }
 
         private static void UpdateInfectedMiasmaEffects()
         {
             if (InfectedSteamIds.Count == 0 || !IsEnabled)
             {
-                if (InfectedMiasmaEffects.Count > 0)
+                if (InfectedMiasmaEffects.Count > 0 || BotInfectedMiasmaEffects.Count > 0)
                 {
                     ClearAllInfectedMiasmaEffects();
                 }
@@ -847,27 +1042,25 @@ namespace ValheimTTT.UI
             _nextInfectedMiasmaCheckTime = now + 0.5f;
 
             List<Player>? allPlayers = Player.GetAllPlayers();
-            if (allPlayers == null)
-            {
-                return;
-            }
-
             ActiveInfectedScratch.Clear();
 
-            for (int i = 0; i < allPlayers.Count; i++)
+            if (allPlayers != null)
             {
-                Player p = allPlayers[i];
-                if (p == null || p.IsDead())
+                for (int i = 0; i < allPlayers.Count; i++)
                 {
-                    continue;
-                }
-
-                if (TryResolveSteamId(p, out ulong sid) && InfectedSteamIds.Contains(sid))
-                {
-                    ActiveInfectedScratch.Add(p);
-                    if (!InfectedMiasmaEffects.TryGetValue(p, out GameObject? miasma) || miasma == null)
+                    Player p = allPlayers[i];
+                    if (p == null || p.IsDead())
                     {
-                        InfectedMiasmaEffects[p] = CreateInfectedMiasma(p);
+                        continue;
+                    }
+
+                    if (TryResolveSteamId(p, out ulong sid) && InfectedSteamIds.Contains(sid))
+                    {
+                        ActiveInfectedScratch.Add(p);
+                        if (!InfectedMiasmaEffects.TryGetValue(p, out GameObject? miasma) || miasma == null)
+                        {
+                            InfectedMiasmaEffects[p] = CreateInfectedMiasma(p.transform);
+                        }
                     }
                 }
             }
@@ -896,12 +1089,57 @@ namespace ValheimTTT.UI
             }
 
             ActiveInfectedScratch.Clear();
+
+            ActiveBotInfectedScratch.Clear();
+            List<TttBotAvatar> activeBots = TttBotAvatar.ActiveAvatars;
+            for (int i = 0; i < activeBots.Count; i++)
+            {
+                TttBotAvatar bot = activeBots[i];
+                if (bot == null || !bot.gameObject.activeInHierarchy)
+                {
+                    continue;
+                }
+
+                if (InfectedSteamIds.Contains(bot.BotSteamId))
+                {
+                    ActiveBotInfectedScratch.Add(bot);
+                    if (!BotInfectedMiasmaEffects.TryGetValue(bot, out GameObject? botMiasma) || botMiasma == null)
+                    {
+                        BotInfectedMiasmaEffects[bot] = CreateInfectedMiasma(bot.transform);
+                    }
+                }
+            }
+
+            if (BotInfectedMiasmaEffects.Count > ActiveBotInfectedScratch.Count)
+            {
+                BotMiasmaToRemoveScratch.Clear();
+                foreach (KeyValuePair<TttBotAvatar, GameObject> kv in BotInfectedMiasmaEffects)
+                {
+                    if (kv.Key == null || !ActiveBotInfectedScratch.Contains(kv.Key))
+                    {
+                        if (kv.Value != null)
+                        {
+                            UnityEngine.Object.Destroy(kv.Value);
+                        }
+                        BotMiasmaToRemoveScratch.Add(kv.Key!);
+                    }
+                }
+
+                for (int i = 0; i < BotMiasmaToRemoveScratch.Count; i++)
+                {
+                    BotInfectedMiasmaEffects.Remove(BotMiasmaToRemoveScratch[i]);
+                }
+
+                BotMiasmaToRemoveScratch.Clear();
+            }
+
+            ActiveBotInfectedScratch.Clear();
         }
 
-        private static GameObject CreateInfectedMiasma(Player infectedPlayer)
+        private static GameObject CreateInfectedMiasma(Transform targetTransform)
         {
             var root = new GameObject("TTT_InfectedMiasma");
-            root.transform.SetParent(infectedPlayer.transform, false);
+            root.transform.SetParent(targetTransform, false);
             root.transform.localPosition = new Vector3(0f, 1.1f, 0f);
 
             var ps = root.AddComponent<ParticleSystem>();
@@ -959,13 +1197,22 @@ namespace ValheimTTT.UI
                 }
             }
             InfectedMiasmaEffects.Clear();
+
+            foreach (GameObject miasma in BotInfectedMiasmaEffects.Values)
+            {
+                if (miasma != null)
+                {
+                    UnityEngine.Object.Destroy(miasma);
+                }
+            }
+            BotInfectedMiasmaEffects.Clear();
         }
 
         private static void UpdateCloakedHunterVisuals()
         {
             if (CloakedHunterSteamIds.Count == 0 || !IsEnabled)
             {
-                if (CloakedHunterRenderers.Count > 0)
+                if (CloakedHunterRenderers.Count > 0 || BotCloakedHunterRenderers.Count > 0)
                 {
                     RestoreAllCloakedHunterRenderers();
                 }
@@ -980,11 +1227,6 @@ namespace ValheimTTT.UI
             _nextHunterCloakCheckTime = now + 0.15f;
 
             List<Player>? allPlayers = Player.GetAllPlayers();
-            if (allPlayers == null)
-            {
-                return;
-            }
-
             Player? local = Player.m_localPlayer;
             Vector3 observerPos = GameCamera.instance != null
                 ? GameCamera.instance.transform.position
@@ -992,27 +1234,30 @@ namespace ValheimTTT.UI
 
             ActiveCloakedScratch.Clear();
 
-            for (int i = 0; i < allPlayers.Count; i++)
+            if (allPlayers != null)
             {
-                Player p = allPlayers[i];
-                if (p == null || p == local || p.IsDead())
+                for (int i = 0; i < allPlayers.Count; i++)
                 {
-                    continue;
-                }
+                    Player p = allPlayers[i];
+                    if (p == null || p == local || p.IsDead())
+                    {
+                        continue;
+                    }
 
-                if (!TryResolveSteamId(p, out ulong sid) || !CloakedHunterSteamIds.Contains(sid))
-                {
-                    continue;
-                }
+                    if (!TryResolveSteamId(p, out ulong sid) || !CloakedHunterSteamIds.Contains(sid))
+                    {
+                        continue;
+                    }
 
-                float dist = Vector3.Distance(observerPos, p.transform.position);
-                if (dist <= HunterCloakRevealDistanceMeters)
-                {
-                    continue;
-                }
+                    float dist = Vector3.Distance(observerPos, p.transform.position);
+                    if (dist <= HunterCloakRevealDistanceMeters)
+                    {
+                        continue;
+                    }
 
-                ActiveCloakedScratch.Add(p);
-                ApplyHunterCloakToPlayer(p);
+                    ActiveCloakedScratch.Add(p);
+                    ApplyHunterCloakToPlayer(p);
+                }
             }
 
             if (CloakedHunterRenderers.Count > 0)
@@ -1036,6 +1281,53 @@ namespace ValheimTTT.UI
             }
 
             ActiveCloakedScratch.Clear();
+
+            ActiveBotCloakedScratch.Clear();
+            List<TttBotAvatar> activeBots = TttBotAvatar.ActiveAvatars;
+            for (int i = 0; i < activeBots.Count; i++)
+            {
+                TttBotAvatar bot = activeBots[i];
+                if (bot == null || !bot.gameObject.activeInHierarchy)
+                {
+                    continue;
+                }
+
+                if (!CloakedHunterSteamIds.Contains(bot.BotSteamId))
+                {
+                    continue;
+                }
+
+                float dist = Vector3.Distance(observerPos, bot.transform.position);
+                if (dist <= HunterCloakRevealDistanceMeters)
+                {
+                    continue;
+                }
+
+                ActiveBotCloakedScratch.Add(bot);
+                ApplyHunterCloakToBot(bot);
+            }
+
+            if (BotCloakedHunterRenderers.Count > 0)
+            {
+                BotCloaksToRestoreScratch.Clear();
+                foreach (KeyValuePair<TttBotAvatar, List<(Renderer Renderer, ShadowCastingMode OriginalMode)>> kv in BotCloakedHunterRenderers)
+                {
+                    if (kv.Key == null || !ActiveBotCloakedScratch.Contains(kv.Key))
+                    {
+                        RestorePlayerCloakRenderers(kv.Value);
+                        BotCloaksToRestoreScratch.Add(kv.Key!);
+                    }
+                }
+
+                for (int i = 0; i < BotCloaksToRestoreScratch.Count; i++)
+                {
+                    BotCloakedHunterRenderers.Remove(BotCloaksToRestoreScratch[i]);
+                }
+
+                BotCloaksToRestoreScratch.Clear();
+            }
+
+            ActiveBotCloakedScratch.Clear();
         }
 
         private static void ApplyHunterCloakToPlayer(Player hunter)
@@ -1047,6 +1339,24 @@ namespace ValheimTTT.UI
                 CloakedHunterRenderers[hunter] = tracked;
             }
 
+            ApplyHunterCloakToVisualRoot(visualRoot, tracked);
+        }
+
+        private static void ApplyHunterCloakToBot(TttBotAvatar hunterBot)
+        {
+            if (!BotCloakedHunterRenderers.TryGetValue(hunterBot, out List<(Renderer Renderer, ShadowCastingMode OriginalMode)>? tracked))
+            {
+                tracked = new List<(Renderer, ShadowCastingMode)>(16);
+                BotCloakedHunterRenderers[hunterBot] = tracked;
+            }
+
+            ApplyHunterCloakToVisualRoot(hunterBot.gameObject, tracked);
+        }
+
+        private static void ApplyHunterCloakToVisualRoot(
+            GameObject visualRoot,
+            List<(Renderer Renderer, ShadowCastingMode OriginalMode)> tracked)
+        {
             HunterRendererScratch.Clear();
             visualRoot.GetComponentsInChildren(includeInactive: true, HunterRendererScratch);
             for (int i = 0; i < HunterRendererScratch.Count; i++)
@@ -1104,6 +1414,43 @@ namespace ValheimTTT.UI
                 RestorePlayerCloakRenderers(tracked);
             }
             CloakedHunterRenderers.Clear();
+
+            foreach (List<(Renderer Renderer, ShadowCastingMode OriginalMode)> tracked in BotCloakedHunterRenderers.Values)
+            {
+                RestorePlayerCloakRenderers(tracked);
+            }
+            BotCloakedHunterRenderers.Clear();
+        }
+
+        internal static string FormatBotHoverText(ulong botSteamId, string botName, HealthBracket bracket)
+        {
+            bool isFellowTraitor = _localRole == TttRole.Traitor && FellowTraitorIds.Contains(botSteamId);
+            bool isDisguised = DisguisedSteamIds.Contains(botSteamId);
+            if (isDisguised && !isFellowTraitor)
+            {
+                return string.Empty;
+            }
+
+            string safeName = GetSanitizedNameCached(botName, 36);
+            string nameLine = safeName;
+            if (isFellowTraitor)
+            {
+                nameLine = GetCachedRoleNameplate(safeName, isDisguised ? (byte)2 : (byte)1);
+            }
+            else if (DetectiveIds.Contains(botSteamId))
+            {
+                nameLine = GetCachedRoleNameplate(safeName, 3);
+            }
+            else if (InfectedSteamIds.Contains(botSteamId))
+            {
+                nameLine = GetCachedRoleNameplate(safeName, 4);
+            }
+
+            int bracketIdx = (int)bracket;
+            string bracketText = (uint)bracketIdx < (uint)BracketRichTexts.Length
+                ? BracketRichTexts[bracketIdx]
+                : BracketRichTexts[BracketRichTexts.Length - 1];
+            return $"{nameLine}\n{bracketText}";
         }
 
         private static string GetSanitizedNameCached(string? rawName, int maxLength = 36)
@@ -1216,8 +1563,20 @@ namespace ValheimTTT.UI
                 TttBotAvatar? bot = hoverObj.GetComponentInParent<TttBotAvatar>();
                 if (bot != null && bot.gameObject.activeInHierarchy)
                 {
-                    CurrentReticleTargetName = GetSanitizedNameCached(bot.BotName, 36);
-                    return;
+                    ulong botSid = bot.BotSteamId;
+                    bool isFellowTraitor = _localRole == TttRole.Traitor && FellowTraitorIds.Contains(botSid);
+                    Vector3 hoverOrigin = GameCamera.instance != null
+                        ? GameCamera.instance.transform.position
+                        : localPlayer.GetHeadPoint();
+                    Vector3 hoverBotHead = bot.transform.position + Vector3.up * 1.45f;
+                    float hoverDist = Vector3.Distance(hoverOrigin, hoverBotHead);
+                    bool hiddenByDisguise = DisguisedSteamIds.Contains(botSid) && !isFellowTraitor;
+                    bool hiddenByCloak = CloakedHunterSteamIds.Contains(botSid) && hoverDist > HunterCloakRevealDistanceMeters;
+                    if (!hiddenByDisguise && !hiddenByCloak && HasLineOfSightToBot(hoverOrigin, hoverBotHead, localPlayer, bot))
+                    {
+                        CurrentReticleTargetName = GetSanitizedNameCached(bot.BotName, 36);
+                        return;
+                    }
                 }
 
                 TttCorpseComponent? corpse = hoverObj.GetComponentInParent<TttCorpseComponent>();
@@ -1313,6 +1672,13 @@ namespace ValheimTTT.UI
                     continue;
                 }
 
+                ulong botSid = bot.BotSteamId;
+                bool isFellowTraitor = _localRole == TttRole.Traitor && FellowTraitorIds.Contains(botSid);
+                if (DisguisedSteamIds.Contains(botSid) && !isFellowTraitor)
+                {
+                    continue;
+                }
+
                 Vector3 botHead = bot.transform.position + Vector3.up * 1.45f;
                 Vector3 toBot = botHead - refPoint;
                 float dist = toBot.magnitude;
@@ -1321,8 +1687,13 @@ namespace ValheimTTT.UI
                     continue;
                 }
 
+                if (CloakedHunterSteamIds.Contains(botSid) && dist > HunterCloakRevealDistanceMeters)
+                {
+                    continue;
+                }
+
                 float dot = Vector3.Dot(aimNorm, toBot / dist);
-                if (dot > bestDot)
+                if (dot > bestDot && HasLineOfSightToBot(refPoint, botHead, localPlayer, bot))
                 {
                     bestDot = dot;
                     bestName = GetSanitizedNameCached(bot.BotName, 36);
@@ -1441,10 +1812,10 @@ namespace ValheimTTT.UI
                 if (!IsEnabled || __instance == null || __instance.m_huds == null)
                 {
                     CurrentReticleTargetName = string.Empty;
-                    if (DetectiveHalos.Count > 0) ClearAllDetectiveHalos();
-                    if (PhantomSmokeEffects.Count > 0) ClearAllPhantomSmokeEffects();
-                    if (InfectedMiasmaEffects.Count > 0) ClearAllInfectedMiasmaEffects();
-                    if (CloakedHunterRenderers.Count > 0) RestoreAllCloakedHunterRenderers();
+                    if (DetectiveHalos.Count > 0 || BotDetectiveHalos.Count > 0) ClearAllDetectiveHalos();
+                    if (PhantomSmokeEffects.Count > 0 || BotPhantomSmokeEffects.Count > 0) ClearAllPhantomSmokeEffects();
+                    if (InfectedMiasmaEffects.Count > 0 || BotInfectedMiasmaEffects.Count > 0) ClearAllInfectedMiasmaEffects();
+                    if (CloakedHunterRenderers.Count > 0 || BotCloakedHunterRenderers.Count > 0) RestoreAllCloakedHunterRenderers();
                     return;
                 }
 

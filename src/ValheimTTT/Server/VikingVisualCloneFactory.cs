@@ -22,6 +22,9 @@ namespace ValheimTTT.Server
             public Transform? HeadBone { get; set; }
             public bool IsRealPlayerMesh { get; set; }
             public string CurrentRightWeapon { get; set; } = string.Empty;
+            public float StrideCadenceScale { get; set; } = 1.0f;
+            public float PhaseSeed01 { get; set; }
+            public bool WasMoving { get; set; }
 
             internal HashSet<int>? ValidAnimatorParams;
             internal string ActiveLoopEmote = string.Empty;
@@ -30,60 +33,226 @@ namespace ValheimTTT.Server
             internal int MeleeComboIndex;
         }
 
-        // Exact palette shared with TttCorpsePrefab.SeedDeterministicBotCorpseAppearance for 1-to-1 corpse continuity.
-        private static readonly string[] BotChestPrefabs =
+        public readonly struct BotAppearanceProfile
         {
-            "ArmorLeatherChest",
-            "ArmorTrollLeatherChest",
-            "ArmorBronzeChest",
-            "ArmorIronChest",
-            "ArmorWolfChest"
-        };
+            public readonly int ModelIndex;
+            public readonly string ChestPrefab;
+            public readonly string LegPrefab;
+            public readonly string HelmetPrefab;
+            public readonly string ShoulderPrefab;
+            public readonly string BeardPrefab;
+            public readonly string HairPrefab;
+            public readonly float HairR;
+            public readonly float HairG;
+            public readonly float HairB;
+            public readonly float SkinR;
+            public readonly float SkinG;
+            public readonly float SkinB;
 
-        private static readonly string[] BotLegPrefabs =
-        {
-            "ArmorLeatherLegs",
-            "ArmorTrollLeatherLegs",
-            "ArmorBronzeLegs",
-            "ArmorIronLegs",
-            "ArmorWolfLegs"
-        };
+            public BotAppearanceProfile(
+                int modelIndex,
+                string chestPrefab,
+                string legPrefab,
+                string helmetPrefab,
+                string shoulderPrefab,
+                string beardPrefab,
+                string hairPrefab,
+                float hairR,
+                float hairG,
+                float hairB,
+                float skinR,
+                float skinG,
+                float skinB)
+            {
+                ModelIndex = modelIndex;
+                ChestPrefab = chestPrefab;
+                LegPrefab = legPrefab;
+                HelmetPrefab = helmetPrefab;
+                ShoulderPrefab = shoulderPrefab;
+                BeardPrefab = beardPrefab;
+                HairPrefab = hairPrefab;
+                HairR = hairR;
+                HairG = hairG;
+                HairB = hairB;
+                SkinR = skinR;
+                SkinG = skinG;
+                SkinB = skinB;
+            }
+        }
 
-        private static readonly string[] BotHelmetPrefabs =
+        private static class PureBotAppearanceCatalog
         {
-            "HelmetLeather",
-            "HelmetBronze",
-            "HelmetIron",
-            "HelmetDrake",
-            "HelmetPadded"
-        };
+            internal static readonly HashSet<string> FemaleNorseBotNames =
+                new HashSet<string>(StringComparer.OrdinalIgnoreCase)
+                {
+                    "Freya",
+                    "Astrid",
+                    "Sigrid",
+                    "Ingrid",
+                    "Helga",
+                    "Brynja",
+                    "Yrsa",
+                    "Signe"
+                };
 
-        private static readonly string[] BotBeardPrefabs =
-        {
-            "Beard1",
-            "Beard2",
-            "Beard3",
-            "Beard4",
-            "Beard5",
-            "Beard6"
-        };
+            // Exact palette shared with TttCorpsePrefab.SeedDeterministicBotCorpseAppearance for 1-to-1 corpse continuity.
+            internal static readonly string[] BotChestPrefabs =
+            {
+                "ArmorLeatherChest",
+                "ArmorTrollLeatherChest",
+                "ArmorBronzeChest",
+                "ArmorIronChest",
+                "ArmorWolfChest"
+            };
 
-        private static readonly string[] BotHairPrefabs =
-        {
-            "Hair1",
-            "Hair2",
-            "Hair3",
-            "Hair4",
-            "Hair5"
-        };
+            internal static readonly string[] BotLegPrefabs =
+            {
+                "ArmorLeatherLegs",
+                "ArmorTrollLeatherLegs",
+                "ArmorBronzeLegs",
+                "ArmorIronLegs",
+                "ArmorWolfLegs"
+            };
 
-        private static readonly Vector3[] BotHairColors =
+            internal static readonly string[] BotHelmetPrefabs =
+            {
+                "HelmetLeather",
+                "HelmetBronze",
+                "HelmetIron",
+                "HelmetDrake",
+                "HelmetPadded"
+            };
+
+            internal static readonly string[] BotCapePrefabs =
+            {
+                string.Empty,
+                "CapeDeerHide",
+                "CapeWolf",
+                "CapeLinen"
+            };
+
+            internal static readonly string[] BotBeardPrefabs =
+            {
+                "Beard1",
+                "Beard2",
+                "Beard3",
+                "Beard4",
+                "Beard5",
+                "Beard6"
+            };
+
+            internal static readonly string[] BotHairPrefabs =
+            {
+                "Hair1",
+                "Hair2",
+                "Hair3",
+                "Hair4",
+                "Hair5",
+                "Hair6",
+                "Hair7"
+            };
+
+            internal static readonly (float R, float G, float B)[] BotHairPalette =
+            {
+                (0.84f, 0.70f, 0.38f),
+                (0.64f, 0.25f, 0.14f),
+                (0.32f, 0.22f, 0.15f),
+                (0.66f, 0.66f, 0.68f),
+                (0.18f, 0.15f, 0.14f),
+                (0.52f, 0.38f, 0.24f)
+            };
+
+            internal static readonly (float R, float G, float B)[] BotSkinPalette =
+            {
+                (0.94f, 0.80f, 0.70f),
+                (0.89f, 0.74f, 0.63f),
+                (0.84f, 0.68f, 0.56f),
+                (0.96f, 0.84f, 0.76f)
+            };
+        }
+
+        public static float ComputeDeterministicStrideCadenceScale(ulong botSteamId)
         {
-            new Vector3(0.82f, 0.68f, 0.38f),
-            new Vector3(0.62f, 0.25f, 0.14f),
-            new Vector3(0.32f, 0.22f, 0.15f),
-            new Vector3(0.66f, 0.66f, 0.68f)
-        };
+            uint h = unchecked((uint)(botSteamId ^ (botSteamId >> 32)));
+            h ^= h >> 16;
+            h = unchecked(h * 0x7FEB352Du);
+            h ^= h >> 15;
+            float frac = (h & 0xFFFFu) / 65535.0f;
+            return 0.94f + frac * 0.12f;
+        }
+
+        public static float ComputeDeterministicPhaseSeed01(ulong botSteamId)
+        {
+            ulong seed = botSteamId & 0xFFFF_FFFFUL;
+            if (seed == 0UL)
+            {
+                seed = 1UL;
+            }
+
+            float raw = (float)((seed * 0.6180339) % 1.0);
+            if (raw < 0f)
+            {
+                raw += 1f;
+            }
+
+            return raw;
+        }
+
+        public static bool IsFemaleNorseBotName(string? name)
+        {
+            if (string.IsNullOrWhiteSpace(name))
+            {
+                return false;
+            }
+
+            string trimmed = name!.Trim();
+            if (trimmed.StartsWith("Bot ", StringComparison.OrdinalIgnoreCase))
+            {
+                trimmed = trimmed.Substring(4).Trim();
+            }
+
+            return PureBotAppearanceCatalog.FemaleNorseBotNames.Contains(trimmed);
+        }
+
+        public static BotAppearanceProfile ResolveDeterministicBotAppearance(
+            ulong botSteamId,
+            string? botName = null,
+            bool isDraugrThrall = false)
+        {
+            string resolvedName = !string.IsNullOrWhiteSpace(botName)
+                ? botName!
+                : TttBotManager.ResolveBotNameForSteamId(botSteamId);
+            bool isFemale = !isDraugrThrall && IsFemaleNorseBotName(resolvedName);
+
+            uint h = unchecked((uint)(botSteamId ^ (botSteamId >> 32)));
+            string chest = PureBotAppearanceCatalog.BotChestPrefabs[(int)(h % (uint)PureBotAppearanceCatalog.BotChestPrefabs.Length)];
+            string legs = PureBotAppearanceCatalog.BotLegPrefabs[(int)((h >> 3) % (uint)PureBotAppearanceCatalog.BotLegPrefabs.Length)];
+            string helmet = PureBotAppearanceCatalog.BotHelmetPrefabs[(int)((h >> 6) % (uint)PureBotAppearanceCatalog.BotHelmetPrefabs.Length)];
+            string beard = isFemale
+                ? string.Empty
+                : PureBotAppearanceCatalog.BotBeardPrefabs[(int)((h >> 9) % (uint)PureBotAppearanceCatalog.BotBeardPrefabs.Length)];
+            string hair = PureBotAppearanceCatalog.BotHairPrefabs[(int)((h >> 12) % (uint)PureBotAppearanceCatalog.BotHairPrefabs.Length)];
+            (float hairR, float hairG, float hairB) = PureBotAppearanceCatalog.BotHairPalette[(int)((h >> 15) % (uint)PureBotAppearanceCatalog.BotHairPalette.Length)];
+            string shoulder = PureBotAppearanceCatalog.BotCapePrefabs[(int)((h >> 18) % (uint)PureBotAppearanceCatalog.BotCapePrefabs.Length)];
+            (float skinR, float skinG, float skinB) = isDraugrThrall
+                ? (0.32f, 0.56f, 0.34f)
+                : PureBotAppearanceCatalog.BotSkinPalette[(int)((h >> 20) % (uint)PureBotAppearanceCatalog.BotSkinPalette.Length)];
+
+            return new BotAppearanceProfile(
+                modelIndex: isFemale ? 1 : 0,
+                chestPrefab: chest,
+                legPrefab: legs,
+                helmetPrefab: helmet,
+                shoulderPrefab: shoulder,
+                beardPrefab: beard,
+                hairPrefab: hair,
+                hairR: hairR,
+                hairG: hairG,
+                hairB: hairB,
+                skinR: skinR,
+                skinG: skinG,
+                skinB: skinB);
+        }
 
         private static readonly int HashForwardSpeed = Animator.StringToHash("forward_speed");
         private static readonly int HashSidewaySpeed = Animator.StringToHash("sideway_speed");
@@ -207,7 +376,8 @@ namespace ValheimTTT.Server
             ulong botSteamId,
             string? rightWeaponPrefab,
             Transform? parent = null,
-            bool isDraugrThrall = false)
+            bool isDraugrThrall = false,
+            string? botName = null)
         {
             if (GUIManager.IsHeadless())
             {
@@ -276,7 +446,7 @@ namespace ValheimTTT.Server
 
                     if (isRealPlayerMesh)
                     {
-                        ApplyDeterministicBotOutfit(visEq, botSteamId, resolvedRightWeapon, isDraugrThrall);
+                        ApplyDeterministicBotOutfit(visEq, botSteamId, resolvedRightWeapon, isDraugrThrall, botName);
                     }
                     else
                     {
@@ -324,6 +494,8 @@ namespace ValheimTTT.Server
 
                 Transform? headBone = ResolveHeadBone(clone, animator);
                 int initialStance = ResolveWeaponStance(resolvedRightWeapon);
+                float strideScale = ComputeDeterministicStrideCadenceScale(botSteamId);
+                float phaseSeed = ComputeDeterministicPhaseSeed01(botSteamId);
 
                 var visual = new ClonedVikingVisual
                 {
@@ -333,6 +505,9 @@ namespace ValheimTTT.Server
                     HeadBone = headBone,
                     IsRealPlayerMesh = isRealPlayerMesh,
                     CurrentRightWeapon = resolvedRightWeapon,
+                    StrideCadenceScale = strideScale,
+                    PhaseSeed01 = phaseSeed,
+                    WasMoving = false,
                     CurrentWeaponStance = initialStance,
                     CurrentStateF = initialStance
                 };
@@ -341,6 +516,10 @@ namespace ValheimTTT.Server
                 {
                     HashSet<int> validParams = EnsureAnimatorParams(visual);
                     ApplyWeaponStanceImmediate(visual, validParams);
+                    animator.speed = visual.StrideCadenceScale;
+                    AnimatorStateInfo st = animator.GetCurrentAnimatorStateInfo(0);
+                    animator.Play(st.fullPathHash, 0, visual.PhaseSeed01);
+                    animator.Update(0f);
                 }
 
                 return visual;
@@ -510,6 +689,28 @@ namespace ValheimTTT.Server
             }
 
             bool isMoving = Mathf.Abs(safeForward) > 0.35f || Mathf.Abs(safeSideway) > 0.35f;
+            float cadenceSpeed = visual.StrideCadenceScale > 0.1f ? visual.StrideCadenceScale : 1.0f;
+            if (Mathf.Abs(animator.speed - cadenceSpeed) > 0.001f)
+            {
+                animator.speed = cadenceSpeed;
+            }
+
+            if (isMoving != visual.WasMoving)
+            {
+                visual.WasMoving = isMoving;
+                float cycleOffset = (visual.PhaseSeed01 + Time.unscaledTime * 0.37f) % 1f;
+                if (cycleOffset < 0f)
+                {
+                    cycleOffset += 1f;
+                }
+
+                AnimatorStateInfo st = animator.GetCurrentAnimatorStateInfo(0);
+                if (st.fullPathHash != 0)
+                {
+                    animator.Play(st.fullPathHash, 0, cycleOffset);
+                }
+            }
+
             if ((isMoving || isAttacking || isFlinching) && !string.IsNullOrEmpty(visual.ActiveLoopEmote))
             {
                 ClearActiveLoopEmote(visual, validParams);
@@ -729,28 +930,31 @@ namespace ValheimTTT.Server
             VisEquipment visEq,
             ulong botSteamId,
             string rightWeaponPrefab,
-            bool isDraugrThrall)
+            bool isDraugrThrall,
+            string? botName = null)
         {
-            uint h = unchecked((uint)(botSteamId ^ (botSteamId >> 32)));
-            string chest = ResolveSafeVisItemName(BotChestPrefabs[(int)(h % (uint)BotChestPrefabs.Length)], "ArmorLeatherChest");
-            string legs = ResolveSafeVisItemName(BotLegPrefabs[(int)((h >> 3) % (uint)BotLegPrefabs.Length)], "ArmorLeatherLegs");
-            string helmet = ResolveSafeVisItemName(BotHelmetPrefabs[(int)((h >> 6) % (uint)BotHelmetPrefabs.Length)], "HelmetLeather");
-            string shoulder = ResolveSafeVisItemName(string.Empty);
-            string beard = ResolveSafeVisItemName(BotBeardPrefabs[(int)((h >> 9) % (uint)BotBeardPrefabs.Length)], "Beard1");
-            string hair = ResolveSafeVisItemName(BotHairPrefabs[(int)((h >> 12) % (uint)BotHairPrefabs.Length)], "Hair1");
+            BotAppearanceProfile profile = ResolveDeterministicBotAppearance(botSteamId, botName, isDraugrThrall);
+            string chest = ResolveSafeVisItemName(profile.ChestPrefab, "ArmorLeatherChest");
+            string legs = ResolveSafeVisItemName(profile.LegPrefab, "ArmorLeatherLegs");
+            string helmet = ResolveSafeVisItemName(profile.HelmetPrefab, "HelmetLeather");
+            string shoulder = string.IsNullOrEmpty(profile.ShoulderPrefab)
+                ? ResolveSafeVisItemName(string.Empty)
+                : ResolveSafeVisItemName(profile.ShoulderPrefab);
+            string beard = string.IsNullOrEmpty(profile.BeardPrefab)
+                ? ResolveSafeVisItemName(string.Empty)
+                : ResolveSafeVisItemName(profile.BeardPrefab, "Beard1");
+            string hair = ResolveSafeVisItemName(profile.HairPrefab, "Hair1");
             string safeRight = ResolveSafeVisItemName(rightWeaponPrefab, "MaceIron");
             string safeLeft = ResolveSafeVisItemName(string.Empty);
             string safeUtility = ResolveSafeVisItemName(string.Empty);
-            Vector3 hairColor = BotHairColors[(int)((h >> 15) % (uint)BotHairColors.Length)];
-            Vector3 skinColor = isDraugrThrall
-                ? new Vector3(0.32f, 0.56f, 0.34f)
-                : new Vector3(0.92f, 0.78f, 0.68f);
+            Vector3 hairColor = new Vector3(profile.HairR, profile.HairG, profile.HairB);
+            Vector3 skinColor = new Vector3(profile.SkinR, profile.SkinG, profile.SkinB);
 
             ZNetView? dummy = EnsureDummyZeroZdoNetView();
             visEq.m_nViewOverride = dummy;
             visEq.m_nview = dummy;
             visEq.m_isPlayer = true;
-            visEq.SetModel(0);
+            visEq.SetModel(profile.ModelIndex);
             visEq.SetSkinColor(skinColor);
             visEq.SetHairColor(hairColor);
             visEq.SetChestItem(HashOrZero(chest));
@@ -811,9 +1015,19 @@ namespace ValheimTTT.Server
                 return "Battleaxe";
             }
 
+            if (candidate.IndexOf("Axe", StringComparison.OrdinalIgnoreCase) >= 0)
+            {
+                return "AxeBronze";
+            }
+
+            if (candidate.IndexOf("Sword", StringComparison.OrdinalIgnoreCase) >= 0)
+            {
+                return "SwordIron";
+            }
+
             if (candidate.IndexOf("Atgeir", StringComparison.OrdinalIgnoreCase) >= 0)
             {
-                return "AtgeirIron";
+                return "AtgeirBronze";
             }
 
             if (candidate.IndexOf("Staff", StringComparison.OrdinalIgnoreCase) >= 0)

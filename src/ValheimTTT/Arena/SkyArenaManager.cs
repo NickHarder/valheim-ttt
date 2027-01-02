@@ -1018,6 +1018,9 @@ namespace ValheimTTT.Arena
             (0.0f, -3.8f)
         };
         private static readonly Dictionary<GameObject, (bool hasSmoke, bool hasFireplace)> _prefabLightCache = new Dictionary<GameObject, (bool hasSmoke, bool hasFireplace)>();
+        private static ZNetScene? _cachedPrefabNetScene;
+        private static readonly Dictionary<string, GameObject?> _prefabLookupCache =
+            new Dictionary<string, GameObject?>(StringComparer.OrdinalIgnoreCase);
         private bool _taggedIndexHydrated;
         private static bool _forcedClearSkyEnv;
         private static RoundPhase _clientRoundPhase = RoundPhase.Wait;
@@ -1904,47 +1907,100 @@ namespace ValheimTTT.Arena
                 }
             }
 
-            void TrySuppressComponent(Component? comp)
+            float boxCenterX = 0.5f * (worldMinX + worldMaxX);
+            float boxCenterZ = 0.5f * (worldMinZ + worldMaxZ);
+            float boxHalfX = Math.Max(1.0f, 0.5f * (worldMaxX - worldMinX));
+            float boxHalfZ = Math.Max(1.0f, 0.5f * (worldMaxZ - worldMinZ));
+            Vector3 boxCenter = new Vector3(boxCenterX, _elevationY + 8.0f, boxCenterZ);
+            Vector3 boxHalfExtents = new Vector3(boxHalfX, 28.0f, boxHalfZ);
+
+            Collider[] overlaps = Physics.OverlapBox(
+                boxCenter,
+                boxHalfExtents,
+                Quaternion.identity,
+                ~0,
+                QueryTriggerInteraction.Collide);
+
+            if (overlaps == null || overlaps.Length == 0)
             {
-                if (comp == null) return;
-                TrySuppressGameObject(comp.gameObject);
+                return;
             }
 
-            TreeBase[] trees = UnityEngine.Object.FindObjectsByType<TreeBase>(FindObjectsSortMode.None);
-            for (int i = 0; i < trees.Length; i++) TrySuppressComponent(trees[i]);
+            float preCheckMinX = worldMinX - 2.0f;
+            float preCheckMaxX = worldMaxX + 2.0f;
+            float preCheckMinZ = worldMinZ - 2.0f;
+            float preCheckMaxZ = worldMaxZ + 2.0f;
+            var checkedRootIds = new HashSet<int>();
+            var checkedColliderObjectIds = new HashSet<int>();
 
-            MineRock[] rocks = UnityEngine.Object.FindObjectsByType<MineRock>(FindObjectsSortMode.None);
-            for (int i = 0; i < rocks.Length; i++) TrySuppressComponent(rocks[i]);
-
-            MineRock5[] rocks5 = UnityEngine.Object.FindObjectsByType<MineRock5>(FindObjectsSortMode.None);
-            for (int i = 0; i < rocks5.Length; i++) TrySuppressComponent(rocks5[i]);
-
-            Destructible[] destructibles = UnityEngine.Object.FindObjectsByType<Destructible>(FindObjectsSortMode.None);
-            for (int i = 0; i < destructibles.Length; i++) TrySuppressComponent(destructibles[i]);
-
-            Pickable[] pickables = UnityEngine.Object.FindObjectsByType<Pickable>(FindObjectsSortMode.None);
-            for (int i = 0; i < pickables.Length; i++) TrySuppressComponent(pickables[i]);
-
-            TreeLog[] logs = UnityEngine.Object.FindObjectsByType<TreeLog>(FindObjectsSortMode.None);
-            for (int i = 0; i < logs.Length; i++) TrySuppressComponent(logs[i]);
-
-            // Catch static bushes, saplings, shrubs, and decorative rocks that lack Destructible/TreeBase/Pickable.
-            MeshRenderer[] renderers = UnityEngine.Object.FindObjectsByType<MeshRenderer>(FindObjectsSortMode.None);
-            for (int i = 0; i < renderers.Length; i++)
+            for (int i = 0; i < overlaps.Length; i++)
             {
-                MeshRenderer mr = renderers[i];
-                if (mr == null || !mr.gameObject.activeInHierarchy) continue;
+                Collider? col = overlaps[i];
+                if (col == null) continue;
 
-                Vector3 p = mr.transform.position;
-                if (p.x < worldMinX || p.x > worldMaxX || p.z < worldMinZ || p.z > worldMaxZ) continue;
-                if (mr.GetComponentInParent<Heightmap>() != null ||
-                    mr.GetComponentInParent<Piece>() != null ||
-                    mr.GetComponentInParent<WearNTear>() != null)
+                GameObject colGo = col.gameObject;
+                if (!colGo.activeInHierarchy) continue;
+
+                if (!checkedColliderObjectIds.Add(colGo.GetInstanceID())) continue;
+
+                // Fast raw XZ bounds check BEFORE any GetComponentInParent calls.
+                Vector3 p = col.transform.position;
+                if (p.x < preCheckMinX || p.x > preCheckMaxX || p.z < preCheckMinZ || p.z > preCheckMaxZ)
                 {
                     continue;
                 }
 
-                GameObject? matchedTarget = ResolveNamedFoliageTarget(mr.transform);
+                Transform rootTransform = col.transform.root;
+                GameObject rootGo = rootTransform != null ? rootTransform.gameObject : colGo;
+                int rootId = rootGo.GetInstanceID();
+                if (checkedRootIds.Contains(rootId))
+                {
+                    continue;
+                }
+
+                if ((rootGo.hideFlags & HideFlags.HideAndDontSave) != 0 ||
+                    rootGo.name.StartsWith("ValheimTTT_", StringComparison.Ordinal) ||
+                    rootGo.name.StartsWith("TTT_", StringComparison.Ordinal))
+                {
+                    checkedRootIds.Add(rootId);
+                    continue;
+                }
+
+                if (col.GetComponentInParent<Heightmap>() != null ||
+                    col.GetComponentInParent<Player>() != null)
+                {
+                    if (rootGo.GetComponent<Heightmap>() != null || rootGo.GetComponent<Player>() != null)
+                    {
+                        checkedRootIds.Add(rootId);
+                    }
+                    continue;
+                }
+
+                Component? suppressComp =
+                    (Component?)col.GetComponentInParent<TreeBase>() ??
+                    (Component?)col.GetComponentInParent<MineRock>() ??
+                    (Component?)col.GetComponentInParent<MineRock5>() ??
+                    (Component?)col.GetComponentInParent<Destructible>() ??
+                    (Component?)col.GetComponentInParent<Pickable>() ??
+                    (Component?)col.GetComponentInParent<TreeLog>();
+
+                if (suppressComp != null)
+                {
+                    TrySuppressGameObject(suppressComp.gameObject);
+                    continue;
+                }
+
+                if (col.GetComponentInParent<Piece>() != null ||
+                    col.GetComponentInParent<WearNTear>() != null)
+                {
+                    if (rootGo.GetComponent<Piece>() != null || rootGo.GetComponent<WearNTear>() != null)
+                    {
+                        checkedRootIds.Add(rootId);
+                    }
+                    continue;
+                }
+
+                GameObject? matchedTarget = ResolveNamedFoliageTarget(col.transform);
                 if (matchedTarget != null)
                 {
                     TrySuppressGameObject(matchedTarget);
@@ -3022,26 +3078,85 @@ namespace ValheimTTT.Arena
                 }
             }
 
-            Pickable[] pickables = UnityEngine.Object.FindObjectsByType<Pickable>(FindObjectsSortMode.None);
-            for (int i = 0; i < pickables.Length; i++)
+            float queryRadius = radiusMeters + 1.5f;
+            float preCheckRadiusSq = queryRadius * queryRadius;
+            Collider[] overlaps = Physics.OverlapSphere(
+                shrinePos,
+                queryRadius,
+                ~0,
+                QueryTriggerInteraction.Collide);
+
+            if (overlaps == null || overlaps.Length == 0)
             {
-                if (pickables[i] != null) TryHideVeg(pickables[i].gameObject);
+                return;
             }
 
-            MeshRenderer[] renderers = UnityEngine.Object.FindObjectsByType<MeshRenderer>(FindObjectsSortMode.None);
-            for (int i = 0; i < renderers.Length; i++)
+            var checkedRootIds = new HashSet<int>();
+            var checkedColliderObjectIds = new HashSet<int>();
+
+            for (int i = 0; i < overlaps.Length; i++)
             {
-                MeshRenderer mr = renderers[i];
-                if (mr == null || !mr.gameObject.activeInHierarchy) continue;
-                if (!IsInsideClearing(mr.transform.position)) continue;
-                if (mr.GetComponentInParent<Heightmap>() != null ||
-                    mr.GetComponentInParent<Piece>() != null ||
-                    mr.GetComponentInParent<WearNTear>() != null)
+                Collider? col = overlaps[i];
+                if (col == null) continue;
+
+                GameObject colGo = col.gameObject;
+                if (!colGo.activeInHierarchy) continue;
+
+                if (!checkedColliderObjectIds.Add(colGo.GetInstanceID())) continue;
+
+                // Fast raw XZ clearing check BEFORE any GetComponentInParent calls.
+                Vector3 p = col.transform.position;
+                float dx = p.x - shrinePos.x;
+                float dz = p.z - shrinePos.z;
+                if ((dx * dx + dz * dz) > preCheckRadiusSq)
                 {
                     continue;
                 }
 
-                GameObject? target = ResolveNamedFoliageTarget(mr.transform);
+                Transform rootTransform = col.transform.root;
+                GameObject rootGo = rootTransform != null ? rootTransform.gameObject : colGo;
+                int rootId = rootGo.GetInstanceID();
+                if (checkedRootIds.Contains(rootId))
+                {
+                    continue;
+                }
+
+                if ((rootGo.hideFlags & HideFlags.HideAndDontSave) != 0 ||
+                    rootGo.name.StartsWith("ValheimTTT_", StringComparison.Ordinal) ||
+                    rootGo.name.StartsWith("TTT_", StringComparison.Ordinal))
+                {
+                    checkedRootIds.Add(rootId);
+                    continue;
+                }
+
+                if (col.GetComponentInParent<Heightmap>() != null ||
+                    col.GetComponentInParent<Player>() != null)
+                {
+                    if (rootGo.GetComponent<Heightmap>() != null || rootGo.GetComponent<Player>() != null)
+                    {
+                        checkedRootIds.Add(rootId);
+                    }
+                    continue;
+                }
+
+                if (col.GetComponentInParent<Piece>() != null ||
+                    col.GetComponentInParent<WearNTear>() != null)
+                {
+                    if (rootGo.GetComponent<Piece>() != null || rootGo.GetComponent<WearNTear>() != null)
+                    {
+                        checkedRootIds.Add(rootId);
+                    }
+                    continue;
+                }
+
+                Pickable? pickable = col.GetComponentInParent<Pickable>();
+                if (pickable != null)
+                {
+                    TryHideVeg(pickable.gameObject);
+                    continue;
+                }
+
+                GameObject? target = ResolveNamedFoliageTarget(col.transform);
                 if (target != null)
                 {
                     TryHideVeg(target);
@@ -3655,23 +3770,27 @@ namespace ValheimTTT.Arena
             }
 
             Vector3 winchPos = ChooseDryFixtureSpot(arena, BrazierWinchCandidateOffsets, avoidPos: null);
+            Quaternion winchRot = Quaternion.Euler(
+                0f,
+                TttSabotageFixture.ComputeFixtureInwardYawDegrees(winchPos.x - _centerX, winchPos.z - _centerZ, 0f, 0f),
+                0f);
             GameObject winchRoot = new GameObject("ValheimTTT_Sabotage_BrazierWinch");
             winchRoot.hideFlags = HideFlags.HideAndDontSave;
             winchRoot.transform.SetParent(_arenaDecorationsRoot.transform, worldPositionStays: false);
             winchRoot.transform.position = winchPos;
-            winchRoot.transform.rotation = Quaternion.identity;
+            winchRoot.transform.rotation = winchRot;
 
             InstantiateZeroZdoArenaVisual(
                 new[] { "piece_walltorch", "piece_groundtorch_wood", "piece_dvergr_pole" },
-                winchPos + new Vector3(0f, 0.90f, -0.35f),
-                Quaternion.identity,
+                winchPos + (winchRot * new Vector3(0f, 0.90f, -0.35f)),
+                winchRot,
                 winchRoot.transform,
                 "BrazierWinchSupport");
 
             GameObject? brazierVisual = InstantiateZeroZdoArenaVisual(
                 new[] { "piece_brazierceiling01", "piece_groundtorch", "piece_groundtorch_wood" },
                 winchPos + new Vector3(0f, 2.25f, 0f),
-                Quaternion.identity,
+                winchRot,
                 winchRoot.transform,
                 "BrazierWinchHangingBrazier");
 
@@ -3702,16 +3821,20 @@ namespace ValheimTTT.Arena
             _arenaDecorationObjects.Add(winchRoot);
 
             Vector3 cauldronPos = ChooseDryFixtureSpot(arena, MeadCauldronCandidateOffsets, avoidPos: winchPos);
+            Quaternion cauldronRot = Quaternion.Euler(
+                0f,
+                TttSabotageFixture.ComputeFixtureInwardYawDegrees(cauldronPos.x - _centerX, cauldronPos.z - _centerZ, 0f, 0f),
+                0f);
             GameObject cauldronRoot = new GameObject("ValheimTTT_Sabotage_MeadCauldron");
             cauldronRoot.hideFlags = HideFlags.HideAndDontSave;
             cauldronRoot.transform.SetParent(_arenaDecorationsRoot.transform, worldPositionStays: false);
             cauldronRoot.transform.position = cauldronPos;
-            cauldronRoot.transform.rotation = Quaternion.identity;
+            cauldronRoot.transform.rotation = cauldronRot;
 
             GameObject? cauldronVisual = InstantiateZeroZdoArenaVisual(
                 new[] { "piece_cauldron", "fermenter", "piece_table" },
                 cauldronPos,
-                Quaternion.identity,
+                cauldronRot,
                 cauldronRoot.transform,
                 "MeadCauldronVisual");
 
@@ -4550,53 +4673,63 @@ namespace ValheimTTT.Arena
 
         private static GameObject ResolvePrefab(string prefabName)
         {
-            if (ZNetScene.instance == null || string.IsNullOrEmpty(prefabName)) return null!;
+            ZNetScene? scene = ZNetScene.instance;
+            if (scene == null || string.IsNullOrEmpty(prefabName)) return null!;
 
-            GameObject direct = ZNetScene.instance.GetPrefab(prefabName);
-            if (direct != null) return direct;
+            if (!ReferenceEquals(_cachedPrefabNetScene, scene))
+            {
+                _prefabLookupCache.Clear();
+                _cachedPrefabNetScene = scene;
+            }
+
+            if (_prefabLookupCache.TryGetValue(prefabName, out GameObject? cached))
+            {
+                if (ReferenceEquals(cached, null)) return null!;
+                if (cached != null) return cached;
+            }
+
+            GameObject? resolved = scene.GetPrefab(prefabName);
 
             // Smokeless Valheim 1.0 lighting fallbacks for legacy/custom blueprints
-            if (prefabName.Equals("piece_dvergr_lantern", StringComparison.OrdinalIgnoreCase) ||
-                prefabName.Equals("piece_dvergr_wall_lantern", StringComparison.OrdinalIgnoreCase))
+            if (resolved == null)
             {
-                return ZNetScene.instance.GetPrefab("piece_walltorch")
-                    ?? ZNetScene.instance.GetPrefab("piece_brazierceiling01")
-                    ?? ZNetScene.instance.GetPrefab("piece_dvergr_pole");
+                if (prefabName.Equals("piece_dvergr_lantern", StringComparison.OrdinalIgnoreCase) ||
+                    prefabName.Equals("piece_dvergr_wall_lantern", StringComparison.OrdinalIgnoreCase))
+                {
+                    resolved = scene.GetPrefab("piece_walltorch")
+                        ?? scene.GetPrefab("piece_brazierceiling01")
+                        ?? scene.GetPrefab("piece_dvergr_pole");
+                }
+                else if (prefabName.Equals("piece_brazier_ceiling01", StringComparison.OrdinalIgnoreCase))
+                {
+                    resolved = scene.GetPrefab("piece_brazierceiling01");
+                }
+                else if (prefabName.Equals("stone_floor_2x2", StringComparison.OrdinalIgnoreCase))
+                {
+                    resolved = scene.GetPrefab("stone_floor");
+                }
+                else if (prefabName.Equals("wood_pole_log_4", StringComparison.OrdinalIgnoreCase))
+                {
+                    resolved = scene.GetPrefab("wood_log_pole4")
+                        ?? scene.GetPrefab("wood_pole2");
+                }
+                else if (prefabName.Equals("blackmarble_wall_4x2", StringComparison.OrdinalIgnoreCase))
+                {
+                    resolved = scene.GetPrefab("blackmarble_2x2x2")
+                        ?? scene.GetPrefab("stone_wall_4x2");
+                }
+                else if (prefabName.Equals("blackmarble_2x2x2", StringComparison.OrdinalIgnoreCase))
+                {
+                    resolved = scene.GetPrefab("stone_wall_4x2");
+                }
+                else if (prefabName.Equals("stone_stair", StringComparison.OrdinalIgnoreCase))
+                {
+                    resolved = scene.GetPrefab("wood_stair");
+                }
             }
 
-            if (prefabName.Equals("piece_brazier_ceiling01", StringComparison.OrdinalIgnoreCase))
-            {
-                return ZNetScene.instance.GetPrefab("piece_brazierceiling01");
-            }
-
-            if (prefabName.Equals("stone_floor_2x2", StringComparison.OrdinalIgnoreCase))
-            {
-                return ZNetScene.instance.GetPrefab("stone_floor");
-            }
-
-            if (prefabName.Equals("wood_pole_log_4", StringComparison.OrdinalIgnoreCase))
-            {
-                return ZNetScene.instance.GetPrefab("wood_log_pole4")
-                    ?? ZNetScene.instance.GetPrefab("wood_pole2");
-            }
-
-            if (prefabName.Equals("blackmarble_wall_4x2", StringComparison.OrdinalIgnoreCase))
-            {
-                return ZNetScene.instance.GetPrefab("blackmarble_2x2x2")
-                    ?? ZNetScene.instance.GetPrefab("stone_wall_4x2");
-            }
-
-            if (prefabName.Equals("blackmarble_2x2x2", StringComparison.OrdinalIgnoreCase))
-            {
-                return ZNetScene.instance.GetPrefab("stone_wall_4x2");
-            }
-
-            if (prefabName.Equals("stone_stair", StringComparison.OrdinalIgnoreCase))
-            {
-                return ZNetScene.instance.GetPrefab("wood_stair");
-            }
-
-            return null!;
+            _prefabLookupCache[prefabName] = resolved;
+            return resolved!;
         }
 
         private static bool HasExistingArenaPiecesNear(float centerX, float elevationY, float centerZ)

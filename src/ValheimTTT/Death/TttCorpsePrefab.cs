@@ -19,54 +19,6 @@ namespace ValheimTTT.Death
 
         private static readonly int CorpsePrefabHash = PrefabName.GetStableHashCode();
         private static readonly Dictionary<int, ZDOID> CorpseZdoIds = new Dictionary<int, ZDOID>();
-        private static readonly string[] BotChestPrefabs =
-        {
-            "ArmorLeatherChest",
-            "ArmorTrollLeatherChest",
-            "ArmorBronzeChest",
-            "ArmorIronChest",
-            "ArmorWolfChest"
-        };
-        private static readonly string[] BotLegPrefabs =
-        {
-            "ArmorLeatherLegs",
-            "ArmorTrollLeatherLegs",
-            "ArmorBronzeLegs",
-            "ArmorIronLegs",
-            "ArmorWolfLegs"
-        };
-        private static readonly string[] BotHelmetPrefabs =
-        {
-            "HelmetLeather",
-            "HelmetBronze",
-            "HelmetIron",
-            "HelmetDrake",
-            "HelmetPadded"
-        };
-        private static readonly string[] BotBeardPrefabs =
-        {
-            "Beard1",
-            "Beard2",
-            "Beard3",
-            "Beard4",
-            "Beard5",
-            "Beard6"
-        };
-        private static readonly string[] BotHairPrefabs =
-        {
-            "Hair1",
-            "Hair2",
-            "Hair3",
-            "Hair4",
-            "Hair5"
-        };
-        private static readonly Vector3[] BotHairColors =
-        {
-            new Vector3(0.82f, 0.68f, 0.38f),
-            new Vector3(0.62f, 0.25f, 0.14f),
-            new Vector3(0.32f, 0.22f, 0.15f),
-            new Vector3(0.66f, 0.66f, 0.68f)
-        };
         private static bool _clientEventsWired;
         private static int _lastBurnEffectCorpseUid;
         private static float _lastBurnEffectTime = -10f;
@@ -486,24 +438,19 @@ namespace ValheimTTT.Death
             ulong seed = meta.VictimSteamId != 0UL
                 ? meta.VictimSteamId
                 : (ulong)(meta.CorpseUid > 0 ? meta.CorpseUid : (meta.VictimName?.GetStableHashCode() ?? 1));
-            uint h = unchecked((uint)(seed ^ (seed >> 32)));
+            bool isDraugrThrall = TttBotManager.IsDraugrThrallSteamId(meta.VictimSteamId);
+            VikingVisualCloneFactory.BotAppearanceProfile profile =
+                VikingVisualCloneFactory.ResolveDeterministicBotAppearance(seed, meta.VictimName, isDraugrThrall);
 
-            string chest = BotChestPrefabs[(int)(h % (uint)BotChestPrefabs.Length)];
-            string legs = BotLegPrefabs[(int)((h >> 3) % (uint)BotLegPrefabs.Length)];
-            string helmet = BotHelmetPrefabs[(int)((h >> 6) % (uint)BotHelmetPrefabs.Length)];
-            string beard = BotBeardPrefabs[(int)((h >> 9) % (uint)BotBeardPrefabs.Length)];
-            string hair = BotHairPrefabs[(int)((h >> 12) % (uint)BotHairPrefabs.Length)];
-            Vector3 hairColor = BotHairColors[(int)((h >> 15) % (uint)BotHairColors.Length)];
-
-            corpseZdo.Set(ZDOVars.s_skinColor, new Vector3(0.92f, 0.78f, 0.68f));
-            corpseZdo.Set(ZDOVars.s_hairColor, hairColor);
-            corpseZdo.Set(ZDOVars.s_modelIndex, 0);
-            corpseZdo.Set(ZDOVars.s_beardItem, beard.GetStableHashCode());
-            corpseZdo.Set(ZDOVars.s_hairItem, hair.GetStableHashCode());
-            corpseZdo.Set(ZDOVars.s_chestItem, chest.GetStableHashCode());
-            corpseZdo.Set(ZDOVars.s_legItem, legs.GetStableHashCode());
-            corpseZdo.Set(ZDOVars.s_helmetItem, helmet.GetStableHashCode());
-            corpseZdo.Set(ZDOVars.s_shoulderItem, 0);
+            corpseZdo.Set(ZDOVars.s_skinColor, new Vector3(profile.SkinR, profile.SkinG, profile.SkinB));
+            corpseZdo.Set(ZDOVars.s_hairColor, new Vector3(profile.HairR, profile.HairG, profile.HairB));
+            corpseZdo.Set(ZDOVars.s_modelIndex, profile.ModelIndex);
+            corpseZdo.Set(ZDOVars.s_beardItem, string.IsNullOrEmpty(profile.BeardPrefab) ? 0 : profile.BeardPrefab.GetStableHashCode());
+            corpseZdo.Set(ZDOVars.s_hairItem, string.IsNullOrEmpty(profile.HairPrefab) ? 0 : profile.HairPrefab.GetStableHashCode());
+            corpseZdo.Set(ZDOVars.s_chestItem, string.IsNullOrEmpty(profile.ChestPrefab) ? 0 : profile.ChestPrefab.GetStableHashCode());
+            corpseZdo.Set(ZDOVars.s_legItem, string.IsNullOrEmpty(profile.LegPrefab) ? 0 : profile.LegPrefab.GetStableHashCode());
+            corpseZdo.Set(ZDOVars.s_helmetItem, string.IsNullOrEmpty(profile.HelmetPrefab) ? 0 : profile.HelmetPrefab.GetStableHashCode());
+            corpseZdo.Set(ZDOVars.s_shoulderItem, string.IsNullOrEmpty(profile.ShoulderPrefab) ? 0 : profile.ShoulderPrefab.GetStableHashCode());
         }
 
         private static Material? ResolveBurnParticleMaterial()

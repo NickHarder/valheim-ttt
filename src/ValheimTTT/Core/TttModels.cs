@@ -586,6 +586,7 @@ namespace ValheimTTT.Core
         public byte HurtPulse { get; set; }
         public bool IsDraugrThrall { get; set; }
         public byte EmoteCode { get; set; }
+        public byte HealthBracket { get; set; }
     }
 
     public sealed class BotHitRequestPacket

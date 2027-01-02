@@ -83,6 +83,24 @@ namespace ValheimTTT.Arena
             "SunkenCatacombs"
         };
 
+        private static readonly HashSet<string> BuiltInArenaNameSet =
+            new HashSet<string>(BuiltInArenaNames, StringComparer.OrdinalIgnoreCase);
+
+        private static readonly object BuiltInArenaCacheLock = new object();
+        private static readonly Dictionary<string, ArenaDefinition> BuiltInArenaTemplateCache =
+            new Dictionary<string, ArenaDefinition>(StringComparer.OrdinalIgnoreCase);
+
+        internal static int CachedBuiltInArenaCount
+        {
+            get
+            {
+                lock (BuiltInArenaCacheLock)
+                {
+                    return BuiltInArenaTemplateCache.Count;
+                }
+            }
+        }
+
         private static readonly HashSet<string> DisallowedLegacyPrefabs = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
         {
             "piece_dvergr_lantern",
@@ -699,6 +717,36 @@ namespace ValheimTTT.Arena
                     sampleGroundHeight: (_, _) => TttGroundedSiteLocator.DefaultWaterLevelY + 4f);
             }
 
+            bool isBuiltIn = BuiltInArenaNameSet.Contains(resolvedName);
+            if (isBuiltIn && !HasExternalArenaOverride(resolvedName))
+            {
+                lock (BuiltInArenaCacheLock)
+                {
+                    if (BuiltInArenaTemplateCache.TryGetValue(resolvedName, out ArenaDefinition? cached))
+                    {
+                        return CloneArenaDefinition(cached);
+                    }
+                }
+
+                string embeddedBlueprint = LoadEmbeddedArenaAssetText(resolvedName, ".blueprint")
+                    ?? LoadEmbeddedArenaAssetText(DefaultArenaName, ".blueprint")
+                    ?? string.Empty;
+                string embeddedEntities = LoadEmbeddedArenaAssetText(resolvedName, ".entities.json")
+                    ?? LoadEmbeddedArenaAssetText(DefaultArenaName, ".entities.json")
+                    ?? "{}";
+
+                var template = new ArenaDefinition { Name = resolvedName };
+                ParseBlueprint(embeddedBlueprint, template);
+                ParseEntitiesJson(embeddedEntities, template);
+
+                lock (BuiltInArenaCacheLock)
+                {
+                    BuiltInArenaTemplateCache[resolvedName] = template;
+                }
+
+                return CloneArenaDefinition(template);
+            }
+
             string blueprintText = LoadArenaAssetText(resolvedName, ".blueprint")
                 ?? LoadArenaAssetText(DefaultArenaName, ".blueprint")
                 ?? string.Empty;
@@ -711,6 +759,128 @@ namespace ValheimTTT.Arena
             ParseBlueprint(blueprintText, def);
             ParseEntitiesJson(entitiesJson, def);
             return def;
+        }
+
+        private static bool HasExternalArenaOverride(string arenaName)
+        {
+            try
+            {
+                string externalDir = GetExternalArenaDirectory();
+                return File.Exists(Path.Combine(externalDir, arenaName + ".blueprint")) ||
+                       File.Exists(Path.Combine(externalDir, arenaName + ".entities.json"));
+            }
+            catch
+            {
+                return false;
+            }
+        }
+
+        private static ArenaDefinition CloneArenaDefinition(ArenaDefinition source)
+        {
+            var clone = new ArenaDefinition { Name = source.Name };
+
+            clone.Pieces.Capacity = source.Pieces.Count;
+            for (int i = 0; i < source.Pieces.Count; i++)
+            {
+                BlueprintPieceDef p = source.Pieces[i];
+                clone.Pieces.Add(new BlueprintPieceDef
+                {
+                    Prefab = p.Prefab,
+                    Category = p.Category,
+                    PosX = p.PosX,
+                    PosY = p.PosY,
+                    PosZ = p.PosZ,
+                    RotX = p.RotX,
+                    RotY = p.RotY,
+                    RotZ = p.RotZ,
+                    RotW = p.RotW,
+                    AdditionalInfo = p.AdditionalInfo,
+                    ScaleX = p.ScaleX,
+                    ScaleY = p.ScaleY,
+                    ScaleZ = p.ScaleZ
+                });
+            }
+
+            if (source.SnapPoints.Count > 0)
+            {
+                clone.SnapPoints.AddRange(source.SnapPoints);
+            }
+
+            clone.PlayerSpawns.Capacity = source.PlayerSpawns.Count;
+            for (int i = 0; i < source.PlayerSpawns.Count; i++)
+            {
+                ArenaSpawnDef s = source.PlayerSpawns[i];
+                clone.PlayerSpawns.Add(new ArenaSpawnDef
+                {
+                    X = s.X,
+                    Y = s.Y,
+                    Z = s.Z,
+                    Yaw = s.Yaw
+                });
+            }
+
+            clone.WeaponSpawns.Capacity = source.WeaponSpawns.Count;
+            for (int i = 0; i < source.WeaponSpawns.Count; i++)
+            {
+                LootMarkerDef w = source.WeaponSpawns[i];
+                clone.WeaponSpawns.Add(new LootMarkerDef
+                {
+                    X = w.X,
+                    Y = w.Y,
+                    Z = w.Z,
+                    Weight = w.Weight
+                });
+            }
+
+            clone.AmmoSpawns.Capacity = source.AmmoSpawns.Count;
+            for (int i = 0; i < source.AmmoSpawns.Count; i++)
+            {
+                LootMarkerDef a = source.AmmoSpawns[i];
+                clone.AmmoSpawns.Add(new LootMarkerDef
+                {
+                    X = a.X,
+                    Y = a.Y,
+                    Z = a.Z,
+                    Weight = a.Weight
+                });
+            }
+
+            clone.Testers.Capacity = source.Testers.Count;
+            for (int i = 0; i < source.Testers.Count; i++)
+            {
+                TesterEntityDef t = source.Testers[i];
+                clone.Testers.Add(new TesterEntityDef
+                {
+                    Id = t.Id,
+                    X = t.X,
+                    Y = t.Y,
+                    Z = t.Z,
+                    Yaw = t.Yaw,
+                    Radius = t.Radius,
+                    CooldownSeconds = t.CooldownSeconds
+                });
+            }
+
+            clone.TraitorButtons.Capacity = source.TraitorButtons.Count;
+            for (int i = 0; i < source.TraitorButtons.Count; i++)
+            {
+                TraitorButtonDef b = source.TraitorButtons[i];
+                clone.TraitorButtons.Add(new TraitorButtonDef
+                {
+                    ButtonId = b.ButtonId,
+                    Label = b.Label,
+                    Action = b.Action,
+                    PosX = b.PosX,
+                    PosY = b.PosY,
+                    PosZ = b.PosZ,
+                    CooldownSeconds = b.CooldownSeconds,
+                    NextReadyWorldTime = b.NextReadyWorldTime,
+                    ActivationRange = b.ActivationRange,
+                    TargetTag = b.TargetTag
+                });
+            }
+
+            return clone;
         }
 
         public static void ParseBlueprint(string blueprintText, ArenaDefinition target)
@@ -1244,6 +1414,11 @@ namespace ValheimTTT.Arena
                 // Fall back to embedded resources.
             }
 
+            return LoadEmbeddedArenaAssetText(arenaName, extension);
+        }
+
+        private static string? LoadEmbeddedArenaAssetText(string arenaName, string extension)
+        {
             Assembly asm = typeof(BlueprintArenaLoader).Assembly;
             string resourceName = EmbeddedPrefix + arenaName + extension;
             using Stream? stream = asm.GetManifestResourceStream(resourceName);

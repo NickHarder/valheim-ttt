@@ -1002,9 +1002,118 @@ namespace ValheimTTT.Network
                 pkg.Write(b.HurtPulse);
                 pkg.Write(b.IsDraugrThrall);
                 pkg.Write(b.EmoteCode);
+                pkg.Write(b.HealthBracket);
             }
 
             SendToPeer(peerId, TttRpcNames.BotSync, pkg);
+        }
+
+        internal static byte[] SerializeBotSyncStream(IReadOnlyList<BotSyncEntry>? bots, bool includeHealthBracket = true)
+        {
+            using var ms = new MemoryStream();
+            using (var w = new BinaryWriter(ms, Encoding.UTF8, leaveOpen: true))
+            {
+                int count = ClampCount(bots?.Count ?? 0);
+                w.Write(count);
+                for (int i = 0; i < count; i++)
+                {
+                    BotSyncEntry b = bots![i];
+                    w.Write(b.SteamId);
+                    w.Write(b.BotIndex);
+                    w.Write(b.Name ?? string.Empty);
+                    w.Write(b.PosX);
+                    w.Write(b.PosY);
+                    w.Write(b.PosZ);
+                    w.Write(b.Yaw);
+                    w.Write(b.IsMoving);
+                    w.Write(b.IsAlive);
+                    w.Write(b.WeaponPrefab ?? string.Empty);
+                    w.Write(b.IsCryoSlowed);
+                    w.Write(b.AttackPulse);
+                    w.Write(b.HurtPulse);
+                    w.Write(b.IsDraugrThrall);
+                    w.Write(b.EmoteCode);
+                    if (includeHealthBracket)
+                    {
+                        w.Write(b.HealthBracket);
+                    }
+                }
+            }
+
+            return ms.ToArray();
+        }
+
+        internal static List<BotSyncEntry> DeserializeBotSyncStream(byte[]? payload)
+        {
+            var bots = new List<BotSyncEntry>();
+            if (payload == null || payload.Length < 4)
+            {
+                return bots;
+            }
+
+            try
+            {
+                using var ms = new MemoryStream(payload, writable: false);
+                using var r = new BinaryReader(ms, Encoding.UTF8);
+                int count = ClampCount(r.ReadInt32());
+                bots.Capacity = count;
+                for (int i = 0; i < count; i++)
+                {
+                    if (ms.Position >= ms.Length)
+                    {
+                        break;
+                    }
+
+                    ulong steamId = r.ReadUInt64();
+                    int botIndex = r.ReadInt32();
+                    string name = ClampString(r.ReadString());
+                    float posX = r.ReadSingle();
+                    float posY = r.ReadSingle();
+                    float posZ = r.ReadSingle();
+                    float yaw = r.ReadSingle();
+                    bool isMoving = r.ReadBoolean();
+                    bool isAlive = r.ReadBoolean();
+                    string weaponPrefab = ClampString(r.ReadString());
+                    bool isCryoSlowed = r.ReadBoolean();
+                    byte attackPulse = ms.Position < ms.Length ? r.ReadByte() : (byte)0;
+                    byte hurtPulse = ms.Position < ms.Length ? r.ReadByte() : (byte)0;
+                    bool isDraugrThrall = ms.Position < ms.Length && r.ReadBoolean();
+                    byte emoteCode = ms.Position < ms.Length ? r.ReadByte() : (byte)0;
+                    byte healthBracket = ms.Position < ms.Length ? r.ReadByte() : (byte)0;
+
+                    if (!IsValidCoordinate(posX) || !IsValidCoordinate(posY) ||
+                        !IsValidCoordinate(posZ) || !IsValidCoordinate(yaw))
+                    {
+                        continue;
+                    }
+
+                    bots.Add(new BotSyncEntry
+                    {
+                        SteamId = steamId,
+                        BotIndex = botIndex,
+                        Name = name,
+                        PosX = posX,
+                        PosY = posY,
+                        PosZ = posZ,
+                        Yaw = yaw,
+                        IsMoving = isMoving,
+                        IsAlive = isAlive,
+                        WeaponPrefab = weaponPrefab,
+                        IsCryoSlowed = isCryoSlowed,
+                        AttackPulse = attackPulse,
+                        HurtPulse = hurtPulse,
+                        IsDraugrThrall = isDraugrThrall,
+                        EmoteCode = emoteCode,
+                        HealthBracket = healthBracket
+                    });
+                }
+            }
+            catch (Exception)
+            {
+                // Malformed or truncated packet safely stops decoding without crashing.
+            }
+
+            return bots;
         }
 
         public static void SendBotSyncAll(IReadOnlyList<BotSyncEntry>? bots)
@@ -2143,6 +2252,7 @@ namespace ValheimTTT.Network
                     byte hurtPulse = pkg.GetPos() < pkg.Size() ? pkg.ReadByte() : (byte)0;
                     bool isDraugrThrall = pkg.GetPos() < pkg.Size() && pkg.ReadBool();
                     byte emoteCode = pkg.GetPos() < pkg.Size() ? pkg.ReadByte() : (byte)0;
+                    byte healthBracket = pkg.GetPos() < pkg.Size() ? pkg.ReadByte() : (byte)0;
                     if (!IsValidCoordinate(posX) || !IsValidCoordinate(posY) ||
                         !IsValidCoordinate(posZ) || !IsValidCoordinate(yaw))
                     {
@@ -2165,7 +2275,8 @@ namespace ValheimTTT.Network
                         AttackPulse = attackPulse,
                         HurtPulse = hurtPulse,
                         IsDraugrThrall = isDraugrThrall,
-                        EmoteCode = emoteCode
+                        EmoteCode = emoteCode,
+                        HealthBracket = healthBracket
                     });
                 }
 

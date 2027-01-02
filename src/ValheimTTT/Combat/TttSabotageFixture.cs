@@ -16,6 +16,56 @@ namespace ValheimTTT.Combat
     }
 
     /// <summary>
+    /// Pure-C# orientation and passable-clearance constants/math for <see cref="TttSabotageFixture"/>
+    /// (zero Unity/Valheim runtime dependencies so unit tests can exercise it directly).
+    /// </summary>
+    public static class TttSabotageFixtureMath
+    {
+        public const float PassableColliderWidthMeters = 0.84f;
+        public const float BrazierWinchColliderHeightMeters = 2.10f;
+        public const float MeadCauldronColliderHeightMeters = 1.08f;
+
+        /// <summary>
+        /// Computes the Y-axis yaw (degrees in [0, 360)) so local +Z faces straight from
+        /// (fixtureX, fixtureZ) toward (roomCenterX, roomCenterZ). Returns 0f when coincident or non-finite.
+        /// </summary>
+        public static float ComputeFixtureInwardYawDegrees(
+            float fixtureX,
+            float fixtureZ,
+            float roomCenterX,
+            float roomCenterZ)
+        {
+            if (float.IsNaN(fixtureX) || float.IsInfinity(fixtureX) ||
+                float.IsNaN(fixtureZ) || float.IsInfinity(fixtureZ) ||
+                float.IsNaN(roomCenterX) || float.IsInfinity(roomCenterX) ||
+                float.IsNaN(roomCenterZ) || float.IsInfinity(roomCenterZ))
+            {
+                return 0f;
+            }
+
+            float dx = roomCenterX - fixtureX;
+            float dz = roomCenterZ - fixtureZ;
+            if ((dx * dx + dz * dz) < 1e-6f)
+            {
+                return 0f;
+            }
+
+            // Unity left-handed Y-yaw: forward (+Z) rotates to (sin(yaw), 0, cos(yaw)).
+            float yaw = (float)(Math.Atan2(dx, dz) * (180.0 / Math.PI));
+            if (yaw < 0f)
+            {
+                yaw += 360f;
+            }
+            if (yaw >= 360f || Math.Abs(yaw) < 1e-4f)
+            {
+                yaw = 0f;
+            }
+
+            return yaw;
+        }
+    }
+
+    /// <summary>
     /// Interactive client-side zero-ZDO sabotage fixtures for grounded ValheimTTT arenas:
     /// - BrazierWinch: Traitors can crash the hanging brazier for an 18s local arena blackout (45s cooldown).
     /// - MeadCauldron: Players can sip hearty mead (+10 HP, once per round); Traitors can Shift+E to poison it with Loki's venom.
@@ -73,6 +123,19 @@ namespace ValheimTTT.Combat
         public float BlackoutRemainingSeconds => _blackoutActive ? Mathf.Max(0f, _blackoutEndsAt - Time.time) : 0f;
 
         internal static IReadOnlyList<TttSabotageFixture> GetActiveFixtures() => ActiveFixtures;
+
+        public static float ComputeFixtureInwardYawDegrees(
+            float fixtureX,
+            float fixtureZ,
+            float roomCenterX,
+            float roomCenterZ)
+        {
+            return TttSabotageFixtureMath.ComputeFixtureInwardYawDegrees(
+                fixtureX,
+                fixtureZ,
+                roomCenterX,
+                roomCenterZ);
+        }
 
         public void Initialize(SabotageFixtureKind kind)
         {
@@ -249,13 +312,19 @@ namespace ValheimTTT.Combat
             col.isTrigger = false;
             if (_kind == SabotageFixtureKind.BrazierWinch)
             {
-                col.center = new Vector3(0f, 1.15f, 0f);
-                col.size = new Vector3(1.15f, 2.20f, 1.15f);
+                col.center = new Vector3(0f, TttSabotageFixtureMath.BrazierWinchColliderHeightMeters * 0.5f, 0f);
+                col.size = new Vector3(
+                    TttSabotageFixtureMath.PassableColliderWidthMeters,
+                    TttSabotageFixtureMath.BrazierWinchColliderHeightMeters,
+                    TttSabotageFixtureMath.PassableColliderWidthMeters);
             }
             else
             {
-                col.center = new Vector3(0f, 0.55f, 0f);
-                col.size = new Vector3(1.15f, 1.10f, 1.15f);
+                col.center = new Vector3(0f, TttSabotageFixtureMath.MeadCauldronColliderHeightMeters * 0.5f, 0f);
+                col.size = new Vector3(
+                    TttSabotageFixtureMath.PassableColliderWidthMeters,
+                    TttSabotageFixtureMath.MeadCauldronColliderHeightMeters,
+                    TttSabotageFixtureMath.PassableColliderWidthMeters);
             }
         }
 
