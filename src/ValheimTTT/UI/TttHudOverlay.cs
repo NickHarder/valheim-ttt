@@ -4,6 +4,7 @@ using System.Runtime.CompilerServices;
 using HarmonyLib;
 using Jotunn.Managers;
 using UnityEngine;
+using ValheimTTT.Arena;
 using ValheimTTT.Combat;
 using ValheimTTT.Config;
 using ValheimTTT.Core;
@@ -29,6 +30,7 @@ namespace ValheimTTT.UI
 
         private static TttHudOverlay? _instance;
         private static bool _eventsWired;
+        private static Harmony? _fgdTrapMarkerGuardHarmony;
 
         private static RoundStatePacket _roundState = new RoundStatePacket { Phase = RoundPhase.Wait };
         private static TttRole _role = TttRole.None;
@@ -270,7 +272,9 @@ namespace ValheimTTT.UI
 
         private GUIStyle? _panelStyle;
         private GUIStyle? _titleStyle;
+        private GUIStyle? _titleShadowStyle;
         private GUIStyle? _timerStyle;
+        private GUIStyle? _timerShadowStyle;
         private GUIStyle? _bodyStyle;
         private GUIStyle? _smallStyle;
         private GUIStyle? _footerStyle;
@@ -279,7 +283,11 @@ namespace ValheimTTT.UI
         private GUIStyle? _legendLabelCompactStyle;
         private GUIStyle? _crestGlyphStyle;
         private GUIStyle? _bannerTitleStyle;
+        private GUIStyle? _bannerTitleShadowStyle;
         private GUIStyle? _bannerSubStyle;
+        private GUIStyle? _bannerSubShadowStyle;
+        private GUIStyle? _bannerHotkeyStyle;
+        private GUIStyle? _bannerHotkeyShadowStyle;
         private GUIStyle? _bannerCueStyle;
         private GUIStyle? _toastStyle;
         private GUIStyle? _toastShadowStyle;
@@ -297,10 +305,15 @@ namespace ValheimTTT.UI
         private Texture2D? _eclipseVignetteTex;
 
         private static readonly Color WarmBronzeTrim = new Color(200f / 255f, 155f / 255f, 76f / 255f, 0.95f);   // #C89B4C
-        private static readonly Color HammeredIronFrame = new Color(46f / 255f, 43f / 255f, 40f / 255f, 1f);     // #2E2B28
+        internal static readonly Color StatusCardOuterBronzeColor = WarmBronzeTrim;
         private static readonly Color BurnishedGoldFiligree = new Color(196f / 255f, 152f / 255f, 64f / 255f, 0.94f); // #C49840
         private static readonly Color DarkOakRecessedWell = new Color(24f / 255f, 18f / 255f, 13f / 255f, 0.96f); // #18120D
         private static readonly Color DarkOakGroove = new Color(11f / 255f, 8f / 255f, 6f / 255f, 0.96f);
+        internal static readonly Color RolePlaqueCharredOakFillColor = new Color(0.085f, 0.062f, 0.044f, 0.965f);
+        internal static readonly Color RolePlaqueInnerWellColor = new Color(0.115f, 0.085f, 0.058f, 0.92f);
+        internal static readonly Color RolePlaqueBronzeFrameColor = WarmBronzeTrim;
+        internal static readonly Color RolePlaqueInnerHairlineColor = new Color(214f / 255f, 174f / 255f, 94f / 255f, 0.58f);
+        private static readonly List<string> EmptyStringList = new List<string>(0);
         private static readonly Color VitalBarHpFill = new Color(184f / 255f, 41f / 255f, 41f / 255f, 1f);        // #B82929 crimson
         private static readonly Color VitalBarHpLowFill = new Color(235f / 255f, 62f / 255f, 52f / 255f, 1f);     // #EB3E34 alert crimson
         private static readonly Color VitalBarStaminaFill = new Color(229f / 255f, 169f / 255f, 50f / 255f, 1f);  // #E5A932 golden-amber
@@ -377,6 +390,44 @@ namespace ValheimTTT.UI
         public static RoundStatePacket CurrentRoundState => _roundState;
         public static int LocalCredits => _credits;
         public static string CurrentVoiceStatus => _voiceStatus;
+        public static bool IsRoleRevealBannerActive =>
+            ShouldSuppressWorldMarkersDuringRoleRevealCore(_bannerRole, SafeUnscaledTime(), _bannerUntilTime);
+
+        internal static bool ShouldSuppressWorldMarkersDuringRoleRevealCore(
+            TttRole bannerRole,
+            float nowUnscaledTime,
+            float bannerUntilTime)
+        {
+            return bannerRole != TttRole.None && nowUnscaledTime <= bannerUntilTime;
+        }
+
+        private static void EnsureFgdTrapMarkerGuardPatched()
+        {
+            if (GUIManager.IsHeadless() || _fgdTrapMarkerGuardHarmony != null)
+            {
+                return;
+            }
+
+            try
+            {
+                var target = AccessTools.Method(typeof(FgdEntityRuntime), "OnGUI");
+                var prefix = AccessTools.Method(typeof(TttHudOverlay), nameof(FgdEntityRuntimeOnGuiPrefix));
+                if (target != null && prefix != null)
+                {
+                    _fgdTrapMarkerGuardHarmony = new Harmony(TttConstants.PluginGuid + ".fgdtrapguard");
+                    _fgdTrapMarkerGuardHarmony.Patch(target, prefix: new HarmonyMethod(prefix));
+                }
+            }
+            catch
+            {
+                // Ignore in non-Unity or headless test contexts.
+            }
+        }
+
+        private static bool FgdEntityRuntimeOnGuiPrefix()
+        {
+            return !IsRoleRevealBannerActive;
+        }
         internal static string FormatVoiceStatusDisplay(string rawStatus) => FormatVoiceStatusColored(rawStatus);
 
         /// <summary>
@@ -389,9 +440,9 @@ namespace ValheimTTT.UI
                 TttRole.Innocent =>
                     "INNOCENT — Survive or eliminate all Traitors! Inspect bodies [E], use Callouts [Z], & press [F1] Guide.",
                 TttRole.Detective =>
-                    "DETECTIVE — Inspect bodies [E], buy forensic tools [M], & call out suspects [Z]!",
+                    "DETECTIVE — Inspect bodies [E], visit [M] Armory for forensic tools, & call out suspects [Z]!",
                 TttRole.Traitor =>
-                    "TRAITOR — Use [M] Traitor Armory, [B] Disguiser, or sabotage the village.",
+                    "TRAITOR — Strike from the shadows using [M] Armory, [B] Disguiser, or sabotage!",
                 TttRole.Jester =>
                     "JESTER — Deal 0 damage & bait an Innocent into killing you to win solo! Press [Z] Callouts or [F1] Guide.",
                 TttRole.Glitch =>
@@ -405,9 +456,9 @@ namespace ValheimTTT.UI
                 TttRole.Swapper =>
                     "SWAPPER — Deal 0 damage; if slain, steal your killer's role & life! Bait carefully with [Z] Callouts.",
                 TttRole.Deputy =>
-                    "DEPUTY — Protect the Detective & win with Innocents! Inherit Detective [M] Shop if they fall; press [Z] Callouts.",
+                    "DEPUTY — Protect the Detective & win with Innocents! Inherit Detective [M] Armory if they fall; press [Z] Callouts.",
                 TttRole.Jackal =>
-                    "JACKAL — Solo 3rd faction: eliminate ALL Traitors & Innocents! Press [M] Stealth Shop & [B] Disguiser.",
+                    "JACKAL — Solo 3rd faction: eliminate ALL Traitors & Innocents! Press [M] Armory & [B] Disguiser.",
                 TttRole.Medium =>
                     "MEDIUM — Win with Innocents by tracking glowing Spirit Echoes of unconfirmed bodies [E] & calling out [Z]!",
                 _ =>
@@ -524,6 +575,8 @@ namespace ValheimTTT.UI
 
         public static void EnsureCreated()
         {
+            EnsureFgdTrapMarkerGuardPatched();
+
             if (_instance != null)
             {
                 return;
@@ -541,6 +594,20 @@ namespace ValheimTTT.UI
         {
             UnwireEvents();
             Reset();
+
+            if (_fgdTrapMarkerGuardHarmony != null)
+            {
+                try
+                {
+                    _fgdTrapMarkerGuardHarmony.UnpatchSelf();
+                }
+                catch
+                {
+                    // Ignore unload errors.
+                }
+
+                _fgdTrapMarkerGuardHarmony = null;
+            }
 
             if (_instance != null)
             {
@@ -1476,7 +1543,7 @@ namespace ValheimTTT.UI
             return clip;
         }
 
-        private static string BuildRoleBannerSubtitle(TttRole role, bool hasGlitchWarning, TttGameMode mode)
+        internal static string BuildRoleBannerSubtitle(TttRole role, bool hasGlitchWarning, TttGameMode mode)
         {
             if (role == TttRole.Infected)
             {
@@ -1563,7 +1630,9 @@ namespace ValheimTTT.UI
 
             if (role == TttRole.Traitor)
             {
-                List<string> allies = ResolveFellowTraitorNames();
+                List<string> allies = FellowTraitorIds.Count > 0
+                    ? ResolveFellowTraitorNames()
+                    : EmptyStringList;
                 if (hasGlitchWarning)
                 {
                     if (allies.Count > 0)
@@ -1579,15 +1648,15 @@ namespace ValheimTTT.UI
                     return $"Fellow Traitors: {string.Join(", ", allies)}";
                 }
 
-                return "You are the lone Traitor. Strike from the shadows.";
+                return "You are the lone Traitor — strike from the shadows and leave no witnesses.";
             }
 
             return string.Empty;
         }
 
-        private static bool ShouldShowNewcomerCue(TttRole role, TttGameMode mode)
+        internal static bool ShouldShowNewcomerCue(TttRole role, TttGameMode mode)
         {
-            if (role == TttRole.None)
+            if (role == TttRole.None || role == TttRole.Traitor)
             {
                 return false;
             }
@@ -1598,7 +1667,7 @@ namespace ValheimTTT.UI
                    role == TttRole.Hunter;
         }
 
-        private static string BuildRoleBannerHotkeys(TttRole role, TttGameMode mode)
+        internal static string BuildRoleBannerHotkeys(TttRole role, TttGameMode mode)
         {
             TttConfig? cfg = TttConfig.Instance;
             string buyKey = cfg?.BuyMenuKeyLabel ?? "M";
@@ -1611,7 +1680,7 @@ namespace ValheimTTT.UI
             bool shopMode = mode == TttGameMode.ClassicTtt || mode == TttGameMode.JackalHunt;
             if (shopMode && (role == TttRole.Traitor || role == TttRole.Detective || role == TttRole.Jackal))
             {
-                parts.Add($"<color=#FFD24C>[{buyKey}]</color> Buy Menu");
+                parts.Add($"<color=#FFD24C>[{buyKey}]</color> Armory");
             }
 
             if (role == TttRole.Hunter)
@@ -1629,10 +1698,11 @@ namespace ValheimTTT.UI
             }
 
             parts.Add($"<color=#66D2FF>[{calloutKey}]</color> Callouts");
-            parts.Add($"<color=#CCCCCC>[{helpKey}]</color> Role Guide");
-            return string.Join("   |   ", parts);
+            parts.Add($"<color=#EADBC0>[{helpKey}]</color> Guide");
+            return string.Join("  |  ", parts);
         }
 
+        [MethodImpl(MethodImplOptions.NoInlining)]
         private static List<string> ResolveFellowTraitorNames()
         {
             var names = new List<string>();
@@ -1797,6 +1867,7 @@ namespace ValheimTTT.UI
                 return;
             }
 
+            EnsureFgdTrapMarkerGuardPatched();
             WireEvents();
         }
 
@@ -2029,43 +2100,44 @@ namespace ValheimTTT.UI
                     Color pixel;
                     if (inIronFrame)
                     {
-                        // Thick dark hammered-iron border with anvil-hammer micro-mottling and forged bevels
-                        float hammer = Mathf.Sin(x * 0.55f + y * 0.37f) * 0.022f
-                                     + Mathf.Sin(x * 1.31f - y * 0.93f) * 0.015f
-                                     + Mathf.Sin((x + y) * 0.21f) * 0.012f;
-                        float baseIron = 0.165f + hammer;
+                        // Forged hammered burnished-bronze border (#C89B4C-harmonized) with micro-mottling and bevels
+                        float hammer = Mathf.Sin(x * 0.55f + y * 0.37f) * 0.032f
+                                     + Mathf.Sin(x * 1.31f - y * 0.93f) * 0.020f
+                                     + Mathf.Sin((x + y) * 0.21f) * 0.016f;
+                        float baseBronze = 0.48f + hammer;
 
-                        // Forged top-left metallic catchlight vs bottom-right dark bevel
+                        // Forged top-left metallic catchlight vs bottom-right dark bronze bevel
                         if (distTop == 1 || distLeft == 1)
                         {
-                            baseIron += 0.13f;
+                            baseBronze += 0.28f;
                         }
                         else if (distTop == 2 || distLeft == 2)
                         {
-                            baseIron += 0.055f;
+                            baseBronze += 0.14f;
                         }
                         else if (distBottom == 1 || distRight == 1 || edgeDist == ironBorder - 1)
                         {
-                            baseIron -= 0.075f;
+                            baseBronze -= 0.19f;
                         }
 
                         if (inCornerPlate && edgeDist >= ironBorder)
                         {
-                            baseIron += 0.028f;
+                            baseBronze += 0.05f;
                             if (distX == 15 || distY == 15)
                             {
-                                baseIron -= 0.09f;
+                                baseBronze -= 0.18f;
                             }
                             else if (distX == 14 || distY == 14)
                             {
-                                baseIron += 0.05f;
+                                baseBronze += 0.11f;
                             }
                         }
 
+                        float bTone = Mathf.Clamp(baseBronze, 0.18f, 0.88f);
                         pixel = new Color(
-                            Mathf.Clamp01(baseIron * 1.04f),
-                            Mathf.Clamp01(baseIron * 0.98f),
-                            Mathf.Clamp01(baseIron * 0.92f),
+                            Mathf.Clamp01(bTone * 1.00f),
+                            Mathf.Clamp01(bTone * 0.775f),
+                            Mathf.Clamp01(bTone * 0.380f),
                             0.995f);
                     }
                     else if (edgeDist < grooveOuter)
@@ -2169,17 +2241,17 @@ namespace ValheimTTT.UI
                             }
                             else
                             {
-                                // 3D shaded dome: top-left specular highlight, warm dark-steel body
+                                // 3D shaded dome: top-left specular highlight, warm burnished-bronze stud body
                                 float nx = dx / rivetRad;
                                 float ny = dy / rivetRad;
                                 float nz = Mathf.Sqrt(Mathf.Max(0f, 1f - nx * nx - ny * ny));
                                 float lightDot = Mathf.Clamp01((-nx * 0.55f) + (ny * 0.65f) + (nz * 0.72f));
                                 float spec = Mathf.Pow(Mathf.Clamp01((-nx * 0.62f) + (ny * 0.70f) + (nz * 0.45f)), 5f);
-                                float shade = 0.14f + lightDot * 0.34f + spec * 0.42f;
+                                float shade = 0.22f + lightDot * 0.42f + spec * 0.36f;
                                 pixel = new Color(
-                                    Mathf.Clamp01(shade * 1.06f),
                                     Mathf.Clamp01(shade * 1.00f),
-                                    Mathf.Clamp01(shade * 0.92f),
+                                    Mathf.Clamp01(shade * 0.785f),
+                                    Mathf.Clamp01(shade * 0.40f),
                                     1f);
                             }
                             break;
@@ -2208,8 +2280,8 @@ namespace ValheimTTT.UI
             };
 
             Color oakRich = new Color(56f / 255f, 38f / 255f, 24f / 255f, 0.995f);
-            Color ironDark = new Color(40f / 255f, 37f / 255f, 34f / 255f, 1f);
-            Color ironHighlight = new Color(96f / 255f, 89f / 255f, 80f / 255f, 1f);
+            Color ironDark = new Color(76f / 255f, 56f / 255f, 26f / 255f, 1f);
+            Color ironHighlight = new Color(188f / 255f, 145f / 255f, 70f / 255f, 1f);
             Color goldBright = new Color(232f / 255f, 192f / 255f, 98f / 255f, 1f);
             Color goldMid = new Color(186f / 255f, 140f / 255f, 54f / 255f, 1f);
             Color groove = DarkOakGroove;
@@ -2415,6 +2487,12 @@ namespace ValheimTTT.UI
                 margin = new RectOffset(0, 0, 0, 0)
             };
 
+            _titleShadowStyle = new GUIStyle(_titleStyle)
+            {
+                richText = false,
+                normal = { textColor = espressoShadow }
+            };
+
             _timerStyle = new GUIStyle(GUI.skin.label)
             {
                 fontSize = 14,
@@ -2424,6 +2502,12 @@ namespace ValheimTTT.UI
                 normal = { textColor = brightGold },
                 padding = new RectOffset(0, 0, 0, 0),
                 margin = new RectOffset(0, 0, 0, 0)
+            };
+
+            _timerShadowStyle = new GUIStyle(_timerStyle)
+            {
+                richText = false,
+                normal = { textColor = espressoShadow }
             };
 
             _bodyStyle = new GUIStyle(GUI.skin.label)
@@ -2505,19 +2589,46 @@ namespace ValheimTTT.UI
 
             _bannerTitleStyle = new GUIStyle(GUI.skin.label)
             {
-                fontSize = 32,
+                fontSize = 30,
                 fontStyle = FontStyle.Bold,
                 richText = true,
                 alignment = TextAnchor.MiddleCenter,
                 normal = { textColor = brightGold }
             };
 
+            _bannerTitleShadowStyle = new GUIStyle(_bannerTitleStyle)
+            {
+                richText = false,
+                normal = { textColor = espressoShadow }
+            };
+
             _bannerSubStyle = new GUIStyle(GUI.skin.label)
             {
-                fontSize = 16,
+                fontSize = 15,
                 richText = true,
                 alignment = TextAnchor.MiddleCenter,
                 normal = { textColor = primaryText }
+            };
+
+            _bannerSubShadowStyle = new GUIStyle(_bannerSubStyle)
+            {
+                richText = false,
+                normal = { textColor = espressoShadow }
+            };
+
+            _bannerHotkeyStyle = new GUIStyle(GUI.skin.label)
+            {
+                fontSize = 13,
+                fontStyle = FontStyle.Bold,
+                richText = true,
+                alignment = TextAnchor.MiddleCenter,
+                normal = { textColor = subtext }
+            };
+
+            _bannerHotkeyShadowStyle = new GUIStyle(_bannerHotkeyStyle)
+            {
+                richText = false,
+                normal = { textColor = espressoShadow }
             };
 
             _bannerCueStyle = new GUIStyle(GUI.skin.label)
@@ -2782,7 +2893,10 @@ namespace ValheimTTT.UI
                     DrawRavenFogOverlay(virtualWidth);
                     DrawRavenScoutBanner(virtualWidth);
                     DrawMurderBlindOverlay(virtualWidth, virtualHeight);
-                    DrawWorldMarkers(virtualWidth, virtualHeight, scale);
+                    if (!IsRoleRevealBannerActive)
+                    {
+                        DrawWorldMarkers(virtualWidth, virtualHeight, scale);
+                    }
                     DrawCrosshairHitmarker(virtualWidth, virtualHeight);
                     DrawToast(virtualWidth, virtualHeight);
                     DrawWaitLobbyGuidanceBanner(virtualWidth);
@@ -3380,7 +3494,7 @@ namespace ValheimTTT.UI
             else if (_darkOakWoodTex != null)
             {
                 GUI.DrawTexture(outerRect, _darkOakWoodTex);
-                DrawBorderRect(outerRect, 3f, HammeredIronFrame);
+                DrawBorderRect(outerRect, 3f, ToImGuiLinearColor(WarmBronzeTrim));
                 DrawBorderRect(new Rect(x + 4f, y + 4f, width - 8f, height - 8f), 1.5f, BurnishedGoldFiligree);
             }
             else if (_bgTex != null)
@@ -3459,12 +3573,10 @@ namespace ValheimTTT.UI
 
             GUILayout.BeginArea(new Rect(contentX, y + 11f, contentW, height - 22f));
 
-            // Row 1: Crisp Role Crest Title + Warm Gold Round Timer
-            GUILayout.BeginHorizontal();
-            GUILayout.Label(_cachedHeaderRoleLabel, _titleStyle, LayoutOptions.Height21);
-            GUILayout.FlexibleSpace();
-            GUILayout.Label(_cachedHeaderTimerLabel, _timerStyle, LayoutOptions.Height21);
-            GUILayout.EndHorizontal();
+            // Row 1: Crisp Role Crest Title (with dark espresso drop shadow) + Warm Gold Round Timer
+            Rect roleHeaderRect = GUILayoutUtility.GetRect(contentW, 21f, LayoutOptions.Height21);
+            DrawDropShadowedBannerText(roleHeaderRect, _cachedHeaderRoleLabel, _titleStyle, _titleShadowStyle);
+            DrawDropShadowedBannerText(roleHeaderRect, _cachedHeaderTimerLabel, _timerStyle, _timerShadowStyle);
 
             // Thin role-accented rule separating crest title from vitals
             GUILayout.Space(4f);
@@ -3574,7 +3686,7 @@ namespace ValheimTTT.UI
                 if (_role == TttRole.Traitor)
                 {
                     string radioPart = radioEnabled ? $" · [{radioKey}] Radio" : string.Empty;
-                    string shopPart = allowShop ? $" · [{buyKey}] Shop" : string.Empty;
+                    string shopPart = allowShop ? $" · [{buyKey}] Armory" : string.Empty;
                     _cachedKeybindLine = $"[{voiceKey}] Mic{radioPart}{shopPart} · [{calloutKey}] Call · [{helpKey}] Guide";
                 }
                 else if (_role == TttRole.Infected)
@@ -3584,7 +3696,7 @@ namespace ValheimTTT.UI
                 }
                 else if ((_role == TttRole.Detective || _role == TttRole.Jackal) && allowShop)
                 {
-                    _cachedKeybindLine = $"[{voiceKey}] Mic · [{buyKey}] Shop · [{calloutKey}] Call · [{helpKey}] Guide";
+                    _cachedKeybindLine = $"[{voiceKey}] Mic · [{buyKey}] Armory · [{calloutKey}] Call · [{helpKey}] Guide";
                 }
                 else
                 {
@@ -3652,7 +3764,7 @@ namespace ValheimTTT.UI
 
             Rect stripRect = new Rect(x, y, stripW, stripH);
             GUI.DrawTexture(stripRect, _darkOakWoodTex != null ? _darkOakWoodTex : _bgTex);
-            DrawBorderRect(stripRect, 2f, HammeredIronFrame);
+            DrawBorderRect(stripRect, 2f, ToImGuiLinearColor(WarmBronzeTrim));
             DrawBorderRect(new Rect(x + 2f, y + 2f, stripW - 4f, stripH - 4f), 1f, BurnishedGoldFiligree);
 
             float cursorX = x + 6f;
@@ -4138,48 +4250,164 @@ namespace ValheimTTT.UI
             Color prev = GUI.color;
             GUI.color = new Color(1f, 1f, 1f, alpha);
 
-            float w = Mathf.Min(760f, virtualWidth - 64f);
+            float w = Mathf.Min(720f, virtualWidth - 64f);
             bool hasCue = !string.IsNullOrEmpty(_bannerNewcomerCue);
-            float h = hasCue ? 158f : 132f;
-            Rect rect = new Rect((virtualWidth - w) * 0.5f, virtualHeight * 0.22f, w, h);
-            if (_bgTex != null)
-            {
-                GUI.DrawTexture(rect, _bgTex);
-            }
-            if (_oakInsetTex != null)
-            {
-                GUI.DrawTexture(new Rect(rect.x + 4f, rect.y + 4f, rect.width - 8f, rect.height - 8f), _oakInsetTex);
-            }
-            DrawBorderRect(
-                new Rect(rect.x + 4f, rect.y + 4f, rect.width - 8f, rect.height - 8f),
-                1f,
-                new Color(TttObsidianOakTheme.BronzeBorder.r, TttObsidianOakTheme.BronzeBorder.g, TttObsidianOakTheme.BronzeBorder.b, alpha));
-            Color outerGold = TttObsidianOakTheme.OuterGoldBorder;
-            DrawBorderRect(rect, 2f, new Color(outerGold.r, outerGold.g, outerGold.b, alpha));
+            float h = hasCue ? 168f : 142f;
+            Rect rect = new Rect((virtualWidth - w) * 0.5f, virtualHeight * 0.21f, w, h);
 
-            GUILayout.BeginArea(new Rect(rect.x + 12f, rect.y + 10f, rect.width - 24f, rect.height - 20f));
+            Color roleAccent = ResolveRoleTrimColor(isDead: false, _bannerRole);
+            Color bronzeLinear = ToImGuiLinearColor(RolePlaqueBronzeFrameColor);
+            Color charredOakLinear = ToImGuiLinearColor(RolePlaqueCharredOakFillColor);
+            Color innerWellLinear = ToImGuiLinearColor(RolePlaqueInnerWellColor);
+            Color hairlineLinear = ToImGuiLinearColor(RolePlaqueInnerHairlineColor);
+            Color roleAccentLinear = ToImGuiLinearColor(roleAccent);
+            Color forgedGrooveLinear = ToImGuiLinearColor(DarkOakGroove);
+            Color rivetSpecLinear = ToImGuiLinearColor(TttObsidianOakTheme.OuterGoldBorder);
+
+            if (_whiteTex != null)
+            {
+                // Soft outer forged drop-shadow halo
+                GUI.color = new Color(0f, 0f, 0f, 0.55f * alpha);
+                GUI.DrawTexture(new Rect(rect.x - 4f, rect.y - 3f, rect.width + 8f, rect.height + 8f), _whiteTex);
+
+                // Linear-corrected deep charred oak fill (zero washed-out taupe!)
+                GUI.color = new Color(charredOakLinear.r, charredOakLinear.g, charredOakLinear.b, charredOakLinear.a * alpha);
+                GUI.DrawTexture(rect, _whiteTex);
+
+                // Subtle recessed inner oak plank well
+                Rect wellRect = new Rect(rect.x + 8f, rect.y + 8f, rect.width - 16f, rect.height - 16f);
+                GUI.color = new Color(innerWellLinear.r, innerWellLinear.g, innerWellLinear.b, innerWellLinear.a * alpha);
+                GUI.DrawTexture(wellRect, _whiteTex);
+
+                // Dark carved groove between double warm-bronze frames
+                DrawBorderRect(
+                    new Rect(rect.x + 2.5f, rect.y + 2.5f, rect.width - 5f, rect.height - 5f),
+                    3f,
+                    new Color(forgedGrooveLinear.r, forgedGrooveLinear.g, forgedGrooveLinear.b, 0.96f * alpha));
+
+                // Double warm-bronze #C89B4C forged frame (outer 2.5px + inner 1.5px)
+                DrawBorderRect(
+                    rect,
+                    2.5f,
+                    new Color(bronzeLinear.r, bronzeLinear.g, bronzeLinear.b, bronzeLinear.a * alpha));
+                DrawBorderRect(
+                    new Rect(rect.x + 5.5f, rect.y + 5.5f, rect.width - 11f, rect.height - 11f),
+                    1.5f,
+                    new Color(bronzeLinear.r, bronzeLinear.g, bronzeLinear.b, 0.88f * alpha));
+
+                // Subtle inner hairline
+                DrawBorderRect(
+                    new Rect(rect.x + 10f, rect.y + 10f, rect.width - 20f, rect.height - 20f),
+                    1f,
+                    new Color(hairlineLinear.r, hairlineLinear.g, hairlineLinear.b, hairlineLinear.a * alpha));
+
+                // 4 Forged Bronze Corner Rivet Accents
+                float rInset = 9.5f;
+                DrawPlaqueCornerRivet(rect.x + rInset, rect.y + rInset, alpha, forgedGrooveLinear, bronzeLinear, rivetSpecLinear);
+                DrawPlaqueCornerRivet(rect.xMax - rInset, rect.y + rInset, alpha, forgedGrooveLinear, bronzeLinear, rivetSpecLinear);
+                DrawPlaqueCornerRivet(rect.x + rInset, rect.yMax - rInset, alpha, forgedGrooveLinear, bronzeLinear, rivetSpecLinear);
+                DrawPlaqueCornerRivet(rect.xMax - rInset, rect.yMax - rInset, alpha, forgedGrooveLinear, bronzeLinear, rivetSpecLinear);
+
+                // Proud Role Crest Medallion Badge centered on the top plaque rim
+                const float badgeSize = 42f;
+                Rect badgeRect = new Rect(
+                    rect.x + (rect.width - badgeSize) * 0.5f,
+                    rect.y - badgeSize * 0.42f,
+                    badgeSize,
+                    badgeSize);
+                GUI.color = new Color(0f, 0f, 0f, 0.62f * alpha);
+                GUI.DrawTexture(new Rect(badgeRect.x - 2f, badgeRect.y - 1f, badgeSize + 4f, badgeSize + 4f), _whiteTex);
+                GUI.color = new Color(charredOakLinear.r, charredOakLinear.g, charredOakLinear.b, 0.99f * alpha);
+                GUI.DrawTexture(badgeRect, _whiteTex);
+                DrawBorderRect(badgeRect, 2f, new Color(bronzeLinear.r, bronzeLinear.g, bronzeLinear.b, alpha));
+                DrawBorderRect(
+                    new Rect(badgeRect.x + 3f, badgeRect.y + 3f, badgeSize - 6f, badgeSize - 6f),
+                    1f,
+                    new Color(roleAccentLinear.r, roleAccentLinear.g, roleAccentLinear.b, 0.92f * alpha));
+
+                string crestIconId = ResolveRoleCrestIconId(isDead: false, _bannerRole, _roundState.ActiveMode);
+                Texture2D? crestTex = TttIconAtlas.TryGetItemTexture(crestIconId);
+                if (crestTex != null)
+                {
+                    const float iconSz = 26f;
+                    float ix = badgeRect.x + (badgeSize - iconSz) * 0.5f;
+                    float iy = badgeRect.y + (badgeSize - iconSz) * 0.5f;
+                    GUI.color = new Color(0.03f, 0.02f, 0.015f, 0.78f * alpha);
+                    GUI.DrawTexture(new Rect(ix + 1f, iy + 1.5f, iconSz, iconSz), crestTex, ScaleMode.ScaleToFit, alphaBlend: true);
+                    GUI.color = new Color(1f, 1f, 1f, alpha);
+                    GUI.DrawTexture(new Rect(ix, iy, iconSz, iconSz), crestTex, ScaleMode.ScaleToFit, alphaBlend: true);
+                }
+                else if (_crestGlyphStyle != null)
+                {
+                    string shortTag = ResolveRoleCrestShortTag(isDead: false, _bannerRole, _roundState.ActiveMode);
+                    GUI.color = new Color(roleAccent.r, roleAccent.g, roleAccent.b, alpha);
+                    GUI.Label(badgeRect, shortTag, _crestGlyphStyle);
+                }
+            }
+
+            GUI.color = new Color(1f, 1f, 1f, alpha);
+            float innerX = rect.x + 22f;
+            float innerW = rect.width - 44f;
+            float curY = rect.y + 27f;
 
             string title = FormatRoleBannerTitle(_bannerRole, _roundState.ActiveMode);
+            Rect titleRect = new Rect(innerX, curY, innerW, 38f);
+            DrawDropShadowedBannerText(
+                titleRect,
+                title,
+                _bannerTitleStyle,
+                _bannerTitleShadowStyle,
+                drawGoldRule: true,
+                ruleColor: new Color(roleAccentLinear.r, roleAccentLinear.g, roleAccentLinear.b, 0.85f));
+            curY += 44f;
 
-            GUILayout.Label(title, _bannerTitleStyle);
             if (!string.IsNullOrEmpty(_bannerSubtitle))
             {
-                GUILayout.Label(_bannerSubtitle, _bannerSubStyle);
+                Rect subRect = new Rect(innerX, curY, innerW, 24f);
+                DrawDropShadowedBannerText(subRect, _bannerSubtitle, _bannerSubStyle, _bannerSubShadowStyle);
+                curY += 27f;
             }
 
             if (hasCue)
             {
-                GUILayout.Space(2f);
-                GUILayout.Label(_bannerNewcomerCue, _bannerCueStyle ?? _bannerSubStyle);
+                Rect cueRect = new Rect(innerX, curY, innerW, 22f);
+                GUI.Label(cueRect, _bannerNewcomerCue, _bannerCueStyle ?? _bannerSubStyle);
+                curY += 25f;
             }
 
             if (!string.IsNullOrEmpty(_bannerHotkeys))
             {
-                GUILayout.Space(4f);
-                GUILayout.Label(_bannerHotkeys, _bannerSubStyle);
+                Rect hotkeyRect = new Rect(innerX, curY + 2f, innerW, 24f);
+                DrawDropShadowedBannerText(
+                    hotkeyRect,
+                    _bannerHotkeys,
+                    _bannerHotkeyStyle ?? _bannerSubStyle,
+                    _bannerHotkeyShadowStyle ?? _bannerSubShadowStyle);
             }
 
-            GUILayout.EndArea();
+            GUI.color = prev;
+        }
+
+        private void DrawPlaqueCornerRivet(
+            float cx,
+            float cy,
+            float alpha,
+            Color ringDark,
+            Color bronzeCap,
+            Color goldGlint)
+        {
+            if (_whiteTex == null)
+            {
+                return;
+            }
+
+            Color prev = GUI.color;
+            GUI.color = new Color(ringDark.r, ringDark.g, ringDark.b, 0.96f * alpha);
+            GUI.DrawTexture(new Rect(cx - 3.5f, cy - 3.5f, 7f, 7f), _whiteTex);
+            GUI.color = new Color(bronzeCap.r, bronzeCap.g, bronzeCap.b, 0.98f * alpha);
+            GUI.DrawTexture(new Rect(cx - 2.5f, cy - 2.5f, 5f, 5f), _whiteTex);
+            GUI.color = new Color(goldGlint.r, goldGlint.g, goldGlint.b, 0.85f * alpha);
+            GUI.DrawTexture(new Rect(cx - 2f, cy - 2f, 2f, 2f), _whiteTex);
             GUI.color = prev;
         }
 
@@ -4225,7 +4453,7 @@ namespace ValheimTTT.UI
             {
                 TttRole.Innocent => "<color=#4CFF4C>YOU ARE INNOCENT</color>",
                 TttRole.Detective => "<color=#3B9EFF>YOU ARE A DETECTIVE</color>",
-                TttRole.Traitor => "<color=#FF3333>YOU ARE A TRAITOR</color>",
+                TttRole.Traitor => "<color=#FF645C>YOU ARE A TRAITOR</color>",
                 TttRole.Jester => "<color=#FF66CC>YOU ARE THE JESTER</color>",
                 TttRole.Glitch => "<color=#FFA64D>YOU ARE THE GLITCH</color>",
                 TttRole.Phantom => "<color=#9B7BFF>YOU ARE THE PHANTOM</color>",
@@ -4589,7 +4817,7 @@ namespace ValheimTTT.UI
             GUI.Label(r, text, _markerStyle);
         }
 
-        private static string FormatRoleBadge(bool isDead, TttRole role, TttGameMode mode)
+        internal static string FormatRoleBadge(bool isDead, TttRole role, TttGameMode mode)
         {
             if (isDead)
             {
@@ -4610,7 +4838,7 @@ namespace ValheimTTT.UI
             {
                 return role switch
                 {
-                    TttRole.Traitor => "<color=#FF4444>MURDERER</color>",
+                    TttRole.Traitor => "<color=#FF645C>MURDERER</color>",
                     TttRole.Detective => "<color=#3B9EFF>LAWBRINGER</color>",
                     TttRole.Innocent => "<color=#4CFF4C>BYSTANDER</color>",
                     _ => "<color=#FFD24C>PREPARING</color>"
@@ -4631,7 +4859,7 @@ namespace ValheimTTT.UI
             {
                 TttRole.Innocent => "<color=#4CFF4C>INNOCENT</color>",
                 TttRole.Detective => "<color=#3B9EFF>DETECTIVE</color>",
-                TttRole.Traitor => "<color=#FF3333>TRAITOR</color>",
+                TttRole.Traitor => "<color=#FF645C>TRAITOR</color>",
                 TttRole.Jester => "<color=#FF66CC>JESTER</color>",
                 TttRole.Glitch => "<color=#FFA64D>GLITCH</color>",
                 TttRole.Phantom => "<color=#9B7BFF>PHANTOM</color>",

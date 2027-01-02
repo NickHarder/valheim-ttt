@@ -1,7 +1,10 @@
 using System;
 using System.Collections.Generic;
+using System.IO;
 using System.Linq;
 using System.Reflection;
+using Mono.Cecil;
+using Mono.Cecil.Cil;
 using ValheimTTT.Arena;
 using ValheimTTT.Core;
 using ValheimTTT.Server;
@@ -224,14 +227,50 @@ namespace ValheimTTT.Tests
         }
 
         [Fact]
-        public void TacticalRadar_FillsOuterCornersWithOpaqueObsidianOakMask_AndObsidianOakThemeMatchesSpec()
+        public void TacticalRadar_FillsOuterCornersWithTransparentCircularMask_AndSuppressesWindMarkerAndSquareBackdrop()
         {
-            UnityEngine.Color32 expectedMask = new UnityEngine.Color32(14, 10, 7, 252);
+            UnityEngine.Color32 expectedMask = new UnityEngine.Color32(0, 0, 0, 0);
             Assert.Equal(expectedMask, TttTacticalRadar.OuterCornerMaskColor);
             Assert.Equal(expectedMask, TttTacticalRadar.SampleBackgroundTemplatePixel(0, 0));
             Assert.Equal(expectedMask, TttTacticalRadar.SampleBackgroundTemplatePixel(127, 0));
             Assert.Equal(expectedMask, TttTacticalRadar.SampleBackgroundTemplatePixel(0, 127));
             Assert.Equal(expectedMask, TttTacticalRadar.SampleBackgroundTemplatePixel(127, 127));
+
+            // Multi-ring hammered-bronze bezel & cardinal gold rune ticks (N/E/S/W) are opaque on the circular rim
+            UnityEngine.Color32 northTick = TttTacticalRadar.SampleBackgroundTemplatePixel(64, 123);
+            UnityEngine.Color32 eastTick = TttTacticalRadar.SampleBackgroundTemplatePixel(123, 64);
+            UnityEngine.Color32 southTick = TttTacticalRadar.SampleBackgroundTemplatePixel(64, 4);
+            UnityEngine.Color32 westTick = TttTacticalRadar.SampleBackgroundTemplatePixel(4, 64);
+            Assert.Equal(255, northTick.a);
+            Assert.Equal(255, eastTick.a);
+            Assert.Equal(255, southTick.a);
+            Assert.Equal(255, westTick.a);
+            Assert.True(northTick.r > 220 && northTick.g > 190, "North cardinal tick should be bright Norse gold.");
+
+            // Static Mono.Cecil audit: m_windMarker and m_mapSmall suppression + m_windMarker restoration
+            string modPath = LocateValheimTttDllForUiTests();
+            using (var modAssembly = AssemblyDefinition.ReadAssembly(modPath, new ReaderParameters { ReadSymbols = false }))
+            {
+                TypeDefinition? radarType = modAssembly.MainModule.Types
+                    .FirstOrDefault(t => string.Equals(t.FullName, "ValheimTTT.UI.TttTacticalRadar", StringComparison.Ordinal));
+                Assert.NotNull(radarType);
+
+                MethodDefinition? suppressMethod = radarType!.Methods.FirstOrDefault(m =>
+                    string.Equals(m.Name, "SuppressSmallBiomeText", StringComparison.Ordinal));
+                MethodDefinition? restoreMethod = radarType.Methods.FirstOrDefault(m =>
+                    string.Equals(m.Name, "RestoreOriginalMap", StringComparison.Ordinal));
+                Assert.NotNull(suppressMethod);
+                Assert.NotNull(restoreMethod);
+
+                Assert.True(MethodLoadsFieldForUiTests(suppressMethod!, "Minimap", "m_windMarker"),
+                    "TttTacticalRadar must hide Minimap.m_windMarker while swapped.");
+                Assert.True(MethodLoadsFieldForUiTests(suppressMethod!, "Minimap", "m_mapSmall"),
+                    "TttTacticalRadar must disable square background Images under Minimap.m_mapSmall while swapped.");
+                Assert.True(MethodLoadsFieldForUiTests(suppressMethod!, "Minimap", "m_smallRoot"),
+                    "TttTacticalRadar must also disable square background Images under Minimap.m_smallRoot while swapped.");
+                Assert.True(MethodLoadsFieldForUiTests(restoreMethod!, "Minimap", "m_windMarker"),
+                    "TttTacticalRadar.RestoreOriginalMap must restore Minimap.m_windMarker.");
+            }
 
             Assert.Equal(0.985f, TttObsidianOakTheme.PanelBackground.a, precision: 3);
             Assert.Equal("#0D0906", TttObsidianOakTheme.PanelHex);
@@ -244,6 +283,65 @@ namespace ValheimTTT.Tests
             Assert.Equal("#1B733E", TttObsidianOakTheme.PineEmeraldHex);
             Assert.Equal("#962424", TttObsidianOakTheme.BloodCrimsonHex);
             Assert.Equal("#14110E", TttObsidianOakTheme.DisabledDarkHex);
+        }
+
+        private static bool MethodLoadsFieldForUiTests(MethodDefinition method, string declaringTypeName, string fieldName)
+        {
+            if (!method.HasBody)
+            {
+                return false;
+            }
+
+            foreach (Instruction instr in method.Body.Instructions)
+            {
+                if ((instr.OpCode == OpCodes.Ldfld || instr.OpCode == OpCodes.Ldsfld) &&
+                    instr.Operand is FieldReference fr &&
+                    string.Equals(fr.DeclaringType?.Name, declaringTypeName, StringComparison.Ordinal) &&
+                    string.Equals(fr.Name, fieldName, StringComparison.Ordinal))
+                {
+                    return true;
+                }
+            }
+
+            return false;
+        }
+
+        private static string LocateValheimTttDllForUiTests()
+        {
+            string[] starts = { AppContext.BaseDirectory, Directory.GetCurrentDirectory() };
+            string? repoRoot = null;
+            foreach (string start in starts)
+            {
+                var dir = new DirectoryInfo(start);
+                while (dir != null)
+                {
+                    if (File.Exists(Path.Combine(dir.FullName, "ValheimTTT.sln")))
+                    {
+                        repoRoot = dir.FullName;
+                        break;
+                    }
+
+                    dir = dir.Parent;
+                }
+
+                if (repoRoot != null)
+                {
+                    break;
+                }
+            }
+
+            Assert.NotNull(repoRoot);
+            string releaseDll = Path.Combine(repoRoot!, "src", "ValheimTTT", "bin", "Release", "net48", "ValheimTTT.dll");
+            string debugDll = Path.Combine(repoRoot!, "src", "ValheimTTT", "bin", "Debug", "net48", "ValheimTTT.dll");
+            bool runningDebug = AppContext.BaseDirectory.Contains(
+                $"{Path.DirectorySeparatorChar}Debug{Path.DirectorySeparatorChar}",
+                StringComparison.OrdinalIgnoreCase);
+
+            string? modPath = runningDebug
+                ? (File.Exists(debugDll) ? debugDll : File.Exists(releaseDll) ? releaseDll : null)
+                : (File.Exists(releaseDll) ? releaseDll : File.Exists(debugDll) ? debugDll : null);
+            Assert.True(modPath != null && File.Exists(modPath), "Built ValheimTTT.dll not found.");
+            return modPath!;
         }
 
         [Fact]
@@ -323,9 +421,67 @@ namespace ValheimTTT.Tests
                 }
             }
 
-            // Corner pillars seal all 4 courtyard corners across Y={0,2,4}
-            Assert.Equal(12, sanitized.Count(p =>
+            // Corner pillars (4x3=12) + recessed stone pilaster buttresses (11x3=33) across Y={0,2,4}
+            Assert.Equal(45, sanitized.Count(p =>
                 InHall(p) && string.Equals(p.Prefab, "stone_pillar", StringComparison.OrdinalIgnoreCase)));
+            Assert.Contains(sanitized, p =>
+                string.Equals(p.Prefab, "stone_pillar", StringComparison.OrdinalIgnoreCase) &&
+                Math.Abs(p.PosX + 10.55f) < 0.01f && Math.Abs(p.PosZ + 33.0f) < 0.01f);
+            Assert.Contains(sanitized, p =>
+                string.Equals(p.Prefab, "stone_pillar", StringComparison.OrdinalIgnoreCase) &&
+                Math.Abs(p.PosX - 10.55f) < 0.01f && Math.Abs(p.PosZ + 25.0f) < 0.01f);
+            Assert.Contains(sanitized, p =>
+                string.Equals(p.Prefab, "stone_pillar", StringComparison.OrdinalIgnoreCase) &&
+                Math.Abs(p.PosZ + 36.55f) < 0.01f);
+            Assert.Contains(sanitized, p =>
+                string.Equals(p.Prefab, "stone_pillar", StringComparison.OrdinalIgnoreCase) &&
+                Math.Abs(p.PosZ + 21.45f) < 0.01f);
+
+            // Authentic Norse war banners (crimson piece_banner01 & blue piece_banner02) mounted inward at Y=3.2..3.6
+            var banners = sanitized.Where(p =>
+                InHall(p) &&
+                (string.Equals(p.Prefab, "piece_banner01", StringComparison.OrdinalIgnoreCase) ||
+                 string.Equals(p.Prefab, "piece_banner02", StringComparison.OrdinalIgnoreCase))).ToList();
+            Assert.True(banners.Count >= 12);
+            Assert.Contains(banners, b => string.Equals(b.Prefab, "piece_banner01", StringComparison.OrdinalIgnoreCase));
+            Assert.Contains(banners, b => string.Equals(b.Prefab, "piece_banner02", StringComparison.OrdinalIgnoreCase));
+            Assert.All(banners, b => Assert.InRange(b.PosY, 3.2f, 3.6f));
+
+            // Perimeter corner barrel clusters & darkwood_arch framing over the west astrolabe alcove
+            var barrels = sanitized.Where(p =>
+                InHall(p) && string.Equals(p.Prefab, "piece_chest_barrel", StringComparison.OrdinalIgnoreCase)).ToList();
+            Assert.True(barrels.Count >= 8);
+            Assert.All(barrels, b =>
+            {
+                Assert.Equal(0.5f, b.PosY, precision: 2);
+                Assert.True(Math.Abs(b.PosX) >= 8.0f, "Barrels must hug courtyard perimeter, keeping center sightlines open.");
+            });
+
+            Assert.True(sanitized.Count(p =>
+                InHall(p) && string.Equals(p.Prefab, "darkwood_arch", StringComparison.OrdinalIgnoreCase) &&
+                Math.Abs(p.PosX + 10.85f) < 0.05f &&
+                Math.Abs(p.PosY - 3.10f) < 0.05f) >= 2);
+
+            // Role-reveal banner suppresses distant world-space & trap markers while active,
+            // and bottom-left card outer bronze border harmonizes with #C89B4C.
+            Assert.True(TttHudOverlay.ShouldSuppressWorldMarkersDuringRoleRevealCore(TttRole.Traitor, 10.0f, 14.5f));
+            Assert.False(TttHudOverlay.ShouldSuppressWorldMarkersDuringRoleRevealCore(TttRole.Traitor, 15.0f, 14.5f));
+            Assert.False(TttHudOverlay.ShouldSuppressWorldMarkersDuringRoleRevealCore(TttRole.None, 10.0f, 14.5f));
+            Assert.Equal(200f / 255f, TttHudOverlay.StatusCardOuterBronzeColor.r, precision: 3);
+            Assert.Equal(155f / 255f, TttHudOverlay.StatusCardOuterBronzeColor.g, precision: 3);
+            Assert.Equal(76f / 255f, TttHudOverlay.StatusCardOuterBronzeColor.b, precision: 3);
+
+            // Keep all courtyard spawn points clear of new floor-level barrels/pilasters
+            var courtyardSpawns = new[] { (-6f, -30f), (6f, -30f), (-8f, -28f), (8f, -28f) };
+            foreach (var (sx, sz) in courtyardSpawns)
+            {
+                Assert.DoesNotContain(barrels, b =>
+                {
+                    float dx = b.PosX - sx;
+                    float dz = b.PosZ - sz;
+                    return (dx * dx + dz * dz) < 2.25f;
+                });
+            }
 
             // Crenellated battlements crown the Y=4 stone walls at Y=5.45
             Assert.True(sanitized.Count(p =>

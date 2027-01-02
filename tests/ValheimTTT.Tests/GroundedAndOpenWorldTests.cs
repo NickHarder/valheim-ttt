@@ -809,16 +809,17 @@ namespace ValheimTTT.Tests
 
             string traitorCue = TttHudOverlay.FormatNewcomerRoleCue(TttRole.Traitor);
             Assert.Contains("TRAITOR", traitorCue);
-            Assert.Contains("[M]", traitorCue);
+            Assert.Contains("[M] Armory", traitorCue);
             Assert.Contains("[B]", traitorCue);
             Assert.Contains("sabotage", traitorCue, StringComparison.OrdinalIgnoreCase);
+            Assert.DoesNotContain("village", traitorCue, StringComparison.OrdinalIgnoreCase);
             Assert.DoesNotContain("/ttt_fog", traitorCue);
             Assert.DoesNotContain("Eliminate all Innocents", traitorCue);
 
             string detectiveCue = TttHudOverlay.FormatNewcomerRoleCue(TttRole.Detective);
             Assert.Contains("DETECTIVE", detectiveCue);
             Assert.Contains("[E]", detectiveCue);
-            Assert.Contains("[M]", detectiveCue);
+            Assert.Contains("[M] Armory", detectiveCue);
             Assert.Contains("[Z]", detectiveCue);
 
             string innocentCue = TttHudOverlay.FormatNewcomerRoleCue(TttRole.Innocent);
@@ -832,11 +833,29 @@ namespace ValheimTTT.Tests
 
             string jackalCue = TttHudOverlay.FormatNewcomerRoleCue(TttRole.Jackal);
             Assert.Contains("JACKAL", jackalCue);
-            Assert.Contains("[M]", jackalCue);
+            Assert.Contains("[M] Armory", jackalCue);
 
             string spectatorCue = TttHudOverlay.FormatNewcomerRoleCue(TttRole.None);
             Assert.Contains("SPECTATOR", spectatorCue);
             Assert.Contains("[F1]", spectatorCue);
+
+            // Round 9 Heraldic Role Plaque & unified [M] Armory copy checks
+            Assert.False(TttHudOverlay.ShouldShowNewcomerCue(TttRole.Traitor, TttGameMode.ClassicTtt));
+            Assert.Equal(
+                "You are the lone Traitor — strike from the shadows and leave no witnesses.",
+                TttHudOverlay.BuildRoleBannerSubtitle(TttRole.Traitor, hasGlitchWarning: false, TttGameMode.ClassicTtt));
+            Assert.Equal(
+                "[M] Armory  |  [B] Disguiser  |  [Y] Team Radio  |  [Z] Callouts  |  [F1] Guide",
+                TttTextSanitizer.StripRichTextTags(
+                    TttHudOverlay.BuildRoleBannerHotkeys(TttRole.Traitor, TttGameMode.ClassicTtt)));
+            Assert.Contains("#FF645C", TttHudOverlay.FormatRoleBadge(isDead: false, TttRole.Traitor, TttGameMode.ClassicTtt));
+            Assert.InRange(
+                TttHudOverlay.SrgbChannelToImGuiLinear(TttHudOverlay.RolePlaqueCharredOakFillColor.r),
+                0.004f,
+                0.015f);
+            Assert.Equal(200f / 255f, TttHudOverlay.RolePlaqueBronzeFrameColor.r, precision: 3);
+            Assert.Equal(155f / 255f, TttHudOverlay.RolePlaqueBronzeFrameColor.g, precision: 3);
+            Assert.Equal(76f / 255f, TttHudOverlay.RolePlaqueBronzeFrameColor.b, precision: 3);
         }
 
         [Fact]

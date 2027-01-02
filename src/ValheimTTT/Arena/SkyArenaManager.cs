@@ -212,6 +212,11 @@ namespace ValheimTTT.Arena
 
         private const float Rot90Y = 0.70710677f;
         private const float Rot90W = 0.70710677f;
+        private const float RotNeg90Y = -0.70710677f;
+        private const float Rot180Y = 1.0f;
+        private const float Rot180W = 0.0f;
+        private const float Rot45Y = 0.38268343f;
+        private const float Rot45W = 0.92387953f;
 
         private static readonly float[] SideWallZCoords = { -35f, -31f, -27f, -23f };
         private static readonly float[] WallCourseYCoords = { 0f, 2f, 4f };
@@ -224,6 +229,71 @@ namespace ValheimTTT.Arena
             ( 10.75f, -36.75f),
             (-10.75f, -21.25f),
             ( 10.75f, -21.25f)
+        };
+        // Recessed stone pilaster buttresses along West/East walls (X=±10.55 every 8m) and South/North walls (Z=-36.55/-21.45)
+        private static readonly (float X, float Z)[] PilasterButtressCoords =
+        {
+            (-10.55f, -33.0f),
+            (-10.55f, -25.0f),
+            ( 10.55f, -33.0f),
+            ( 10.55f, -25.0f),
+            ( -6.0f,  -36.55f),
+            (  0.0f,  -36.55f),
+            (  6.0f,  -36.55f),
+            ( -6.0f,  -21.45f),
+            ( -2.2f,  -21.45f),
+            (  2.2f,  -21.45f),
+            (  6.0f,  -21.45f)
+        };
+        // Authentic Norse war banners (piece_banner01 crimson, piece_banner02 blue) oriented inward against the stone walls
+        private static readonly (string Prefab, float X, float Y, float Z, float RotY, float RotW)[] WarBannerPlacements =
+        {
+            // West inner stone wall (X=-10.38, facing East +X -> Rot90Y, Rot90W), flanking torches & astrolabe alcove (Z=-28)
+            ("piece_banner01", -10.38f, 3.4f, -35.0f, Rot90Y, Rot90W),
+            ("piece_banner02", -10.38f, 3.5f, -30.4f, Rot90Y, Rot90W),
+            ("piece_banner02", -10.38f, 3.5f, -26.2f, Rot90Y, Rot90W),
+            ("piece_banner01", -10.38f, 3.4f, -23.1f, Rot90Y, Rot90W),
+            // East inner stone wall (X=+10.38, facing West -X -> RotNeg90Y, Rot90W)
+            ("piece_banner01",  10.38f, 3.4f, -35.0f, RotNeg90Y, Rot90W),
+            ("piece_banner02",  10.38f, 3.5f, -30.4f, RotNeg90Y, Rot90W),
+            ("piece_banner01",  10.38f, 3.5f, -28.0f, RotNeg90Y, Rot90W),
+            ("piece_banner02",  10.38f, 3.5f, -26.2f, RotNeg90Y, Rot90W),
+            ("piece_banner01",  10.38f, 3.4f, -23.1f, RotNeg90Y, Rot90W),
+            // South inner stone wall (Z=-36.38, facing North +Z -> 0, 1)
+            ("piece_banner01",  -8.4f,  3.4f, -36.38f, 0f, 1f),
+            ("piece_banner02",  -3.0f,  3.5f, -36.38f, 0f, 1f),
+            ("piece_banner02",   3.0f,  3.5f, -36.38f, 0f, 1f),
+            ("piece_banner01",   8.4f,  3.4f, -36.38f, 0f, 1f),
+            // North inner stone wall (Z=-21.62, facing South -Z -> Rot180Y, Rot180W)
+            ("piece_banner01",  -8.4f,  3.4f, -21.62f, Rot180Y, Rot180W),
+            ("piece_banner02",  -4.1f,  3.5f, -21.62f, Rot180Y, Rot180W),
+            ("piece_banner02",   4.1f,  3.5f, -21.62f, Rot180Y, Rot180W),
+            ("piece_banner01",   8.4f,  3.4f, -21.62f, Rot180Y, Rot180W)
+        };
+        // Perimeter Viking keep barrel clusters tucked cleanly into courtyard corners (Y=0.5 seated atop stone_floor_2x2,
+        // keeping all spawn points and center courtyard sightlines 100% open)
+        private static readonly (float X, float Y, float Z, float RotY, float RotW)[] CornerBarrelClusters =
+        {
+            // SW corner cluster
+            (-9.4f, 0.5f, -35.6f, 0f, 1f),
+            (-8.3f, 0.5f, -35.8f, Rot45Y, Rot45W),
+            (-9.6f, 0.5f, -34.5f, Rot90Y, Rot90W),
+            // SE corner cluster
+            ( 9.4f, 0.5f, -35.6f, 0f, 1f),
+            ( 8.3f, 0.5f, -35.8f, Rot45Y, Rot45W),
+            ( 9.6f, 0.5f, -34.5f, RotNeg90Y, Rot90W),
+            // NW corner cluster
+            (-9.4f, 0.5f, -22.4f, Rot90Y, Rot90W),
+            (-8.3f, 0.5f, -22.2f, Rot45Y, Rot45W),
+            // NE corner cluster
+            ( 9.4f, 0.5f, -22.4f, RotNeg90Y, Rot90W),
+            ( 8.3f, 0.5f, -22.2f, Rot45Y, Rot45W)
+        };
+        // Carved darkwood_arch framing over the West astrolabe alcove (X=-8.2, Z=-28.0) tucked flush into West wall X=-10.85
+        private static readonly (float X, float Y, float Z, float RotY, float RotW)[] AstrolabeAlcoveArches =
+        {
+            (-10.85f, 3.10f, -29.0f, Rot90Y, Rot90W),
+            (-10.85f, 3.10f, -27.0f, Rot90Y, Rot90W)
         };
 
         public static bool IsFjordKeep(string? arenaName)
@@ -328,6 +398,36 @@ namespace ValheimTTT.Arena
                 }
             }
 
+            // 4. Recessed stone pilaster buttresses breaking up bare stone wall expanses & framing the astrolabe and gate.
+            for (int pi = 0; pi < PilasterButtressCoords.Length; pi++)
+            {
+                (float px, float pz) = PilasterButtressCoords[pi];
+                for (int yi = 0; yi < WallCourseYCoords.Length; yi++)
+                {
+                    output.Add(CreateCourtyardPiece("stone_pillar", px, WallCourseYCoords[yi], pz, 0f, 1f));
+                }
+            }
+
+            // 5. Authentic Norse war banners (crimson & blue) hung along inner stone walls flanking torches & astrolabe.
+            for (int bi = 0; bi < WarBannerPlacements.Length; bi++)
+            {
+                var b = WarBannerPlacements[bi];
+                output.Add(CreateCourtyardPiece(b.Prefab, b.X, b.Y, b.Z, b.RotY, b.RotW, category: "Furniture"));
+            }
+
+            // 6. Perimeter Viking keep props: corner barrel clusters + carved darkwood_arch framing over the astrolabe alcove.
+            for (int ci = 0; ci < CornerBarrelClusters.Length; ci++)
+            {
+                var barrel = CornerBarrelClusters[ci];
+                output.Add(CreateCourtyardPiece("piece_chest_barrel", barrel.X, barrel.Y, barrel.Z, barrel.RotY, barrel.RotW, category: "Furniture"));
+            }
+
+            for (int ai = 0; ai < AstrolabeAlcoveArches.Length; ai++)
+            {
+                var arch = AstrolabeAlcoveArches[ai];
+                output.Add(CreateCourtyardPiece("darkwood_arch", arch.X, arch.Y, arch.Z, arch.RotY, arch.RotW, category: "Building"));
+            }
+
             return output;
         }
 
@@ -395,12 +495,19 @@ namespace ValheimTTT.Arena
             return false;
         }
 
-        private static BlueprintPieceDef CreateCourtyardPiece(string prefab, float x, float y, float z, float rotY, float rotW)
+        private static BlueprintPieceDef CreateCourtyardPiece(
+            string prefab,
+            float x,
+            float y,
+            float z,
+            float rotY,
+            float rotW,
+            string category = "Building")
         {
             return new BlueprintPieceDef
             {
                 Prefab = prefab,
-                Category = "Building",
+                Category = category,
                 PosX = x,
                 PosY = y,
                 PosZ = z,

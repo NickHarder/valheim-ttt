@@ -26,8 +26,15 @@ namespace ValheimTTT.UI
 
         private const float UpdateIntervalSec = 0.25f; // 4 Hz
         private const float RadarCenterCoord = 63.5f;
-        private const float RadarUsableRadiusPx = 58f;
-        private const float RadarOuterRadiusSq = 62.5f * 62.5f;
+        private const float RadarUsableRadiusPx = 56.5f;
+        private const float RadarInnerClipRadiusSq = 57.5f * 57.5f;
+        private const float RadarBezelInnerGrooveRadius = 57.5f;
+        private const float RadarBezelInnerGoldRadius = 58.4f;
+        private const float RadarBezelMainRadius = 59.5f;
+        private const float RadarBezelOuterDarkRadius = 61.6f;
+        private const float RadarBezelFeatherStartRadius = 62.4f;
+        private const float RadarOuterRadius = 63.4f;
+        private const float OpenWorldPieceScanRadiusMeters = 56f;
         private const int MaxTesters = 8;
         private const int MaxHearths = 16;
         private const int MaxWardPings = 16;
@@ -35,7 +42,7 @@ namespace ValheimTTT.UI
         private const float WardPingDurationSec = 6.0f;
         private const float CalloutPingDurationSec = 4.0f;
 
-        public static readonly Color32 OuterCornerMaskColor = new Color32(14, 10, 7, 252);
+        public static readonly Color32 OuterCornerMaskColor = new Color32(0, 0, 0, 0);
         // Dark charred-oak tactical radar legend strip palette (matches Valheim dark-oak UI & minimap bezel)
         public static readonly Color RadarLegendBackgroundColor = new Color(0.11f, 0.085f, 0.06f, 0.90f);
         public static readonly Color RadarLegendBorderColor = new Color(200f / 255f, 155f / 255f, 76f / 255f, 0.95f); // #C89B4C warm bronze
@@ -43,11 +50,16 @@ namespace ValheimTTT.UI
         public static readonly Color RadarLegendTextShadowColor = new Color(0.02f, 0.015f, 0.01f, 0.96f);
         public const int RadarLegendPrimaryFontSize = 11;
         public const int RadarLegendCompactFontSize = 10;
-        private static readonly Color32 BezelColor = new Color32(166, 124, 55, 255);
-        private static readonly Color32 BackgroundColor = new Color32(14, 20, 28, 228);
-        private static readonly Color32 RangeRingColor = new Color32(30, 44, 58, 228);
-        private static readonly Color32 CrosshairColor = new Color32(24, 34, 46, 228);
-        private static readonly Color32 NorthTickColor = new Color32(236, 212, 134, 255);
+        private static readonly Color32 BezelInnerGrooveColor = new Color32(24, 17, 11, 255);
+        private static readonly Color32 BezelInnerGoldLipColor = new Color32(218, 176, 92, 255);
+        private static readonly Color32 BezelColor = new Color32(174, 131, 60, 255);
+        private static readonly Color32 BezelOuterShadowColor = new Color32(58, 42, 22, 255);
+        private static readonly Color32 BackgroundColor = new Color32(14, 20, 28, 232);
+        private static readonly Color32 RangeRingColor = new Color32(30, 44, 58, 230);
+        private static readonly Color32 CrosshairColor = new Color32(24, 34, 46, 230);
+        private static readonly Color32 NorthTickColor = new Color32(248, 222, 132, 255);
+        private static readonly Color32 CardinalRuneTickColor = new Color32(226, 190, 102, 255);
+        private static readonly Color32 IntercardinalPipColor = new Color32(204, 162, 82, 255);
         private static readonly Color32 ArenaFootprintFloorColor = new Color32(42, 58, 76, 234);
         private static readonly Color32 ArenaFootprintWallColor = new Color32(88, 122, 156, 238);
         private static readonly Color32 DarkOutlineColor = new Color32(12, 14, 18, 242);
@@ -88,6 +100,17 @@ namespace ValheimTTT.UI
         private static readonly List<(Vector3 Position, float RemainingFuse)> C4Scratch =
             new List<(Vector3 Position, float RemainingFuse)>(8);
 
+        // Kept in a lazy nested class so net8.0 unit tests can load TttTacticalRadar constants
+        // without eagerly resolving assembly_valheim (Piece) or UnityEngine.UI (Image/Mask).
+        private static class RuntimeUnityUiCaches
+        {
+            public static readonly List<Piece> NearbyPieceScratch = new List<Piece>(256);
+            public static readonly List<(Image Img, bool WasEnabled)> SavedSmallMapBgImages =
+                new List<(Image Img, bool WasEnabled)>(8);
+            public static readonly List<(Mask MaskComp, bool WasShowGraphic)> SavedSmallMapMasks =
+                new List<(Mask MaskComp, bool WasShowGraphic)>(4);
+        }
+
         private static Texture2D? _radarTex;
         private static Texture? _originalSmallMapTex;
         private static Material? _originalSmallMapMat;
@@ -99,6 +122,9 @@ namespace ValheimTTT.UI
         private static bool _hasSavedPinRootSmallState;
         private static bool _savedPinNameRootSmallActive;
         private static bool _hasSavedPinNameRootSmallState;
+        private static bool _savedWindMarkerActive;
+        private static bool _hasSavedWindMarkerState;
+        private static bool _hasSavedSmallMapBgImages;
         private static bool _isSwapped;
         private static bool _eventsWired;
         private static float _accumSec;
@@ -260,8 +286,38 @@ namespace ValheimTTT.UI
                 {
                     Minimap.instance.m_pinNameRootSmall.gameObject.SetActive(_savedPinNameRootSmallActive);
                 }
+
+                if (Minimap.instance.m_windMarker != null && _hasSavedWindMarkerState)
+                {
+                    Minimap.instance.m_windMarker.gameObject.SetActive(_savedWindMarkerActive);
+                }
             }
 
+            if (!GUIManager.IsHeadless() && _hasSavedSmallMapBgImages)
+            {
+                var savedImgs = RuntimeUnityUiCaches.SavedSmallMapBgImages;
+                for (int i = 0; i < savedImgs.Count; i++)
+                {
+                    var entry = savedImgs[i];
+                    if (entry.Img != null)
+                    {
+                        entry.Img.enabled = entry.WasEnabled;
+                    }
+                }
+
+                var savedMasks = RuntimeUnityUiCaches.SavedSmallMapMasks;
+                for (int i = 0; i < savedMasks.Count; i++)
+                {
+                    var entry = savedMasks[i];
+                    if (entry.MaskComp != null)
+                    {
+                        entry.MaskComp.showMaskGraphic = entry.WasShowGraphic;
+                    }
+                }
+
+                savedImgs.Clear();
+                savedMasks.Clear();
+            }
             _isSwapped = false;
             _originalSmallMapTex = null;
             _originalSmallMapMat = null;
@@ -273,6 +329,9 @@ namespace ValheimTTT.UI
             _savedPinRootSmallActive = false;
             _hasSavedPinNameRootSmallState = false;
             _savedPinNameRootSmallActive = false;
+            _hasSavedWindMarkerState = false;
+            _savedWindMarkerActive = false;
+            _hasSavedSmallMapBgImages = false;
         }
 
         public static void Dispose()
@@ -352,6 +411,10 @@ namespace ValheimTTT.UI
             if (pkt.Phase == RoundPhase.Wait || pkt.Phase == RoundPhase.Prep || pkt.Phase == RoundPhase.Post)
             {
                 ClearRoundIntel();
+                if (pkt.Phase == RoundPhase.Prep)
+                {
+                    InvalidateArenaCache();
+                }
             }
         }
 
@@ -499,7 +562,7 @@ namespace ValheimTTT.UI
                 _radarTex = new Texture2D(RadarTextureSize, RadarTextureSize, TextureFormat.RGBA32, false)
                 {
                     name = "ValheimTTT_TacticalRadarTex",
-                    filterMode = FilterMode.Point,
+                    filterMode = FilterMode.Bilinear,
                     wrapMode = TextureWrapMode.Clamp
                 };
             }
@@ -596,6 +659,146 @@ namespace ValheimTTT.UI
                     pinNameRootGo.SetActive(false);
                 }
             }
+
+            if (minimap.m_windMarker != null)
+            {
+                GameObject windMarkerGo = minimap.m_windMarker.gameObject;
+                if (!_hasSavedWindMarkerState)
+                {
+                    _savedWindMarkerActive = windMarkerGo.activeSelf;
+                    _hasSavedWindMarkerState = true;
+                }
+
+                if (windMarkerGo.activeSelf)
+                {
+                    windMarkerGo.SetActive(false);
+                }
+            }
+
+            if (minimap.m_mapSmall != null || minimap.m_smallRoot != null)
+            {
+                var savedImgs = RuntimeUnityUiCaches.SavedSmallMapBgImages;
+                var savedMasks = RuntimeUnityUiCaches.SavedSmallMapMasks;
+                if (!_hasSavedSmallMapBgImages)
+                {
+                    savedImgs.Clear();
+                    savedMasks.Clear();
+                    GameObject? mapImageGo = minimap.m_mapImageSmall != null ? minimap.m_mapImageSmall.gameObject : null;
+
+                    SuppressSmallMapSquareBackgroundImages(minimap.m_mapSmall, mapImageGo, savedImgs, savedMasks);
+                    if (minimap.m_smallRoot != null && minimap.m_smallRoot != minimap.m_mapSmall)
+                    {
+                        SuppressSmallMapSquareBackgroundImages(minimap.m_smallRoot, mapImageGo, savedImgs, savedMasks);
+                    }
+
+                    _hasSavedSmallMapBgImages = true;
+                }
+                else
+                {
+                    for (int i = 0; i < savedImgs.Count; i++)
+                    {
+                        Image? img = savedImgs[i].Img;
+                        if (img != null && img.enabled)
+                        {
+                            img.enabled = false;
+                        }
+                    }
+
+                    for (int i = 0; i < savedMasks.Count; i++)
+                    {
+                        Mask? maskComp = savedMasks[i].MaskComp;
+                        if (maskComp != null && maskComp.showMaskGraphic)
+                        {
+                            maskComp.showMaskGraphic = false;
+                        }
+                    }
+                }
+            }
+        }
+
+        private static void SuppressSmallMapSquareBackgroundImages(
+            GameObject? root,
+            GameObject? mapImageGo,
+            List<(Image Img, bool WasEnabled)> savedImgs,
+            List<(Mask MaskComp, bool WasShowGraphic)> savedMasks)
+        {
+            if (root == null)
+            {
+                return;
+            }
+
+            Mask[] smallMasks = root.GetComponentsInChildren<Mask>(true);
+            if (smallMasks != null)
+            {
+                for (int i = 0; i < smallMasks.Length; i++)
+                {
+                    Mask? maskComp = smallMasks[i];
+                    if (maskComp == null)
+                    {
+                        continue;
+                    }
+
+                    bool alreadySavedMask = false;
+                    for (int j = 0; j < savedMasks.Count; j++)
+                    {
+                        if (savedMasks[j].MaskComp == maskComp)
+                        {
+                            alreadySavedMask = true;
+                            break;
+                        }
+                    }
+
+                    if (!alreadySavedMask && maskComp.showMaskGraphic)
+                    {
+                        savedMasks.Add((maskComp, true));
+                        maskComp.showMaskGraphic = false;
+                    }
+                }
+            }
+
+            Image[] smallImages = root.GetComponentsInChildren<Image>(true);
+            if (smallImages != null)
+            {
+                for (int i = 0; i < smallImages.Length; i++)
+                {
+                    Image? img = smallImages[i];
+                    if (img == null)
+                    {
+                        continue;
+                    }
+
+                    if (mapImageGo != null && img.gameObject == mapImageGo)
+                    {
+                        continue;
+                    }
+
+                    if (img.GetComponent<Mask>() != null || img.GetComponent<RectMask2D>() != null)
+                    {
+                        continue;
+                    }
+
+                    bool alreadySavedImg = false;
+                    for (int j = 0; j < savedImgs.Count; j++)
+                    {
+                        if (savedImgs[j].Img == img)
+                        {
+                            alreadySavedImg = true;
+                            break;
+                        }
+                    }
+
+                    if (alreadySavedImg)
+                    {
+                        continue;
+                    }
+
+                    savedImgs.Add((img, img.enabled));
+                    if (img.enabled)
+                    {
+                        img.enabled = false;
+                    }
+                }
+            }
         }
 
         [HarmonyPatch(typeof(Minimap), nameof(Minimap.CenterMap))]
@@ -661,13 +864,48 @@ namespace ValheimTTT.UI
             if (activeDef == null)
             {
                 _cachedHalfSpanMeters = DefaultRadarHalfSpanMeters;
+                RasterizeNearbyWorldPiecesOnce(centerPos, OpenWorldPieceScanRadiusMeters, _cachedHalfSpanMeters);
+                _hasArenaBackgroundCache = true;
+                return;
+            }
+
+            List<BlueprintPieceDef> pieces = activeDef.Pieces;
+            List<TesterEntityDef> testers = activeDef.Testers;
+
+            if (pieces.Count == 0)
+            {
+                // Open-World Real Village (zero sky blueprint pieces): scan nearby world Piece structures ONCE
+                // at round start (<= 56m from arenaCenter, zero per-frame cost!) and rasterize village footprints.
+                float openWorldSpan = arenaMgr.ActiveBoundaryRadius > 10f
+                    ? Mathf.Clamp(arenaMgr.ActiveBoundaryRadius, 46f, 60f)
+                    : OpenWorldPieceScanRadiusMeters;
+                _cachedHalfSpanMeters = openWorldSpan;
+
+                RasterizeNearbyWorldPiecesOnce(centerPos, OpenWorldPieceScanRadiusMeters, _cachedHalfSpanMeters);
+
+                if (arenaMgr.IsOpenWorldActive && arenaMgr.PrimaryBloodOathShrinePos.HasValue)
+                {
+                    CachedTesterPositions[_cachedTesterCount++] = arenaMgr.PrimaryBloodOathShrinePos.Value;
+                }
+                else
+                {
+                    int openTesterCount = Math.Min(testers.Count, MaxTesters);
+                    for (int i = 0; i < openTesterCount; i++)
+                    {
+                        TesterEntityDef t = testers[i];
+                        CachedTesterPositions[_cachedTesterCount++] = new Vector3(
+                            centerPos.x + t.X,
+                            centerPos.y + t.Y,
+                            centerPos.z + t.Z);
+                    }
+                }
+
                 _hasArenaBackgroundCache = true;
                 return;
             }
 
             // Compute arena horizontal half-span from pieces & testers so the full arena fits comfortably inside the radar.
             float maxAbsCoord = 28f;
-            List<BlueprintPieceDef> pieces = activeDef.Pieces;
             for (int i = 0; i < pieces.Count; i++)
             {
                 BlueprintPieceDef piece = pieces[i];
@@ -677,7 +915,6 @@ namespace ValheimTTT.UI
                 if (absZ > maxAbsCoord) maxAbsCoord = absZ;
             }
 
-            List<TesterEntityDef> testers = activeDef.Testers;
             for (int i = 0; i < testers.Count; i++)
             {
                 TesterEntityDef t = testers[i];
@@ -932,11 +1169,98 @@ namespace ValheimTTT.UI
             _radarTex.Apply(false, false);
         }
 
+        private static void RasterizeNearbyWorldPiecesOnce(Vector3 centerPos, float scanRadiusMeters, float halfSpanMeters)
+        {
+            if (GUIManager.IsHeadless())
+            {
+                return;
+            }
+
+            List<Piece> pieceScratch = RuntimeUnityUiCaches.NearbyPieceScratch;
+            pieceScratch.Clear();
+            try
+            {
+                Piece.GetAllPiecesInRadius(centerPos, scanRadiusMeters, pieceScratch);
+                if (pieceScratch.Count == 0)
+                {
+                    return;
+                }
+
+                float radiusSq = scanRadiusMeters * scanRadiusMeters;
+                for (int pass = 0; pass < 2; pass++)
+                {
+                    for (int i = 0; i < pieceScratch.Count; i++)
+                    {
+                        Piece? piece = pieceScratch[i];
+                        if (piece == null)
+                        {
+                            continue;
+                        }
+
+                        Vector3 pos = piece.transform.position;
+                        float dx = pos.x - centerPos.x;
+                        float dz = pos.z - centerPos.z;
+                        if (dx * dx + dz * dz > radiusSq)
+                        {
+                            continue;
+                        }
+
+                        string rawName = piece.gameObject != null ? piece.gameObject.name : string.Empty;
+                        if (rawName.Length == 0)
+                        {
+                            continue;
+                        }
+
+                        bool isFootprintFill = IsFloorPrefab(rawName) || IsRoofPrefab(rawName);
+                        bool isWallStructure = !isFootprintFill && (IsWallPrefab(rawName) || IsVillageStructureOutlinePrefab(rawName));
+
+                        if (pass == 0)
+                        {
+                            if (IsHearthOrFirePrefab(rawName) && _cachedHearthCount < MaxHearths)
+                            {
+                                if (!ContainsNearby(CachedHearthPositions, _cachedHearthCount, pos, 2.5f))
+                                {
+                                    CachedHearthPositions[_cachedHearthCount++] = pos;
+                                }
+                            }
+
+                            if (!isFootprintFill)
+                            {
+                                continue;
+                            }
+
+                            WorldToPixel(pos, centerPos, halfSpanMeters, out int fx, out int fy);
+                            DrawSquareIntoBuffer(ArenaBackgroundCache, fx, fy, 2, ArenaFootprintFloorColor);
+                        }
+                        else if (isWallStructure)
+                        {
+                            WorldToPixel(pos, centerPos, halfSpanMeters, out int wx, out int wy);
+                            DrawSquareIntoBuffer(ArenaBackgroundCache, wx, wy, 1, ArenaFootprintWallColor);
+                        }
+                    }
+                }
+            }
+            catch
+            {
+                // Ignore world piece scan failures if called during scene teardown.
+            }
+            finally
+            {
+                pieceScratch.Clear();
+            }
+        }
+
         private static bool IsFloorPrefab(string prefab)
         {
             return prefab.IndexOf("floor", StringComparison.OrdinalIgnoreCase) >= 0 ||
                    prefab.IndexOf("grate", StringComparison.OrdinalIgnoreCase) >= 0 ||
                    prefab.IndexOf("stair", StringComparison.OrdinalIgnoreCase) >= 0;
+        }
+
+        private static bool IsRoofPrefab(string prefab)
+        {
+            return prefab.IndexOf("roof", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                   prefab.IndexOf("thatch", StringComparison.OrdinalIgnoreCase) >= 0;
         }
 
         private static bool IsWallPrefab(string prefab)
@@ -946,6 +1270,15 @@ namespace ValheimTTT.UI
                    prefab.IndexOf("arch", StringComparison.OrdinalIgnoreCase) >= 0 ||
                    prefab.IndexOf("gate", StringComparison.OrdinalIgnoreCase) >= 0 ||
                    prefab.IndexOf("door", StringComparison.OrdinalIgnoreCase) >= 0;
+        }
+
+        private static bool IsVillageStructureOutlinePrefab(string prefab)
+        {
+            return prefab.IndexOf("fence", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                   prefab.IndexOf("palisade", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                   prefab.IndexOf("stake", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                   prefab.IndexOf("beam", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                   prefab.IndexOf("pole", StringComparison.OrdinalIgnoreCase) >= 0;
         }
 
         private static bool IsHearthOrFirePrefab(string prefab)
@@ -984,22 +1317,54 @@ namespace ValheimTTT.UI
                     float distSq = dx * dx + dy * dy;
                     int idx = y * RadarTextureSize + x;
 
-                    if (distSq > RadarOuterRadiusSq)
+                    if (distSq > RadarOuterRadius * RadarOuterRadius)
                     {
                         buf[idx] = OuterCornerMaskColor;
                         continue;
                     }
 
                     float dist = Mathf.Sqrt(distSq);
-                    if (dist >= 60.2f)
+                    if (dist >= RadarBezelInnerGrooveRadius)
                     {
-                        buf[idx] = BezelColor;
+                        // Smooth anti-aliased multi-ring hammered-bronze compass bezel (r = 57.5..63.4px)
+                        float angle = Mathf.Atan2(dy, dx);
+                        float light = 0.5f + 0.5f * Mathf.Sin(angle - 0.78f); // top-left warm catchlight
+                        float hammer = Mathf.Sin(angle * 16f) * 0.06f + Mathf.Sin(x * 0.65f + y * 0.45f) * 0.05f;
+
+                        Color32 ringColor;
+                        if (dist < RadarBezelInnerGoldRadius)
+                        {
+                            ringColor = BezelInnerGrooveColor;
+                        }
+                        else if (dist < RadarBezelMainRadius)
+                        {
+                            float lipScale = 0.90f + 0.16f * light;
+                            ringColor = ScaleColor32(BezelInnerGoldLipColor, lipScale, 255);
+                        }
+                        else if (dist < RadarBezelOuterDarkRadius)
+                        {
+                            float bronzeScale = 0.76f + 0.34f * light + hammer;
+                            ringColor = ScaleColor32(BezelColor, bronzeScale, 255);
+                        }
+                        else if (dist < RadarBezelFeatherStartRadius)
+                        {
+                            float darkScale = 0.85f + 0.25f * light;
+                            ringColor = ScaleColor32(BezelOuterShadowColor, darkScale, 255);
+                        }
+                        else
+                        {
+                            float fade = Mathf.Clamp01((RadarOuterRadius - dist) / (RadarOuterRadius - RadarBezelFeatherStartRadius));
+                            byte a = (byte)Mathf.RoundToInt(fade * 255f);
+                            ringColor = new Color32(BezelOuterShadowColor.r, BezelOuterShadowColor.g, BezelOuterShadowColor.b, a);
+                        }
+
+                        buf[idx] = ringColor;
                     }
-                    else if (Mathf.Abs(dist - 20f) <= 0.65f || Mathf.Abs(dist - 40f) <= 0.65f)
+                    else if (Mathf.Abs(dist - 19f) <= 0.65f || Mathf.Abs(dist - 38f) <= 0.65f)
                     {
                         buf[idx] = RangeRingColor;
                     }
-                    else if (x == 64 || y == 64)
+                    else if (x == 63 || x == 64 || y == 63 || y == 64)
                     {
                         buf[idx] = CrosshairColor;
                     }
@@ -1010,13 +1375,71 @@ namespace ValheimTTT.UI
                 }
             }
 
-            for (int y = 120; y <= 125; y++)
+            // Cardinal gold rune ticks (N/E/S/W) etched into the hammered-bronze compass bezel:
+            // North pointer (prominent bright gold Norse spearhead tick at top)
+            for (int y = 118; y <= 125; y++)
             {
-                buf[y * RadarTextureSize + 63] = NorthTickColor;
-                buf[y * RadarTextureSize + 64] = NorthTickColor;
+                int halfW = y >= 122 ? 1 : 0;
+                for (int ox = -halfW; ox <= halfW; ox++)
+                {
+                    buf[y * RadarTextureSize + (63 + ox)] = NorthTickColor;
+                    buf[y * RadarTextureSize + (64 + ox)] = NorthTickColor;
+                }
+            }
+            buf[117 * RadarTextureSize + 63] = NorthTickColor;
+            buf[117 * RadarTextureSize + 64] = NorthTickColor;
+
+            // South gold rune tick (bottom)
+            for (int y = 2; y <= 8; y++)
+            {
+                buf[y * RadarTextureSize + 63] = CardinalRuneTickColor;
+                buf[y * RadarTextureSize + 64] = CardinalRuneTickColor;
+            }
+
+            // East gold rune tick (right)
+            for (int x = 119; x <= 125; x++)
+            {
+                buf[63 * RadarTextureSize + x] = CardinalRuneTickColor;
+                buf[64 * RadarTextureSize + x] = CardinalRuneTickColor;
+            }
+
+            // West gold rune tick (left)
+            for (int x = 2; x <= 8; x++)
+            {
+                buf[63 * RadarTextureSize + x] = CardinalRuneTickColor;
+                buf[64 * RadarTextureSize + x] = CardinalRuneTickColor;
+            }
+
+            // Subtle intercardinal (NE/SE/SW/NW) forged gold rivets on the bronze bezel ring
+            const float diagOffset = 42.8f; // ~60.5px radius * sin(45 deg)
+            int[] diagSigns = { -1, 1 };
+            for (int sy = 0; sy < 2; sy++)
+            {
+                for (int sx = 0; sx < 2; sx++)
+                {
+                    int px = Mathf.RoundToInt(RadarCenterCoord + diagSigns[sx] * diagOffset);
+                    int py = Mathf.RoundToInt(RadarCenterCoord + diagSigns[sy] * diagOffset);
+                    for (int dy = -1; dy <= 1; dy++)
+                    {
+                        for (int dx = -1; dx <= 1; dx++)
+                        {
+                            int tx = ClampPixel(px + dx);
+                            int ty = ClampPixel(py + dy);
+                            buf[ty * RadarTextureSize + tx] = IntercardinalPipColor;
+                        }
+                    }
+                }
             }
 
             return buf;
+        }
+
+        private static Color32 ScaleColor32(Color32 c, float scale, byte alpha)
+        {
+            byte r = (byte)Mathf.Clamp(Mathf.RoundToInt(c.r * scale), 0, 255);
+            byte g = (byte)Mathf.Clamp(Mathf.RoundToInt(c.g * scale), 0, 255);
+            byte b = (byte)Mathf.Clamp(Mathf.RoundToInt(c.b * scale), 0, 255);
+            return new Color32(r, g, b, alpha);
         }
 
         private static void DrawLocalPlayerArrow(int cx, int cy, float yawDeg)
@@ -1182,7 +1605,7 @@ namespace ValheimTTT.UI
 
             float dx = x - RadarCenterCoord;
             float dy = y - RadarCenterCoord;
-            if (dx * dx + dy * dy > 60.0f * 60.0f)
+            if (dx * dx + dy * dy > RadarInnerClipRadiusSq)
             {
                 return;
             }
