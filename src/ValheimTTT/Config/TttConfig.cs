@@ -681,52 +681,52 @@ namespace ValheimTTT.Config
             BuyMenuKey.SettingChanged += (_, _) =>
             {
                 BuyMenuKeyCode = ParseKeyCode(BuyMenuKey.Value, UnityEngine.KeyCode.M);
-                BuyMenuKeyLabel = BuyMenuKeyCode.ToString();
+                BuyMenuKeyLabel = FormatKeyCode(BuyMenuKeyCode);
             };
             DisguiserKey.SettingChanged += (_, _) =>
             {
                 DisguiserKeyCode = ParseKeyCode(DisguiserKey.Value, UnityEngine.KeyCode.B);
-                DisguiserKeyLabel = DisguiserKeyCode.ToString();
+                DisguiserKeyLabel = FormatKeyCode(DisguiserKeyCode);
             };
             InventoryKey.SettingChanged += (_, _) =>
             {
                 InventoryKeyCode = ParseKeyCode(InventoryKey.Value, UnityEngine.KeyCode.I);
-                InventoryKeyLabel = InventoryKeyCode.ToString();
+                InventoryKeyLabel = FormatKeyCode(InventoryKeyCode);
             };
             ProximityPushToTalkKey.SettingChanged += (_, _) =>
             {
                 ProximityPttKeyCode = ParseKeyCode(ProximityPushToTalkKey.Value, UnityEngine.KeyCode.V);
-                ProximityPttKeyLabel = ProximityPttKeyCode.ToString();
+                ProximityPttKeyLabel = FormatKeyCode(ProximityPttKeyCode);
             };
             TraitorRadioPushToTalkKey.SettingChanged += (_, _) =>
             {
                 TraitorRadioPttKeyCode = ParseKeyCode(TraitorRadioPushToTalkKey.Value, UnityEngine.KeyCode.Y);
-                TraitorRadioPttKeyLabel = TraitorRadioPttKeyCode.ToString();
+                TraitorRadioPttKeyLabel = FormatKeyCode(TraitorRadioPttKeyCode);
             };
             CorpseDragKey.SettingChanged += (_, _) =>
             {
                 CorpseDragKeyCode = ParseKeyCode(CorpseDragKey.Value, UnityEngine.KeyCode.H);
-                CorpseDragKeyLabel = CorpseDragKeyCode.ToString();
+                CorpseDragKeyLabel = FormatKeyCode(CorpseDragKeyCode);
             };
             CorpseBagKey.SettingChanged += (_, _) =>
             {
                 CorpseBagKeyCode = ParseKeyCode(CorpseBagKey.Value, UnityEngine.KeyCode.J);
-                CorpseBagKeyLabel = CorpseBagKeyCode.ToString();
+                CorpseBagKeyLabel = FormatKeyCode(CorpseBagKeyCode);
             };
             HostMenuKey.SettingChanged += (_, _) =>
             {
                 HostMenuKeyCode = ParseKeyCode(HostMenuKey.Value, UnityEngine.KeyCode.F6);
-                HostMenuKeyLabel = HostMenuKeyCode.ToString();
+                HostMenuKeyLabel = FormatKeyCode(HostMenuKeyCode);
             };
             HelpKey.SettingChanged += (_, _) =>
             {
                 HelpKeyCode = ParseKeyCode(HelpKey.Value, UnityEngine.KeyCode.F1);
-                HelpKeyLabel = HelpKeyCode.ToString();
+                HelpKeyLabel = FormatKeyCode(HelpKeyCode);
             };
             CalloutWheelKey.SettingChanged += (_, _) =>
             {
                 CalloutWheelKeyCode = ParseKeyCode(CalloutWheelKey.Value, UnityEngine.KeyCode.Z);
-                CalloutWheelKeyLabel = CalloutWheelKeyCode.ToString();
+                CalloutWheelKeyLabel = FormatKeyCode(CalloutWheelKeyCode);
             };
         }
 
@@ -1448,25 +1448,92 @@ namespace ValheimTTT.Config
         private void RefreshKeyCodes()
         {
             BuyMenuKeyCode = ParseKeyCode(BuyMenuKey.Value, UnityEngine.KeyCode.M);
-            BuyMenuKeyLabel = BuyMenuKeyCode.ToString();
+            BuyMenuKeyLabel = FormatKeyCode(BuyMenuKeyCode);
             DisguiserKeyCode = ParseKeyCode(DisguiserKey.Value, UnityEngine.KeyCode.B);
-            DisguiserKeyLabel = DisguiserKeyCode.ToString();
+            DisguiserKeyLabel = FormatKeyCode(DisguiserKeyCode);
             InventoryKeyCode = ParseKeyCode(InventoryKey.Value, UnityEngine.KeyCode.I);
-            InventoryKeyLabel = InventoryKeyCode.ToString();
+            InventoryKeyLabel = FormatKeyCode(InventoryKeyCode);
             ProximityPttKeyCode = ParseKeyCode(ProximityPushToTalkKey.Value, UnityEngine.KeyCode.V);
-            ProximityPttKeyLabel = ProximityPttKeyCode.ToString();
+            ProximityPttKeyLabel = FormatKeyCode(ProximityPttKeyCode);
             TraitorRadioPttKeyCode = ParseKeyCode(TraitorRadioPushToTalkKey.Value, UnityEngine.KeyCode.Y);
-            TraitorRadioPttKeyLabel = TraitorRadioPttKeyCode.ToString();
+            TraitorRadioPttKeyLabel = FormatKeyCode(TraitorRadioPttKeyCode);
             CorpseDragKeyCode = ParseKeyCode(CorpseDragKey.Value, UnityEngine.KeyCode.H);
-            CorpseDragKeyLabel = CorpseDragKeyCode.ToString();
+            CorpseDragKeyLabel = FormatKeyCode(CorpseDragKeyCode);
             CorpseBagKeyCode = ParseKeyCode(CorpseBagKey.Value, UnityEngine.KeyCode.J);
-            CorpseBagKeyLabel = CorpseBagKeyCode.ToString();
+            CorpseBagKeyLabel = FormatKeyCode(CorpseBagKeyCode);
             HostMenuKeyCode = ParseKeyCode(HostMenuKey.Value, UnityEngine.KeyCode.F6);
-            HostMenuKeyLabel = HostMenuKeyCode.ToString();
+            HostMenuKeyLabel = FormatKeyCode(HostMenuKeyCode);
             HelpKeyCode = ParseKeyCode(HelpKey.Value, UnityEngine.KeyCode.F1);
-            HelpKeyLabel = HelpKeyCode.ToString();
+            HelpKeyLabel = FormatKeyCode(HelpKeyCode);
             CalloutWheelKeyCode = ParseKeyCode(CalloutWheelKey.Value, UnityEngine.KeyCode.Z);
-            CalloutWheelKeyLabel = CalloutWheelKeyCode.ToString();
+            CalloutWheelKeyLabel = FormatKeyCode(CalloutWheelKeyCode);
+        }
+
+        public static string FormatKeyCode(UnityEngine.KeyCode key)
+        {
+            return key switch
+            {
+                UnityEngine.KeyCode.Alpha0 => "0",
+                UnityEngine.KeyCode.Alpha1 => "1",
+                UnityEngine.KeyCode.Alpha2 => "2",
+                UnityEngine.KeyCode.Alpha3 => "3",
+                UnityEngine.KeyCode.Alpha4 => "4",
+                UnityEngine.KeyCode.Alpha5 => "5",
+                UnityEngine.KeyCode.Alpha6 => "6",
+                UnityEngine.KeyCode.Alpha7 => "7",
+                UnityEngine.KeyCode.Alpha8 => "8",
+                UnityEngine.KeyCode.Alpha9 => "9",
+                UnityEngine.KeyCode.Keypad0 => "Num 0",
+                UnityEngine.KeyCode.Keypad1 => "Num 1",
+                UnityEngine.KeyCode.Keypad2 => "Num 2",
+                UnityEngine.KeyCode.Keypad3 => "Num 3",
+                UnityEngine.KeyCode.Keypad4 => "Num 4",
+                UnityEngine.KeyCode.Keypad5 => "Num 5",
+                UnityEngine.KeyCode.Keypad6 => "Num 6",
+                UnityEngine.KeyCode.Keypad7 => "Num 7",
+                UnityEngine.KeyCode.Keypad8 => "Num 8",
+                UnityEngine.KeyCode.Keypad9 => "Num 9",
+                UnityEngine.KeyCode.KeypadEnter => "Num Enter",
+                UnityEngine.KeyCode.Mouse0 => "LMB",
+                UnityEngine.KeyCode.Mouse1 => "RMB",
+                UnityEngine.KeyCode.Mouse2 => "MMB",
+                UnityEngine.KeyCode.Mouse3 => "Mouse4",
+                UnityEngine.KeyCode.Mouse4 => "Mouse5",
+                UnityEngine.KeyCode.Mouse5 => "Mouse6",
+                UnityEngine.KeyCode.Mouse6 => "Mouse7",
+                UnityEngine.KeyCode.LeftShift => "LShift",
+                UnityEngine.KeyCode.RightShift => "RShift",
+                UnityEngine.KeyCode.LeftControl => "LCtrl",
+                UnityEngine.KeyCode.RightControl => "RCtrl",
+                UnityEngine.KeyCode.LeftAlt => "LAlt",
+                UnityEngine.KeyCode.RightAlt => "RAlt",
+                UnityEngine.KeyCode.LeftCommand => "LCmd",
+                UnityEngine.KeyCode.RightCommand => "RCmd",
+                UnityEngine.KeyCode.Escape => "Esc",
+                UnityEngine.KeyCode.Return => "Enter",
+                UnityEngine.KeyCode.Backspace => "Bksp",
+                UnityEngine.KeyCode.CapsLock => "Caps",
+                UnityEngine.KeyCode.PageUp => "PgUp",
+                UnityEngine.KeyCode.PageDown => "PgDn",
+                UnityEngine.KeyCode.Insert => "Ins",
+                UnityEngine.KeyCode.Delete => "Del",
+                UnityEngine.KeyCode.UpArrow => "Up",
+                UnityEngine.KeyCode.DownArrow => "Down",
+                UnityEngine.KeyCode.LeftArrow => "Left",
+                UnityEngine.KeyCode.RightArrow => "Right",
+                UnityEngine.KeyCode.BackQuote => "`",
+                UnityEngine.KeyCode.Minus => "-",
+                UnityEngine.KeyCode.Equals => "=",
+                UnityEngine.KeyCode.LeftBracket => "[",
+                UnityEngine.KeyCode.RightBracket => "]",
+                UnityEngine.KeyCode.Backslash => "\\",
+                UnityEngine.KeyCode.Semicolon => ";",
+                UnityEngine.KeyCode.Quote => "'",
+                UnityEngine.KeyCode.Comma => ",",
+                UnityEngine.KeyCode.Period => ".",
+                UnityEngine.KeyCode.Slash => "/",
+                _ => key.ToString()
+            };
         }
 
         private static UnityEngine.KeyCode ParseKeyCode(string? raw, UnityEngine.KeyCode fallback)

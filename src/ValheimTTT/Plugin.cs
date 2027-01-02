@@ -105,7 +105,10 @@ namespace ValheimTTT
                 TttMusicController.Reset();
                 TttTacticalRadar.Dispose();
                 TttValheimTwistsRuntime.ClearClientVisuals();
+                SkyArenaManager.Instance.ResetSessionState();
                 TttCustomModelBuilder.Dispose();
+                TttHudOverlay.Dispose();
+                TttIconAtlas.Dispose();
             }
             TttEffectiveConfig.Reset();
             VitalsNormalizationPatches.ResetLocalEffects();

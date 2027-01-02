@@ -402,9 +402,9 @@ namespace ValheimTTT.Tests
                     TttCustomModelBuilder.BloodOathStoneAlbedoFile,
                     TttCustomModelBuilder.BloodOathStoneNormalFile,
                     TttCustomModelBuilder.BloodOathStoneEmissionFile,
-                    840,
-                    -0.36f, -0.34f,
-                    2.70f, 2.75f
+                    2196,
+                    -0.38f, -0.32f,
+                    2.70f, 2.84f
                 ),
                 (
                     "ttt_iron_torch_brazier",

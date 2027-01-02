@@ -195,6 +195,227 @@ namespace ValheimTTT.Arena
         }
     }
 
+    /// <summary>
+    /// Pure-C# FjordKeep Great Mead Hall courtyard geometry sanitization
+    /// (zero Unity/Valheim type references so net8.0 unit tests can verify directly).
+    /// Replaces gappy/hovering side walls, floating wood mezzanine planks, dangling parapet cubes,
+    /// gappy darkwood rafters, orphan wall-lantern poles, and floor-sunk benches inside the
+    /// FjordKeep stone courtyard with continuous floor-seated stone keep walls, corner pillars,
+    /// and crenellated stone battlements.
+    /// </summary>
+    public static class FjordKeepCourtyardGeometry
+    {
+        public const float HallMinX = -11.5f;
+        public const float HallMaxX = 11.5f;
+        public const float HallMinZ = -37.5f;
+        public const float HallMaxZ = -20.5f;
+
+        private const float Rot90Y = 0.70710677f;
+        private const float Rot90W = 0.70710677f;
+
+        private static readonly float[] SideWallZCoords = { -35f, -31f, -27f, -23f };
+        private static readonly float[] WallCourseYCoords = { 0f, 2f, 4f };
+        private static readonly float[] SouthMerlonXCoords = { -10f, -8f, -6f, -4f, -2f, 0f, 2f, 4f, 6f, 8f, 10f };
+        private static readonly float[] NorthMerlonXCoords = { -10f, -8f, -6f, -4f, -2f, 2f, 4f, 6f, 8f, 10f };
+        private static readonly float[] SideMerlonZCoords = { -35f, -33f, -31f, -29f, -27f, -25f, -23f };
+        private static readonly (float X, float Z)[] CornerPillarCoords =
+        {
+            (-10.75f, -36.75f),
+            ( 10.75f, -36.75f),
+            (-10.75f, -21.25f),
+            ( 10.75f, -21.25f)
+        };
+
+        public static bool IsFjordKeep(string? arenaName)
+        {
+            return !string.IsNullOrWhiteSpace(arenaName) &&
+                   string.Equals(arenaName!.Trim(), "FjordKeep", StringComparison.OrdinalIgnoreCase);
+        }
+
+        public static float NormalizeSpawnY(string? arenaName, float x, float y, float z)
+        {
+            if (IsFjordKeep(arenaName) &&
+                x >= -10.5f && x <= 10.5f &&
+                z >= -36.5f && z <= -21.5f &&
+                y > 3.5f)
+            {
+                return 1.0f;
+            }
+
+            return y;
+        }
+
+        public static List<BlueprintPieceDef> BuildSanitizedSpawnPieces(string? arenaName, IReadOnlyList<BlueprintPieceDef>? sourcePieces)
+        {
+            var output = new List<BlueprintPieceDef>(sourcePieces != null ? sourcePieces.Count + 64 : 0);
+            if (sourcePieces == null || sourcePieces.Count == 0)
+            {
+                return output;
+            }
+
+            if (!IsFjordKeep(arenaName))
+            {
+                for (int i = 0; i < sourcePieces.Count; i++)
+                {
+                    if (sourcePieces[i] != null)
+                    {
+                        output.Add(sourcePieces[i]);
+                    }
+                }
+                return output;
+            }
+
+            for (int i = 0; i < sourcePieces.Count; i++)
+            {
+                BlueprintPieceDef p = sourcePieces[i];
+                if (p == null)
+                {
+                    continue;
+                }
+
+                if (ShouldStripCourtyardArtifact(p))
+                {
+                    continue;
+                }
+
+                output.Add(p);
+            }
+
+            // 1. Continuous floor-seated West (X=-11) & East (X=+11) stone keep walls:
+            //    Y=0 spans [-1.0..+1.0] (seated 1.5m below the +0.5 stone floor top -> ZERO daylight leaks),
+            //    and Z={-35,-31,-27,-23} (4m each) spans [-37..-21] seamlessly with ZERO vertical wall gaps.
+            for (int side = 0; side < 2; side++)
+            {
+                float wx = side == 0 ? -11f : 11f;
+                for (int zi = 0; zi < SideWallZCoords.Length; zi++)
+                {
+                    float wz = SideWallZCoords[zi];
+                    for (int yi = 0; yi < WallCourseYCoords.Length; yi++)
+                    {
+                        output.Add(CreateCourtyardPiece("stone_wall_4x2", wx, WallCourseYCoords[yi], wz, Rot90Y, Rot90W));
+                    }
+                }
+            }
+
+            // 2. Solid stone corner pillars locking South/North walls to West/East walls (zero corner slits).
+            for (int ci = 0; ci < CornerPillarCoords.Length; ci++)
+            {
+                (float cx, float cz) = CornerPillarCoords[ci];
+                for (int yi = 0; yi < WallCourseYCoords.Length; yi++)
+                {
+                    output.Add(CreateCourtyardPiece("stone_pillar", cx, WallCourseYCoords[yi], cz, 0f, 1f));
+                }
+            }
+
+            // 3. Authentic Viking stone keep crenellations crowning the Y=4 wall crest (Y=5.45 embeds 5cm into wall top).
+            const float merlonY = 5.45f;
+            for (int xi = 0; xi < SouthMerlonXCoords.Length; xi++)
+            {
+                output.Add(CreateCourtyardPiece("stone_wall_1x1", SouthMerlonXCoords[xi], merlonY, -37f, 0f, 1f));
+            }
+
+            for (int xi = 0; xi < NorthMerlonXCoords.Length; xi++)
+            {
+                output.Add(CreateCourtyardPiece("stone_wall_1x1", NorthMerlonXCoords[xi], merlonY, -21f, 0f, 1f));
+            }
+
+            for (int side = 0; side < 2; side++)
+            {
+                float wx = side == 0 ? -11f : 11f;
+                for (int zi = 0; zi < SideMerlonZCoords.Length; zi++)
+                {
+                    output.Add(CreateCourtyardPiece("stone_wall_1x1", wx, merlonY, SideMerlonZCoords[zi], Rot90Y, Rot90W));
+                }
+            }
+
+            return output;
+        }
+
+        private static bool ShouldStripCourtyardArtifact(BlueprintPieceDef p)
+        {
+            // Never strip trap-tagged interactive pieces (e.g., chandelier_1).
+            if (!string.IsNullOrWhiteSpace(p.AdditionalInfo))
+            {
+                return false;
+            }
+
+            if (p.PosX < HallMinX || p.PosX > HallMaxX || p.PosZ < HallMinZ || p.PosZ > HallMaxZ)
+            {
+                return false;
+            }
+
+            string prefab = p.Prefab ?? string.Empty;
+
+            // Strip gappy/hovering West & East hall walls and non-functional exterior side doors (replaced cleanly above).
+            if (Math.Abs(p.PosX) >= 10.5f &&
+                (string.Equals(prefab, "stone_wall_4x2", StringComparison.OrdinalIgnoreCase) ||
+                 string.Equals(prefab, "wood_door", StringComparison.OrdinalIgnoreCase)))
+            {
+                return true;
+            }
+
+            // Strip floating unsupported Y=4 wood mezzanine planks & dangling Y=4 stone_wall_1x1 cubes.
+            if (p.PosY >= 3.5f && p.PosY <= 4.5f &&
+                (string.Equals(prefab, "wood_floor", StringComparison.OrdinalIgnoreCase) ||
+                 string.Equals(prefab, "stone_wall_1x1", StringComparison.OrdinalIgnoreCase)))
+            {
+                return true;
+            }
+
+            // Strip stairs that led up to the removed floating mezzanine.
+            if (string.Equals(prefab, "wood_steepstair", StringComparison.OrdinalIgnoreCase))
+            {
+                return true;
+            }
+
+            // Strip gappy floating darkwood/wood roof rafters over the open-air stone courtyard.
+            if (p.PosY >= 5.5f &&
+                (string.Equals(prefab, "darkwood_roof_45", StringComparison.OrdinalIgnoreCase) ||
+                 string.Equals(prefab, "wood_roof_top_45", StringComparison.OrdinalIgnoreCase)))
+            {
+                return true;
+            }
+
+            // Strip untagged hall wall lanterns that fall back to standalone iron-banded piece_dvergr_pole posts.
+            if (Math.Abs(p.PosX) >= 9.5f &&
+                (string.Equals(prefab, "piece_dvergr_wall_lantern", StringComparison.OrdinalIgnoreCase) ||
+                 string.Equals(prefab, "piece_dvergr_pole", StringComparison.OrdinalIgnoreCase)))
+            {
+                return true;
+            }
+
+            // Strip courtyard benches/tables sunk halfway into the Y=0 stone flagstones (protruding like stray beams).
+            if (p.PosY <= 0.5f &&
+                (string.Equals(prefab, "piece_bench01", StringComparison.OrdinalIgnoreCase) ||
+                 string.Equals(prefab, "piece_table", StringComparison.OrdinalIgnoreCase)))
+            {
+                return true;
+            }
+
+            return false;
+        }
+
+        private static BlueprintPieceDef CreateCourtyardPiece(string prefab, float x, float y, float z, float rotY, float rotW)
+        {
+            return new BlueprintPieceDef
+            {
+                Prefab = prefab,
+                Category = "Building",
+                PosX = x,
+                PosY = y,
+                PosZ = z,
+                RotX = 0f,
+                RotY = rotY,
+                RotZ = 0f,
+                RotW = rotW,
+                AdditionalInfo = string.Empty,
+                ScaleX = 1f,
+                ScaleY = 1f,
+                ScaleZ = 1f
+            };
+        }
+    }
+
     [HarmonyPatch]
     public sealed class SkyArenaManager
     {
@@ -223,12 +444,88 @@ namespace ValheimTTT.Arena
         private float _nextFoliageSweepTime;
         private GameObject? _wardRingObject;
         private LineRenderer? _wardRingRenderer;
+        private Material? _wardRingMaterial;
         private GameObject? _wardTorchStagingHolder;
         private readonly List<GameObject> _wardTorchObjects = new List<GameObject>(12);
         private float _wardRingCenterX;
         private float _wardRingCenterZ;
         private float _wardRingRadius;
         private const int BoundaryWardTorchCount = 12;
+
+        public const float OpenWorldShrineVegetationClearRadiusMeters = 6.5f;
+        public const float BoundaryWardRingFadeStartDistanceMeters = 15.0f;
+        private const float BoundaryWardRingMaxAlpha = 0.42f;
+
+        private sealed class TttWardRingProximityFade : MonoBehaviour
+        {
+            public LineRenderer? RingRenderer;
+            public Material? RingMaterial;
+            public float CenterX;
+            public float CenterZ;
+            public float Radius;
+
+            private float _lastAppliedAlpha = -1f;
+
+            public void RefreshAlphaNow()
+            {
+                if (RingRenderer == null)
+                {
+                    return;
+                }
+
+                Vector3 viewerPos;
+                if (Player.m_localPlayer != null)
+                {
+                    viewerPos = Player.m_localPlayer.transform.position;
+                }
+                else if (GameCamera.instance != null && GameCamera.instance.m_camera != null)
+                {
+                    viewerPos = GameCamera.instance.m_camera.transform.position;
+                }
+                else
+                {
+                    RingRenderer.enabled = false;
+                    _lastAppliedAlpha = 0f;
+                    return;
+                }
+
+                float alpha = ComputeBoundaryWardRingAlphaCore(
+                    viewerPos.x,
+                    viewerPos.z,
+                    CenterX,
+                    CenterZ,
+                    Radius,
+                    BoundaryWardRingFadeStartDistanceMeters);
+
+                if (Mathf.Abs(alpha - _lastAppliedAlpha) < 0.004f)
+                {
+                    return;
+                }
+
+                _lastAppliedAlpha = alpha;
+                bool visible = alpha > 0.005f;
+                if (RingRenderer.enabled != visible)
+                {
+                    RingRenderer.enabled = visible;
+                }
+
+                if (visible)
+                {
+                    Color wardColor = new Color(0.28f, 0.85f, 1.0f, alpha);
+                    RingRenderer.startColor = wardColor;
+                    RingRenderer.endColor = wardColor;
+                    if (RingMaterial != null)
+                    {
+                        RingMaterial.color = wardColor;
+                    }
+                }
+            }
+
+            private void Update()
+            {
+                RefreshAlphaNow();
+            }
+        }
 
         private sealed class TttShrineLightFlicker : MonoBehaviour
         {
@@ -365,6 +662,67 @@ namespace ValheimTTT.Arena
         public bool IsArenaLoaded => _activeArena != null;
         public float ActiveBoundaryRadius => _activeBoundaryRadius;
         public bool IsOpenWorldActive => _isOpenWorldActive;
+
+        public static float ComputeBoundaryWardRingAlphaCore(
+            float playerX,
+            float playerZ,
+            float centerX,
+            float centerZ,
+            float radius,
+            float fadeDistanceMeters = BoundaryWardRingFadeStartDistanceMeters)
+        {
+            if (radius < 10f || fadeDistanceMeters <= 0.01f)
+            {
+                return 0f;
+            }
+
+            float dx = playerX - centerX;
+            float dz = playerZ - centerZ;
+            float distFromCenter = (float)Math.Sqrt(dx * dx + dz * dz);
+            float distToPerimeter = radius - distFromCenter;
+            if (distToPerimeter >= fadeDistanceMeters)
+            {
+                return 0f;
+            }
+
+            float t = 1f - (Math.Max(0f, distToPerimeter) / fadeDistanceMeters);
+            if (t < 0f) t = 0f;
+            if (t > 1f) t = 1f;
+            return t * t * BoundaryWardRingMaxAlpha;
+        }
+
+        public static bool IsPointInsideShrineVegetationClearZoneCore(
+            float px,
+            float pz,
+            float shrineX,
+            float shrineZ,
+            float radiusMeters = OpenWorldShrineVegetationClearRadiusMeters)
+        {
+            if (radiusMeters <= 0.01f)
+            {
+                return false;
+            }
+
+            float dx = px - shrineX;
+            float dz = pz - shrineZ;
+            return (dx * dx + dz * dz) <= (radiusMeters * radiusMeters);
+        }
+
+        internal bool IsPointInsideShrineVegetationClearZone(Vector3 worldPos)
+        {
+            if (!_isOpenWorldActive || !PrimaryBloodOathShrinePos.HasValue)
+            {
+                return false;
+            }
+
+            Vector3 shrine = PrimaryBloodOathShrinePos.Value;
+            return IsPointInsideShrineVegetationClearZoneCore(
+                worldPos.x,
+                worldPos.z,
+                shrine.x,
+                shrine.z,
+                OpenWorldShrineVegetationClearRadiusMeters);
+        }
         public bool IsBuildingArena => _isBuildingArena;
         public Vector3? PrimaryBloodOathShrinePos { get; private set; }
         public Quaternion PrimaryBloodOathShrineRot { get; private set; } = Quaternion.identity;
@@ -602,7 +960,8 @@ namespace ValheimTTT.Arena
             for (int i = 0; i < definition.PlayerSpawns.Count; i++)
             {
                 ArenaSpawnDef sp = definition.PlayerSpawns[i];
-                _worldSpawns.Add((centerX + sp.X, elevationY + sp.Y, centerZ + sp.Z, sp.Yaw));
+                float spY = FjordKeepCourtyardGeometry.NormalizeSpawnY(definition.Name, sp.X, sp.Y, sp.Z);
+                _worldSpawns.Add((centerX + sp.X, elevationY + spY, centerZ + sp.Z, sp.Yaw));
             }
 
             if (_worldSpawns.Count == 0)
@@ -635,6 +994,16 @@ namespace ValheimTTT.Arena
             _clientActiveMutators = RoundMutator.None;
             RestoreNiflheimFogIfNeeded();
             _prefabLightCache.Clear();
+            if (_sharedEmberMaterial != null)
+            {
+                UnityEngine.Object.Destroy(_sharedEmberMaterial);
+                _sharedEmberMaterial = null;
+            }
+            if (_sharedEmberTexture != null)
+            {
+                UnityEngine.Object.Destroy(_sharedEmberTexture);
+                _sharedEmberTexture = null;
+            }
         }
 
         /// <summary>
@@ -878,7 +1247,8 @@ namespace ValheimTTT.Arena
             for (int i = 0; i < definition.PlayerSpawns.Count; i++)
             {
                 ArenaSpawnDef sp = definition.PlayerSpawns[i];
-                _worldSpawns.Add((centerX + sp.X, elevationY + sp.Y, centerZ + sp.Z, sp.Yaw));
+                float spY = FjordKeepCourtyardGeometry.NormalizeSpawnY(definition.Name, sp.X, sp.Y, sp.Z);
+                _worldSpawns.Add((centerX + sp.X, elevationY + spY, centerZ + sp.Z, sp.Yaw));
             }
 
             if (_worldSpawns.Count == 0)
@@ -1285,7 +1655,7 @@ namespace ValheimTTT.Arena
 
         private void RefreshRunicWardPerimeterRing()
         {
-            if (GUIManager.IsHeadless() || (ZNet.instance != null && ZNet.instance.IsDedicated()))
+            if (GUIManager.IsHeadless())
             {
                 return;
             }
@@ -1308,7 +1678,10 @@ namespace ValheimTTT.Arena
             DestroyRunicWardPerimeterRing();
 
             const int segments = 72;
-            _wardRingObject = new GameObject("ValheimTTT_RunicWardPerimeterRing");
+            _wardRingObject = new GameObject("ValheimTTT_RunicWardPerimeterRing")
+            {
+                hideFlags = HideFlags.HideAndDontSave
+            };
             UnityEngine.Object.DontDestroyOnLoad(_wardRingObject);
             LineRenderer lr = _wardRingObject.AddComponent<LineRenderer>();
             lr.loop = true;
@@ -1319,17 +1692,24 @@ namespace ValheimTTT.Arena
             lr.shadowCastingMode = UnityEngine.Rendering.ShadowCastingMode.Off;
             lr.receiveShadows = false;
 
+            Material? mat = null;
             Shader? shader = Shader.Find("Sprites/Default") ?? Shader.Find("Unlit/Color");
             if (shader != null)
             {
-                var mat = new Material(shader);
-                mat.color = new Color(0.28f, 0.85f, 1.0f, 0.42f);
-                lr.material = mat;
+                mat = new Material(shader)
+                {
+                    name = "ValheimTTT_RunicWardRingMat",
+                    hideFlags = HideFlags.HideAndDontSave,
+                    color = new Color(0.28f, 0.85f, 1.0f, 0f)
+                };
+                lr.sharedMaterial = mat;
+                _wardRingMaterial = mat;
             }
 
-            Color wardColor = new Color(0.28f, 0.85f, 1.0f, 0.42f);
-            lr.startColor = wardColor;
-            lr.endColor = wardColor;
+            Color initialWardColor = new Color(0.28f, 0.85f, 1.0f, 0f);
+            lr.startColor = initialWardColor;
+            lr.endColor = initialWardColor;
+            lr.enabled = false;
 
             float step = Mathf.PI * 2f / segments;
             for (int i = 0; i < segments; i++)
@@ -1341,6 +1721,14 @@ namespace ValheimTTT.Arena
                 lr.SetPosition(i, new Vector3(wx, wy, wz));
             }
 
+            TttWardRingProximityFade fade = _wardRingObject.AddComponent<TttWardRingProximityFade>();
+            fade.RingRenderer = lr;
+            fade.RingMaterial = mat;
+            fade.CenterX = _centerX;
+            fade.CenterZ = _centerZ;
+            fade.Radius = _activeBoundaryRadius;
+            fade.RefreshAlphaNow();
+
             _wardRingRenderer = lr;
             _wardRingCenterX = _centerX;
             _wardRingCenterZ = _centerZ;
@@ -1351,7 +1739,7 @@ namespace ValheimTTT.Arena
 
         private void SpawnZeroZdoBoundaryWardTorches()
         {
-            if (GUIManager.IsHeadless() || (ZNet.instance != null && ZNet.instance.IsDedicated()))
+            if (GUIManager.IsHeadless())
             {
                 return;
             }
@@ -2099,7 +2487,7 @@ namespace ValheimTTT.Arena
 
         public void RefreshZeroZdoArenaDecorations()
         {
-            if (GUIManager.IsHeadless() || (ZNet.instance != null && ZNet.instance.IsDedicated()))
+            if (GUIManager.IsHeadless())
             {
                 return;
             }
@@ -2128,6 +2516,7 @@ namespace ValheimTTT.Arena
             UnityEngine.Object.DontDestroyOnLoad(_arenaDecorationsStagingHolder);
 
             SpawnTesterBloodOathMonoliths(_activeArena);
+            SpawnFjordKeepCourtyardDecorations(_activeArena);
 
             if (_elevationY < SkyArenaMinY && !TttGroundedSiteLocator.IsOceanFjordArena(_activeArena.Name))
             {
@@ -2185,6 +2574,90 @@ namespace ValheimTTT.Arena
             return fallbackFloorY + 0.35f;
         }
 
+        private void ClearOpenWorldShrineVegetation(Vector3 shrinePos, float radiusMeters)
+        {
+            if (GUIManager.IsHeadless() || radiusMeters <= 0.1f)
+            {
+                return;
+            }
+
+            try
+            {
+                if (ClutterSystem.instance != null)
+                {
+                    ClutterSystem.instance.ResetGrass(shrinePos, radiusMeters);
+                }
+            }
+            catch
+            {
+                // Ignore ClutterSystem reset failures during scene transitions or headless tests.
+            }
+
+            // Suppress small overlapping meadow bushes, saplings, and pickable shrubs within the clearing radius
+            // (reversibly via _suppressedWorldVisuals so everything restores on session end).
+            float radiusSq = radiusMeters * radiusMeters;
+
+            bool IsInsideClearing(Vector3 p)
+            {
+                float dx = p.x - shrinePos.x;
+                float dz = p.z - shrinePos.z;
+                return (dx * dx + dz * dz) <= radiusSq;
+            }
+
+            void TryHideVeg(GameObject? go)
+            {
+                if (go == null || !go.activeSelf) return;
+                if ((go.hideFlags & HideFlags.HideAndDontSave) != 0) return;
+                if (go.name.StartsWith("ValheimTTT_", StringComparison.Ordinal) ||
+                    go.name.StartsWith("TTT_", StringComparison.Ordinal))
+                {
+                    return;
+                }
+                if (go.GetComponentInParent<Player>() != null ||
+                    go.GetComponentInParent<Piece>() != null ||
+                    go.GetComponentInParent<WearNTear>() != null ||
+                    go.GetComponentInParent<Heightmap>() != null)
+                {
+                    return;
+                }
+
+                if (IsInsideClearing(go.transform.position))
+                {
+                    go.SetActive(false);
+                    if (_suppressedVisualInstanceIds.Add(go.GetInstanceID()))
+                    {
+                        _suppressedWorldVisuals.Add(go);
+                    }
+                }
+            }
+
+            Pickable[] pickables = UnityEngine.Object.FindObjectsByType<Pickable>(FindObjectsSortMode.None);
+            for (int i = 0; i < pickables.Length; i++)
+            {
+                if (pickables[i] != null) TryHideVeg(pickables[i].gameObject);
+            }
+
+            MeshRenderer[] renderers = UnityEngine.Object.FindObjectsByType<MeshRenderer>(FindObjectsSortMode.None);
+            for (int i = 0; i < renderers.Length; i++)
+            {
+                MeshRenderer mr = renderers[i];
+                if (mr == null || !mr.gameObject.activeInHierarchy) continue;
+                if (!IsInsideClearing(mr.transform.position)) continue;
+                if (mr.GetComponentInParent<Heightmap>() != null ||
+                    mr.GetComponentInParent<Piece>() != null ||
+                    mr.GetComponentInParent<WearNTear>() != null)
+                {
+                    continue;
+                }
+
+                GameObject? target = ResolveNamedFoliageTarget(mr.transform);
+                if (target != null)
+                {
+                    TryHideVeg(target);
+                }
+            }
+        }
+
         private void SpawnTesterBloodOathMonoliths(ArenaDefinition arena)
         {
             if (_arenaDecorationsRoot == null || arena.Testers.Count == 0)
@@ -2195,8 +2668,8 @@ namespace ValheimTTT.Arena
             string[] monolithPrefabs = { "guard_stone", "RuneStone" };
             string[] warmTorchPrefabs = { "piece_groundtorch_wood", "piece_groundtorch", "piece_groundtorch_red", "piece_groundtorch_blue" };
 
-            Color crimsonAmberGlow = new Color(1.0f, 0.24f, 0.12f);
-            Color warmFlameAmber = new Color(1.0f, 0.62f, 0.22f);
+            Color crimsonAmberGlow = new Color(1.0f, 66f / 255f, 34f / 255f); // #FF4222
+            Color warmFlameAmber = new Color(1.0f, 140f / 255f, 50f / 255f);  // #FF8C32
             Color monolithSparkA = new Color(1.0f, 0.28f, 0.12f, 0.90f);
             Color monolithSparkB = new Color(1.0f, 0.58f, 0.16f, 0.74f);
             Color torchFlameA = new Color(1.0f, 0.78f, 0.28f, 0.92f);
@@ -2246,13 +2719,22 @@ namespace ValheimTTT.Arena
                     PrimaryBloodOathShrineRot = monolithRot;
                 }
 
+                if (_isOpenWorldActive)
+                {
+                    ClearOpenWorldShrineVegetation(monolithPos, OpenWorldShrineVegetationClearRadiusMeters);
+                }
+
+                bool monolithUsedCustomModel = false;
                 GameObject? monolithGo = TttCustomModelBuilder.CreateBloodOathStoneInstance(
                     $"ValheimTTT_BloodOathMonolith_{testerId}",
                     monolithPos,
                     monolithRot,
                     _arenaDecorationsRoot.transform);
-
-                if (monolithGo == null)
+                if (monolithGo != null)
+                {
+                    monolithUsedCustomModel = true;
+                }
+                else
                 {
                     monolithGo = InstantiateZeroZdoArenaVisual(
                         monolithPrefabs,
@@ -2271,30 +2753,45 @@ namespace ValheimTTT.Arena
                     monolithGo.transform.rotation = monolithRot;
                 }
 
-                // Delicate tiny rising crimson/amber ember sparks hovering gently above the cantilevered ember bowl
-                // so the carved Elder Futhark runes and twin-serpent interlace remain 100% unobstructed.
-                GameObject bowlEmbersGo = new GameObject("MonolithBowlEmbers");
-                bowlEmbersGo.hideFlags = HideFlags.HideAndDontSave;
-                bowlEmbersGo.transform.SetParent(monolithGo.transform, worldPositionStays: false);
-                bowlEmbersGo.transform.localPosition = new Vector3(0f, 0.78f, 0.45f);
-                AddMonolithEmberSparks(bowlEmbersGo, monolithSparkA, monolithSparkB);
+                if (monolithUsedCustomModel)
+                {
+                    Light? builtInLight = monolithGo.GetComponentInChildren<Light>();
+                    if (builtInLight != null)
+                    {
+                        _testerMonolithLights.Add(new TesterMonolithLightEntry(
+                            testerId,
+                            builtInLight,
+                            crimsonAmberGlow,
+                            builtInLight.intensity,
+                            null));
+                    }
+                }
+                else
+                {
+                    // Fallback embers + point light when vanilla donor monolith is used.
+                    GameObject bowlEmbersGo = new GameObject("MonolithBowlEmbers");
+                    bowlEmbersGo.hideFlags = HideFlags.HideAndDontSave;
+                    bowlEmbersGo.transform.SetParent(monolithGo.transform, worldPositionStays: false);
+                    bowlEmbersGo.transform.localPosition = new Vector3(0f, 0.78f, 0.45f);
+                    AddMonolithEmberSparks(bowlEmbersGo, monolithSparkA, monolithSparkB);
 
-                GameObject monolithLightGo = new GameObject("MonolithRuneGlow");
-                monolithLightGo.hideFlags = HideFlags.HideAndDontSave;
-                monolithLightGo.transform.SetParent(monolithGo.transform, worldPositionStays: false);
-                monolithLightGo.transform.localPosition = new Vector3(0f, 1.35f, 0.55f);
-                Light monolithLight = monolithLightGo.AddComponent<Light>();
-                monolithLight.type = LightType.Point;
-                monolithLight.color = crimsonAmberGlow;
-                monolithLight.range = 8.5f;
-                monolithLight.intensity = 2.1f;
-                TttShrineLightFlicker monolithFlicker = monolithLightGo.AddComponent<TttShrineLightFlicker>();
-                monolithFlicker.TargetLight = monolithLight;
-                monolithFlicker.BaseIntensity = 2.1f;
-                monolithFlicker.Amplitude = 0.16f;
-                monolithFlicker.Speed = 3.0f;
-                monolithFlicker.PhaseOffset = i * 1.37f;
-                _testerMonolithLights.Add(new TesterMonolithLightEntry(testerId, monolithLight, crimsonAmberGlow, 2.1f, monolithFlicker));
+                    GameObject monolithLightGo = new GameObject("MonolithRuneGlow");
+                    monolithLightGo.hideFlags = HideFlags.HideAndDontSave;
+                    monolithLightGo.transform.SetParent(monolithGo.transform, worldPositionStays: false);
+                    monolithLightGo.transform.localPosition = new Vector3(0f, 1.35f, 0.55f);
+                    Light monolithLight = monolithLightGo.AddComponent<Light>();
+                    monolithLight.type = LightType.Point;
+                    monolithLight.color = crimsonAmberGlow;
+                    monolithLight.range = 7.0f;
+                    monolithLight.intensity = 2.1f;
+                    TttShrineLightFlicker monolithFlicker = monolithLightGo.AddComponent<TttShrineLightFlicker>();
+                    monolithFlicker.TargetLight = monolithLight;
+                    monolithFlicker.BaseIntensity = 2.1f;
+                    monolithFlicker.Amplitude = 0.16f;
+                    monolithFlicker.Speed = 3.0f;
+                    monolithFlicker.PhaseOffset = i * 1.37f;
+                    _testerMonolithLights.Add(new TesterMonolithLightEntry(testerId, monolithLight, crimsonAmberGlow, 2.1f, monolithFlicker));
+                }
                 _arenaDecorationObjects.Add(monolithGo);
 
                 Vector3 leftPos = monolithPos - monolithRight * 1.65f + monolithForward * 0.10f;
@@ -2326,23 +2823,39 @@ namespace ValheimTTT.Arena
                     leftTorch.transform.position = leftPos;
                 }
 
-                GameObject leftLightGo = new GameObject("RuneTorchLightL");
-                leftLightGo.hideFlags = HideFlags.HideAndDontSave;
-                leftLightGo.transform.SetParent(leftTorch.transform, worldPositionStays: false);
-                leftLightGo.transform.localPosition = new Vector3(0f, leftUsedCustomBrazier ? 1.92f : 1.35f, 0f);
-                AddTorchFlameParticles(leftLightGo, torchFlameA, torchFlameB);
-                Light leftLight = leftLightGo.AddComponent<Light>();
-                leftLight.type = LightType.Point;
-                leftLight.color = warmFlameAmber;
-                leftLight.range = 9.5f;
-                leftLight.intensity = 2.2f;
-                TttShrineLightFlicker leftFlicker = leftLightGo.AddComponent<TttShrineLightFlicker>();
-                leftFlicker.TargetLight = leftLight;
-                leftFlicker.BaseIntensity = 2.2f;
-                leftFlicker.Amplitude = 0.24f;
-                leftFlicker.Speed = 6.2f;
-                leftFlicker.PhaseOffset = i * 2.11f + 0.5f;
-                _testerMonolithLights.Add(new TesterMonolithLightEntry(testerId, leftLight, warmFlameAmber, 2.2f, leftFlicker));
+                if (leftUsedCustomBrazier)
+                {
+                    Light? builtInLeft = leftTorch.GetComponentInChildren<Light>();
+                    if (builtInLeft != null)
+                    {
+                        _testerMonolithLights.Add(new TesterMonolithLightEntry(
+                            testerId,
+                            builtInLeft,
+                            warmFlameAmber,
+                            builtInLeft.intensity,
+                            null));
+                    }
+                }
+                else
+                {
+                    GameObject leftLightGo = new GameObject("RuneTorchLightL");
+                    leftLightGo.hideFlags = HideFlags.HideAndDontSave;
+                    leftLightGo.transform.SetParent(leftTorch.transform, worldPositionStays: false);
+                    leftLightGo.transform.localPosition = new Vector3(0f, 1.35f, 0f);
+                    AddTorchFlameParticles(leftLightGo, torchFlameA, torchFlameB);
+                    Light leftLight = leftLightGo.AddComponent<Light>();
+                    leftLight.type = LightType.Point;
+                    leftLight.color = warmFlameAmber;
+                    leftLight.range = 10.0f;
+                    leftLight.intensity = 3.2f;
+                    TttShrineLightFlicker leftFlicker = leftLightGo.AddComponent<TttShrineLightFlicker>();
+                    leftFlicker.TargetLight = leftLight;
+                    leftFlicker.BaseIntensity = 3.2f;
+                    leftFlicker.Amplitude = 0.28f;
+                    leftFlicker.Speed = 6.2f;
+                    leftFlicker.PhaseOffset = i * 2.11f + 0.5f;
+                    _testerMonolithLights.Add(new TesterMonolithLightEntry(testerId, leftLight, warmFlameAmber, 3.2f, leftFlicker));
+                }
                 _arenaDecorationObjects.Add(leftTorch);
 
                 Vector3 rightPos = monolithPos + monolithRight * 1.65f + monolithForward * 0.10f;
@@ -2374,23 +2887,39 @@ namespace ValheimTTT.Arena
                     rightTorch.transform.position = rightPos;
                 }
 
-                GameObject rightLightGo = new GameObject("RuneTorchLightR");
-                rightLightGo.hideFlags = HideFlags.HideAndDontSave;
-                rightLightGo.transform.SetParent(rightTorch.transform, worldPositionStays: false);
-                rightLightGo.transform.localPosition = new Vector3(0f, rightUsedCustomBrazier ? 1.92f : 1.35f, 0f);
-                AddTorchFlameParticles(rightLightGo, torchFlameA, torchFlameB);
-                Light rightLight = rightLightGo.AddComponent<Light>();
-                rightLight.type = LightType.Point;
-                rightLight.color = warmFlameAmber;
-                rightLight.range = 9.5f;
-                rightLight.intensity = 2.2f;
-                TttShrineLightFlicker rightFlicker = rightLightGo.AddComponent<TttShrineLightFlicker>();
-                rightFlicker.TargetLight = rightLight;
-                rightFlicker.BaseIntensity = 2.2f;
-                rightFlicker.Amplitude = 0.24f;
-                rightFlicker.Speed = 5.8f;
-                rightFlicker.PhaseOffset = i * 2.11f + 2.7f;
-                _testerMonolithLights.Add(new TesterMonolithLightEntry(testerId, rightLight, warmFlameAmber, 2.2f, rightFlicker));
+                if (rightUsedCustomBrazier)
+                {
+                    Light? builtInRight = rightTorch.GetComponentInChildren<Light>();
+                    if (builtInRight != null)
+                    {
+                        _testerMonolithLights.Add(new TesterMonolithLightEntry(
+                            testerId,
+                            builtInRight,
+                            warmFlameAmber,
+                            builtInRight.intensity,
+                            null));
+                    }
+                }
+                else
+                {
+                    GameObject rightLightGo = new GameObject("RuneTorchLightR");
+                    rightLightGo.hideFlags = HideFlags.HideAndDontSave;
+                    rightLightGo.transform.SetParent(rightTorch.transform, worldPositionStays: false);
+                    rightLightGo.transform.localPosition = new Vector3(0f, 1.35f, 0f);
+                    AddTorchFlameParticles(rightLightGo, torchFlameA, torchFlameB);
+                    Light rightLight = rightLightGo.AddComponent<Light>();
+                    rightLight.type = LightType.Point;
+                    rightLight.color = warmFlameAmber;
+                    rightLight.range = 10.0f;
+                    rightLight.intensity = 3.2f;
+                    TttShrineLightFlicker rightFlicker = rightLightGo.AddComponent<TttShrineLightFlicker>();
+                    rightFlicker.TargetLight = rightLight;
+                    rightFlicker.BaseIntensity = 3.2f;
+                    rightFlicker.Amplitude = 0.28f;
+                    rightFlicker.Speed = 5.8f;
+                    rightFlicker.PhaseOffset = i * 2.11f + 2.7f;
+                    _testerMonolithLights.Add(new TesterMonolithLightEntry(testerId, rightLight, warmFlameAmber, 3.2f, rightFlicker));
+                }
                 _arenaDecorationObjects.Add(rightTorch);
 
                 // Mount custom 3D Detective Brass Astrolabe strictly for interior Detective Stations / blueprint arenas
@@ -2427,6 +2956,222 @@ namespace ValheimTTT.Arena
             }
         }
 
+        private static readonly (float RelX, float RelZ, string Tag)[] FjordKeepCourtyardTorchOffsets =
+        {
+            // 4 primary courtyard corners (±4.8m, ±4.8m from Great Mead Hall stone courtyard origin at (0, -29))
+            (-4.8f, -33.8f, "CornerSW"),
+            ( 4.8f, -33.8f, "CornerSE"),
+            (-4.8f, -24.2f, "CornerNW"),
+            ( 4.8f, -24.2f, "CornerNE"),
+            // Symmetrical west & east fortress alcove flanks for warm wall-wash & hero depth framing
+            (-9.2f, -33.2f, "AlcoveWSW"),
+            (-9.2f, -25.4f, "AlcoveWNW"),
+            ( 9.2f, -33.2f, "AlcoveESE"),
+            ( 9.2f, -25.4f, "AlcoveENE")
+        };
+
+        private float ResolveFjordKeepCourtyardFloorY(float worldX, float worldZ)
+        {
+            RaycastHit[] hits = Physics.RaycastAll(
+                new Vector3(worldX, _elevationY + 2.2f, worldZ),
+                Vector3.down,
+                3.0f,
+                Physics.DefaultRaycastLayers,
+                QueryTriggerInteraction.Ignore);
+
+            if (hits != null && hits.Length > 0)
+            {
+                float bestY = float.MinValue;
+                bool found = false;
+                for (int i = 0; i < hits.Length; i++)
+                {
+                    Collider? col = hits[i].collider;
+                    if (col == null || col.GetComponentInParent<Player>() != null)
+                    {
+                        continue;
+                    }
+
+                    if (_arenaDecorationsRoot != null && col.transform.IsChildOf(_arenaDecorationsRoot.transform))
+                    {
+                        continue;
+                    }
+
+                    float hy = hits[i].point.y;
+                    if (hy >= _elevationY - 0.15f && hy <= _elevationY + 0.95f && hy > bestY)
+                    {
+                        bestY = hy;
+                        found = true;
+                    }
+                }
+
+                if (found)
+                {
+                    return bestY;
+                }
+            }
+
+            return _elevationY;
+        }
+
+        private void SpawnFjordKeepCourtyardDecorations(ArenaDefinition arena)
+        {
+            if (GUIManager.IsHeadless() ||
+                _arenaDecorationsRoot == null ||
+                arena == null ||
+                _isOpenWorldActive ||
+                !string.Equals(arena.Name, "FjordKeep", StringComparison.OrdinalIgnoreCase))
+            {
+                return;
+            }
+
+            Physics.SyncTransforms();
+
+            string[] warmTorchPrefabs = { "piece_groundtorch_wood", "piece_groundtorch", "piece_groundtorch_red" };
+            Color warmFlameAmber = new Color(1.0f, 140f / 255f, 50f / 255f);
+            Color torchFlameA = new Color(1.0f, 0.78f, 0.28f, 0.92f);
+            Color torchFlameB = new Color(1.0f, 0.42f, 0.10f, 0.76f);
+            Color azureDivinationGlow = new Color(0.26f, 0.84f, 1.0f);
+
+            // Mount zero-ZDO custom wrought-iron roaring fire-braziers flanking the FjordKeep stone courtyard
+            // (primary ±4.8m, ±4.8m corners + symmetrical west/east keep wall flanks).
+            for (int i = 0; i < FjordKeepCourtyardTorchOffsets.Length; i++)
+            {
+                var slot = FjordKeepCourtyardTorchOffsets[i];
+                float wx = _centerX + slot.RelX;
+                float wz = _centerZ + slot.RelZ;
+                float wy = ResolveFjordKeepCourtyardFloorY(wx, wz);
+                Vector3 torchPos = new Vector3(wx, wy, wz);
+                Vector3 toHallCenter = new Vector3((_centerX - wx), 0f, (_centerZ - 29.0f - wz));
+                Quaternion torchRot = toHallCenter.sqrMagnitude > 0.01f
+                    ? Quaternion.LookRotation(toHallCenter.normalized, Vector3.up)
+                    : Quaternion.identity;
+
+                GameObject? brazierGo = TttCustomModelBuilder.CreateIronTorchBrazierInstance(
+                    $"ValheimTTT_FjordKeep_IronBrazier_{slot.Tag}",
+                    torchPos,
+                    torchRot,
+                    _arenaDecorationsRoot.transform);
+
+                if (brazierGo == null)
+                {
+                    brazierGo = InstantiateZeroZdoArenaVisual(
+                        warmTorchPrefabs,
+                        torchPos,
+                        torchRot,
+                        _arenaDecorationsRoot.transform,
+                        $"ValheimTTT_FjordKeep_CourtyardTorch_{slot.Tag}");
+
+                    if (brazierGo != null)
+                    {
+                        GameObject lightGo = new GameObject($"FjordKeepTorchLight_{slot.Tag}")
+                        {
+                            hideFlags = HideFlags.HideAndDontSave
+                        };
+                        lightGo.transform.SetParent(brazierGo.transform, worldPositionStays: false);
+                        lightGo.transform.localPosition = new Vector3(0f, 1.55f, 0f);
+                        AddTorchFlameParticles(lightGo, torchFlameA, torchFlameB);
+
+                        Light light = lightGo.AddComponent<Light>();
+                        light.type = LightType.Point;
+                        light.color = warmFlameAmber;
+                        light.range = 7.5f;
+                        light.intensity = 2.1f;
+                        light.shadows = LightShadows.None;
+
+                        TttShrineLightFlicker flicker = lightGo.AddComponent<TttShrineLightFlicker>();
+                        flicker.TargetLight = light;
+                        flicker.BaseIntensity = 2.1f;
+                        flicker.Amplitude = 0.22f;
+                        flicker.Speed = 6.4f;
+                        flicker.PhaseOffset = i * 1.13f;
+                    }
+                }
+
+                if (brazierGo != null)
+                {
+                    _arenaDecorationObjects.Add(brazierGo);
+                }
+            }
+
+            // Mount 1 custom 3D Detective Brass Astrolabe focal centerpiece atop a raised stone pedestal
+            // along the keep hall's central Z=-28 axis (cleanly framed in the west gallery without obstructing doors/stairs/spawns).
+            float pedX = _centerX - 8.2f;
+            float pedZ = _centerZ - 28.0f;
+            float pedFloorY = ResolveFjordKeepCourtyardFloorY(pedX, pedZ);
+            Vector3 pedestalPos = new Vector3(pedX, pedFloorY, pedZ);
+            float pedestalTopY = pedFloorY + 0.86f;
+
+            GameObject? pedestalGo = InstantiateZeroZdoArenaVisual(
+                new[] { "stone_wall_1x1", "stone_pillar", "stone_wall_2x1" },
+                pedestalPos,
+                Quaternion.identity,
+                _arenaDecorationsRoot.transform,
+                "ValheimTTT_FjordKeep_AstrolabePedestal");
+
+            if (pedestalGo != null)
+            {
+                pedestalGo.transform.localScale = new Vector3(1.10f, 0.86f, 1.10f);
+                Renderer[] pedRenderers = pedestalGo.GetComponentsInChildren<Renderer>(false);
+                bool hasBounds = false;
+                float measuredMaxY = float.MinValue;
+                for (int r = 0; r < pedRenderers.Length; r++)
+                {
+                    if (pedRenderers[r] != null)
+                    {
+                        float bMaxY = pedRenderers[r].bounds.max.y;
+                        if (bMaxY > measuredMaxY)
+                        {
+                            measuredMaxY = bMaxY;
+                            hasBounds = true;
+                        }
+                    }
+                }
+
+                if (hasBounds && measuredMaxY >= pedFloorY + 0.45f && measuredMaxY <= pedFloorY + 1.40f)
+                {
+                    pedestalTopY = measuredMaxY;
+                }
+
+                _arenaDecorationObjects.Add(pedestalGo);
+            }
+
+            Vector3 astrolabePos = new Vector3(pedX, pedestalTopY + 0.13f, pedZ);
+            Quaternion astrolabeRot = Quaternion.Euler(0f, 90f, 0f);
+            GameObject? courtyardAstrolabe = TttCustomModelBuilder.CreateDetectiveAstrolabeInstance(
+                "ValheimTTT_FjordKeep_DetectiveAstrolabe",
+                astrolabePos,
+                astrolabeRot,
+                _arenaDecorationsRoot.transform);
+
+            if (courtyardAstrolabe != null)
+            {
+                courtyardAstrolabe.transform.localScale = new Vector3(1.16f, 1.16f, 1.16f);
+
+                GameObject astrolabeLightGo = new GameObject("FjordKeepAstrolabeGlow")
+                {
+                    hideFlags = HideFlags.HideAndDontSave
+                };
+                astrolabeLightGo.transform.SetParent(courtyardAstrolabe.transform, worldPositionStays: false);
+                astrolabeLightGo.transform.localPosition = new Vector3(0f, 0.88f, 0f);
+
+                Light astrolabeLight = astrolabeLightGo.AddComponent<Light>();
+                astrolabeLight.type = LightType.Point;
+                astrolabeLight.color = azureDivinationGlow;
+                astrolabeLight.range = 5.5f;
+                astrolabeLight.intensity = 1.65f;
+                astrolabeLight.shadows = LightShadows.None;
+
+                TttShrineLightFlicker astrolabeFlicker = astrolabeLightGo.AddComponent<TttShrineLightFlicker>();
+                astrolabeFlicker.TargetLight = astrolabeLight;
+                astrolabeFlicker.BaseIntensity = 1.65f;
+                astrolabeFlicker.Amplitude = 0.14f;
+                astrolabeFlicker.Speed = 2.6f;
+                astrolabeFlicker.PhaseOffset = 0.9f;
+
+                _arenaDecorationObjects.Add(courtyardAstrolabe);
+            }
+        }
+
         private void HandleClientTesterResult(string testerId, bool isTraitor)
         {
             if (_testerMonolithLights.Count == 0)
@@ -2460,6 +3205,7 @@ namespace ValheimTTT.Arena
                         {
                             entry.Flicker.BaseIntensity = 3.4f;
                         }
+                        TttCustomModelBuilder.SetLightFlickerBaseIntensity(entry.Light, 3.4f);
                         matchedSpecific = true;
                     }
                 }
@@ -2483,6 +3229,7 @@ namespace ValheimTTT.Arena
                     {
                         entry.Flicker.BaseIntensity = 3.4f;
                     }
+                    TttCustomModelBuilder.SetLightFlickerBaseIntensity(entry.Light, 3.4f);
                 }
             }
         }
@@ -2500,11 +3247,12 @@ namespace ValheimTTT.Arena
 
                 entry.Light.color = entry.IdleColor;
                 entry.Light.intensity = entry.IdleIntensity;
-                entry.Light.range = 8.0f;
+                entry.Light.range = entry.IdleIntensity >= 3.0f ? 10.0f : 7.0f;
                 if (entry.Flicker != null)
                 {
                     entry.Flicker.BaseIntensity = entry.IdleIntensity;
                 }
+                TttCustomModelBuilder.SetLightFlickerBaseIntensity(entry.Light, entry.IdleIntensity);
             }
         }
 
@@ -2704,8 +3452,24 @@ namespace ValheimTTT.Arena
         {
             TttSabotageFixture.ResetRoundState();
             _testerMonolithLights.Clear();
+            Vector3? previousShrinePos = PrimaryBloodOathShrinePos;
             PrimaryBloodOathShrinePos = null;
             PrimaryBloodOathShrineRot = Quaternion.identity;
+
+            if (previousShrinePos.HasValue && !GUIManager.IsHeadless())
+            {
+                try
+                {
+                    if (ClutterSystem.instance != null)
+                    {
+                        ClutterSystem.instance.ResetGrass(previousShrinePos.Value, OpenWorldShrineVegetationClearRadiusMeters);
+                    }
+                }
+                catch
+                {
+                    // Ignore ClutterSystem restore failures during teardown.
+                }
+            }
 
             for (int i = 0; i < _arenaDecorationObjects.Count; i++)
             {
@@ -2748,9 +3512,10 @@ namespace ValheimTTT.Arena
                 _wardTorchStagingHolder = null;
             }
 
-            if (_wardRingRenderer != null && _wardRingRenderer.material != null)
+            if (_wardRingMaterial != null)
             {
-                UnityEngine.Object.Destroy(_wardRingRenderer.material);
+                UnityEngine.Object.Destroy(_wardRingMaterial);
+                _wardRingMaterial = null;
             }
 
             if (_wardRingObject != null)
@@ -2849,7 +3614,8 @@ namespace ValheimTTT.Arena
             for (int i = 0; i < definition.PlayerSpawns.Count; i++)
             {
                 ArenaSpawnDef sp = definition.PlayerSpawns[i];
-                _worldSpawns.Add((centerX + sp.X, elevationY + sp.Y, centerZ + sp.Z, sp.Yaw));
+                float spY = FjordKeepCourtyardGeometry.NormalizeSpawnY(definition.Name, sp.X, sp.Y, sp.Z);
+                _worldSpawns.Add((centerX + sp.X, elevationY + spY, centerZ + sp.Z, sp.Yaw));
             }
 
             if (_worldSpawns.Count == 0)
@@ -3176,9 +3942,12 @@ namespace ValheimTTT.Arena
             if (ZNetScene.instance == null) return;
 
             Vector3 origin = new Vector3(centerX, elevationY, centerZ);
-            for (int i = 0; i < definition.Pieces.Count; i++)
+            List<BlueprintPieceDef> spawnPieces = FjordKeepCourtyardGeometry.BuildSanitizedSpawnPieces(
+                definition.Name,
+                definition.Pieces);
+            for (int i = 0; i < spawnPieces.Count; i++)
             {
-                SpawnSinglePiece(definition.Pieces[i], origin, nonPersistent, snapOutdoorYardProps, definition);
+                SpawnSinglePiece(spawnPieces[i], origin, nonPersistent, snapOutdoorYardProps, definition);
             }
         }
 
@@ -3505,7 +4274,7 @@ namespace ValheimTTT.Arena
 
         internal static bool IsViewerInSkyArena()
         {
-            if ((ZNet.instance != null && ZNet.instance.IsDedicated()) || GUIManager.IsHeadless())
+            if (GUIManager.IsHeadless())
             {
                 return false;
             }
@@ -3531,7 +4300,7 @@ namespace ValheimTTT.Arena
 
         internal static bool IsViewerInActiveArena()
         {
-            if ((ZNet.instance != null && ZNet.instance.IsDedicated()) || GUIManager.IsHeadless())
+            if (GUIManager.IsHeadless())
             {
                 return false;
             }
@@ -3876,6 +4645,24 @@ namespace ValheimTTT.Arena
             {
                 __result = false;
             }
+        }
+
+        [HarmonyPatch(typeof(ClutterSystem), nameof(ClutterSystem.GetGroundInfo))]
+        [HarmonyPrefix]
+        private static bool ClutterSystem_GetGroundInfo_Prefix(Vector3 p, ref bool __result)
+        {
+            if (GUIManager.IsHeadless() || !TttSessionGate.IsActiveSession)
+            {
+                return true;
+            }
+
+            if (Instance.IsPointInsideShrineVegetationClearZone(p))
+            {
+                __result = false;
+                return false;
+            }
+
+            return true;
         }
 
         [HarmonyPatch(typeof(EnvMan), nameof(EnvMan.IsWet))]

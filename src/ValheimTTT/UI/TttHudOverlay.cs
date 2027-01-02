@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Runtime.CompilerServices;
+using HarmonyLib;
 using Jotunn.Managers;
 using UnityEngine;
 using ValheimTTT.Combat;
@@ -257,11 +258,15 @@ namespace ValheimTTT.UI
         private static readonly (TttRadarLegendKind Kind, string Label)[] BaseRadarLegendEntries =
         {
             (TttRadarLegendKind.You, "You"),
-            (TttRadarLegendKind.Tester, "Test"),
+            (TttRadarLegendKind.Tester, "Shrine"),
             (TttRadarLegendKind.Hearth, "Fire"),
             (TttRadarLegendKind.Corpse, "Body"),
             (TttRadarLegendKind.Intel, "Ping")
         };
+
+        private static readonly Vector3[] _minimapCornersScratch = new Vector3[4];
+        private static readonly float[] _radarLegendWidthScratch = new float[6];
+        private GUIContent[]? _radarLegendContents;
 
         private GUIStyle? _panelStyle;
         private GUIStyle? _titleStyle;
@@ -271,6 +276,8 @@ namespace ValheimTTT.UI
         private GUIStyle? _footerStyle;
         private GUIStyle? _badgeStripLabelStyle;
         private GUIStyle? _legendLabelStyle;
+        private GUIStyle? _legendLabelCompactStyle;
+        private GUIStyle? _crestGlyphStyle;
         private GUIStyle? _bannerTitleStyle;
         private GUIStyle? _bannerSubStyle;
         private GUIStyle? _bannerCueStyle;
@@ -283,8 +290,86 @@ namespace ValheimTTT.UI
         private GUIStyle? _eclipseBannerShadowStyle;
         private Texture2D? _bgTex;
         private Texture2D? _oakInsetTex;
+        private Texture2D? _darkOakWoodTex;
+        private Texture2D? _statusCardPanelTex;
+        private Texture2D? _carvedCrestBannerTex;
         private Texture2D? _whiteTex;
         private Texture2D? _eclipseVignetteTex;
+
+        private static readonly Color WarmBronzeTrim = new Color(200f / 255f, 155f / 255f, 76f / 255f, 0.95f);   // #C89B4C
+        private static readonly Color HammeredIronFrame = new Color(46f / 255f, 43f / 255f, 40f / 255f, 1f);     // #2E2B28
+        private static readonly Color BurnishedGoldFiligree = new Color(196f / 255f, 152f / 255f, 64f / 255f, 0.94f); // #C49840
+        private static readonly Color DarkOakRecessedWell = new Color(24f / 255f, 18f / 255f, 13f / 255f, 0.96f); // #18120D
+        private static readonly Color DarkOakGroove = new Color(11f / 255f, 8f / 255f, 6f / 255f, 0.96f);
+        private static readonly Color VitalBarHpFill = new Color(184f / 255f, 41f / 255f, 41f / 255f, 1f);        // #B82929 crimson
+        private static readonly Color VitalBarHpLowFill = new Color(235f / 255f, 62f / 255f, 52f / 255f, 1f);     // #EB3E34 alert crimson
+        private static readonly Color VitalBarStaminaFill = new Color(229f / 255f, 169f / 255f, 50f / 255f, 1f);  // #E5A932 golden-amber
+        private static readonly Color VitalBarStaminaLowFill = new Color(204f / 255f, 108f / 255f, 32f / 255f, 1f); // #CC6C20 low burnt-amber
+
+        internal static float SrgbChannelToImGuiLinear(float c)
+        {
+            if (c <= 0f) return 0f;
+            if (c >= 1f) return 1f;
+            return c <= 0.04045f ? c / 12.92f : (float)Math.Pow((c + 0.055) / 1.055, 2.4);
+        }
+
+        private static Color ToImGuiLinearColor(Color srgb)
+        {
+            return new Color(
+                SrgbChannelToImGuiLinear(srgb.r),
+                SrgbChannelToImGuiLinear(srgb.g),
+                SrgbChannelToImGuiLinear(srgb.b),
+                srgb.a);
+        }
+
+        internal static float ComputeVitalBarFillFractionCore(float currentValue, float maxValue)
+        {
+            if (maxValue <= 0.0001f || float.IsNaN(currentValue) || float.IsInfinity(currentValue))
+            {
+                return 0f;
+            }
+
+            float frac = currentValue / maxValue;
+            if (frac < 0f) return 0f;
+            if (frac > 1f) return 1f;
+            return frac;
+        }
+
+        private static class LayoutOptions
+        {
+            public static readonly GUILayoutOption[] Height21 = { GUILayout.Height(21f) };
+            public static readonly GUILayoutOption[] HpBar = { GUILayout.Width(124f), GUILayout.Height(10f) };
+            public static readonly GUILayoutOption[] StaminaBar = { GUILayout.Width(124f), GUILayout.Height(10f) };
+            public static readonly GUILayoutOption[] VitalReadout = { GUILayout.Width(64f), GUILayout.Height(16f) };
+            public static readonly GUILayoutOption[] Height17 = { GUILayout.Height(17f) };
+            public static readonly GUILayoutOption[] Height16 = { GUILayout.Height(16f) };
+            public static readonly GUILayoutOption[] Height15 = { GUILayout.Height(15f) };
+        }
+
+        [HarmonyPatch(typeof(KeyHints), nameof(KeyHints.UpdateHints))]
+        private static class VanillaKeyHintsSuppressPatch
+        {
+            [HarmonyPrefix]
+            private static bool Prefix(KeyHints __instance)
+            {
+                if (GUIManager.IsHeadless() || !TttSessionGate.IsActiveSession)
+                {
+                    return true;
+                }
+
+                if (Menu.IsVisible() || (Hud.instance != null && Hud.IsPieceSelectionVisible()))
+                {
+                    return true;
+                }
+
+                if (__instance != null)
+                {
+                    __instance.DisableAll();
+                }
+
+                return false;
+            }
+        }
 
         private static bool IsEnabled => TttSessionGate.IsActiveOrHeadlessTest;
 
@@ -306,7 +391,7 @@ namespace ValheimTTT.UI
                 TttRole.Detective =>
                     "DETECTIVE — Inspect bodies [E], buy forensic tools [M], & call out suspects [Z]!",
                 TttRole.Traitor =>
-                    "TRAITOR — Eliminate all Innocents secretly! Press [M] Buy Shop, [Y] Traitor Radio, or /ttt_fog!",
+                    "TRAITOR — Use [M] Traitor Armory, [B] Disguiser, or sabotage the village.",
                 TttRole.Jester =>
                     "JESTER — Deal 0 damage & bait an Innocent into killing you to win solo! Press [Z] Callouts or [F1] Guide.",
                 TttRole.Glitch =>
@@ -444,9 +529,102 @@ namespace ValheimTTT.UI
                 return;
             }
 
-            var go = new GameObject("ValheimTTT_HudOverlay");
+            var go = new GameObject("ValheimTTT_HudOverlay")
+            {
+                hideFlags = HideFlags.HideAndDontSave
+            };
             DontDestroyOnLoad(go);
             _instance = go.AddComponent<TttHudOverlay>();
+        }
+
+        internal static void Dispose()
+        {
+            UnwireEvents();
+            Reset();
+
+            if (_instance != null)
+            {
+                GameObject hudGo = _instance.gameObject;
+                _instance = null;
+                if (hudGo != null)
+                {
+                    Destroy(hudGo);
+                }
+            }
+
+            if (_roleAudio2D != null)
+            {
+                GameObject audioGo = _roleAudio2D.gameObject;
+                _roleAudio2D = null;
+                if (audioGo != null)
+                {
+                    Destroy(audioGo);
+                }
+            }
+
+            DestroyStaticUnityObject(ref _innocentStingClip);
+            DestroyStaticUnityObject(ref _detectiveStingClip);
+            DestroyStaticUnityObject(ref _traitorStingClip);
+            DestroyStaticUnityObject(ref _jesterStingClip);
+            DestroyStaticUnityObject(ref _glitchStingClip);
+            DestroyStaticUnityObject(ref _phantomStingClip);
+            DestroyStaticUnityObject(ref _infectedStingClip);
+            DestroyStaticUnityObject(ref _hunterStingClip);
+            DestroyStaticUnityObject(ref _swapperStingClip);
+            DestroyStaticUnityObject(ref _deputyStingClip);
+            DestroyStaticUnityObject(ref _jackalStingClip);
+            DestroyStaticUnityObject(ref _mediumStingClip);
+            DestroyStaticUnityObject(ref _wardChime2DClip);
+
+            DestroyStaticUnityObject(ref _spiritWispStagingHolder);
+            DestroyStaticUnityObject(ref _spiritWispMaterial);
+            DestroyStaticUnityObject(ref _spiritWispParticleMaterial);
+
+            TttHostMenuModal.Dispose();
+        }
+
+        private static void DestroyStaticUnityObject<T>(ref T? obj) where T : UnityEngine.Object
+        {
+            if (obj != null)
+            {
+                Destroy(obj);
+                obj = null;
+            }
+        }
+
+        private static void UnwireEvents()
+        {
+            if (_eventsWired)
+            {
+                _eventsWired = false;
+                UnicastRpcBus.OnRoleAssigned -= OnRoleAssigned;
+                UnicastRpcBus.OnRoundStateReceived -= OnRoundStateReceived;
+                UnicastRpcBus.OnCreditsUpdated -= OnCreditsUpdated;
+                UnicastRpcBus.OnDnaPingReceived -= OnDnaPingReceived;
+                UnicastRpcBus.OnRadarPingReceived -= OnRadarPingReceived;
+                UnicastRpcBus.OnShardProgressReceived -= UpdateShardProgress;
+                UnicastRpcBus.OnArenaSyncReceived -= OnArenaSyncReceived;
+                UnicastRpcBus.OnSabotageSyncReceived -= ApplySabotageSync;
+                UnicastRpcBus.OnSpiritEchoReceived -= ApplySpiritEchoSync;
+                UnicastRpcBus.OnWardPingReceived -= ApplyWardPing;
+                TttEffectiveConfig.OnEffectiveConfigChanged -= OnEffectiveConfigChanged;
+            }
+
+            if (_keybindEventsWired && TttConfig.Instance != null)
+            {
+                _keybindEventsWired = false;
+                TttConfig cfg = TttConfig.Instance;
+                cfg.ProximityPushToTalkKey.SettingChanged -= OnKeybindSettingChanged;
+                cfg.TraitorRadioPushToTalkKey.SettingChanged -= OnKeybindSettingChanged;
+                cfg.BuyMenuKey.SettingChanged -= OnKeybindSettingChanged;
+                cfg.InventoryKey.SettingChanged -= OnKeybindSettingChanged;
+                cfg.DisguiserKey.SettingChanged -= OnKeybindSettingChanged;
+                cfg.CorpseBagKey.SettingChanged -= OnKeybindSettingChanged;
+                cfg.CorpseDragKey.SettingChanged -= OnKeybindSettingChanged;
+                cfg.HostMenuKey.SettingChanged -= OnKeybindSettingChanged;
+                cfg.HelpKey.SettingChanged -= OnKeybindSettingChanged;
+                cfg.CalloutWheelKey.SettingChanged -= OnKeybindSettingChanged;
+            }
         }
 
         public static void WireEvents()
@@ -719,7 +897,10 @@ namespace ValheimTTT.UI
         {
             if (_roleAudio2D == null)
             {
-                var go = new GameObject("ValheimTTT_StingAudio2D");
+                var go = new GameObject("ValheimTTT_StingAudio2D")
+                {
+                    hideFlags = HideFlags.HideAndDontSave
+                };
                 DontDestroyOnLoad(go);
                 AudioSource src = go.AddComponent<AudioSource>();
                 src.spatialBlend = 0f;
@@ -777,6 +958,7 @@ namespace ValheimTTT.UI
             }
 
             _wardChime2DClip = AudioClip.Create("TTT_WardChime2D", len, 1, sampleRate, stream: false);
+            _wardChime2DClip.hideFlags = HideFlags.HideAndDontSave;
             _wardChime2DClip.SetData(samples, 0);
             return _wardChime2DClip;
         }
@@ -985,7 +1167,10 @@ namespace ValheimTTT.UI
                     ?? Shader.Find("Standard");
                 if (shader != null)
                 {
-                    _spiritWispMaterial = new Material(shader);
+                    _spiritWispMaterial = new Material(shader)
+                    {
+                        hideFlags = HideFlags.HideAndDontSave
+                    };
                     _spiritWispMaterial.color = new Color(0.32f, 0.94f, 1.0f, 0.92f);
                     if (_spiritWispMaterial.HasProperty("_EmissionColor"))
                     {
@@ -1075,7 +1260,10 @@ namespace ValheimTTT.UI
                         ?? Shader.Find("Sprites/Default");
                     if (particleShader != null)
                     {
-                        _spiritWispParticleMaterial = new Material(particleShader);
+                        _spiritWispParticleMaterial = new Material(particleShader)
+                        {
+                            hideFlags = HideFlags.HideAndDontSave
+                        };
                         _spiritWispParticleMaterial.color = new Color(0.32f, 0.94f, 1.0f, 0.88f);
                     }
                 }
@@ -1283,6 +1471,7 @@ namespace ValheimTTT.UI
             }
 
             AudioClip clip = AudioClip.Create(name, len, 1, sampleRate, stream: false);
+            clip.hideFlags = HideFlags.HideAndDontSave;
             clip.SetData(samples, 0);
             return clip;
         }
@@ -1390,7 +1579,7 @@ namespace ValheimTTT.UI
                     return $"Fellow Traitors: {string.Join(", ", allies)}";
                 }
 
-                return "You are the lone Traitor. Eliminate all Innocents.";
+                return "You are the lone Traitor. Strike from the shadows.";
             }
 
             return string.Empty;
@@ -1675,6 +1864,24 @@ namespace ValheimTTT.UI
                 _oakInsetTex = null;
             }
 
+            if (_darkOakWoodTex != null)
+            {
+                Destroy(_darkOakWoodTex);
+                _darkOakWoodTex = null;
+            }
+
+            if (_statusCardPanelTex != null)
+            {
+                Destroy(_statusCardPanelTex);
+                _statusCardPanelTex = null;
+            }
+
+            if (_carvedCrestBannerTex != null)
+            {
+                Destroy(_carvedCrestBannerTex);
+                _carvedCrestBannerTex = null;
+            }
+
             if (_whiteTex != null)
             {
                 Destroy(_whiteTex);
@@ -1693,6 +1900,7 @@ namespace ValheimTTT.UI
             const int size = 64;
             var tex = new Texture2D(size, size, TextureFormat.RGBA32, mipChain: false)
             {
+                hideFlags = HideFlags.HideAndDontSave,
                 wrapMode = TextureWrapMode.Clamp,
                 filterMode = FilterMode.Bilinear
             };
@@ -1716,6 +1924,460 @@ namespace ValheimTTT.UI
             return tex;
         }
 
+        private static Texture2D BuildDarkOakWoodTexture()
+        {
+            const int width = 128;
+            const int height = 64;
+            var tex = new Texture2D(width, height, TextureFormat.RGBA32, mipChain: false)
+            {
+                name = "ValheimTTT_DarkOakWoodTex",
+                hideFlags = HideFlags.HideAndDontSave,
+                wrapMode = TextureWrapMode.Repeat,
+                filterMode = FilterMode.Bilinear
+            };
+
+            // Warm roasted dark-oak horizontal plank base (#2B1E15) with crisp plank bevels & organic woodgrain
+            const float baseR = 43f / 255f;
+            const float baseG = 30f / 255f;
+            const float baseB = 21f / 255f;
+            var pixels = new Color[width * height];
+
+            for (int y = 0; y < height; y++)
+            {
+                float v = y / (float)height;
+                int plankLocal = y % 32;
+                float plankSeam = plankLocal == 0 ? -0.075f : (plankLocal == 1 ? 0.028f : (plankLocal == 31 ? -0.028f : 0f));
+                float plankTint = (y / 32) == 0 ? 1.03f : 0.95f;
+                for (int x = 0; x < width; x++)
+                {
+                    float u = x / (float)width;
+                    float wave = Mathf.Sin(u * Mathf.PI * 2f) * 1.6f + Mathf.Sin(u * Mathf.PI * 6f + 0.9f) * 0.65f;
+                    float grain = Mathf.Sin((y * 0.72f) + wave) * 0.026f
+                                + Mathf.Sin((y * 1.85f) + (u * Mathf.PI * 4f)) * 0.012f;
+                    float edgeVignette = 1f - Mathf.Abs(v - 0.5f) * 0.28f;
+                    float r = Mathf.Clamp01((baseR * plankTint + grain + plankSeam) * edgeVignette);
+                    float g = Mathf.Clamp01((baseG * plankTint + grain * 0.78f + plankSeam * 0.80f) * edgeVignette);
+                    float b = Mathf.Clamp01((baseB * plankTint + grain * 0.58f + plankSeam * 0.65f) * edgeVignette);
+                    pixels[y * width + x] = new Color(r, g, b, 0.985f);
+                }
+            }
+
+            tex.SetPixels(pixels);
+            tex.Apply(updateMipmaps: false, makeNoLongerReadable: true);
+            return tex;
+        }
+
+        private static Texture2D BuildStatusCardPanelTexture()
+        {
+            const int width = 368;
+            const int height = 148;
+            var tex = new Texture2D(width, height, TextureFormat.RGBA32, mipChain: false)
+            {
+                name = "ValheimTTT_DarkOakRivetedCardTex",
+                hideFlags = HideFlags.HideAndDontSave,
+                wrapMode = TextureWrapMode.Clamp,
+                filterMode = FilterMode.Bilinear
+            };
+
+            const int ironBorder = 7;
+            const int grooveOuter = ironBorder + 2;
+            const int filigreeOuter = grooveOuter + 2;
+
+            // Corner & mid-edge iron rivet centers (in pixel coordinates, y=0 bottom)
+            Vector2[] rivets =
+            {
+                new Vector2(8.5f, 8.5f),
+                new Vector2(width - 9.5f, 8.5f),
+                new Vector2(8.5f, height - 9.5f),
+                new Vector2(width - 9.5f, height - 9.5f),
+                new Vector2(width * 0.5f, 4.5f),
+                new Vector2(width * 0.5f, height - 5.5f)
+            };
+
+            Color goldBright = new Color(224f / 255f, 184f / 255f, 94f / 255f, 1f);
+            Color goldMid = new Color(184f / 255f, 138f / 255f, 54f / 255f, 1f);
+            Color goldShadow = new Color(118f / 255f, 84f / 255f, 32f / 255f, 1f);
+            Color deepGroove = new Color(12f / 255f, 8f / 255f, 5f / 255f, 0.99f);
+
+            var pixels = new Color[width * height];
+            for (int y = 0; y < height; y++)
+            {
+                float v = y / (float)(height - 1);
+                int distBottom = y;
+                int distTop = (height - 1) - y;
+                int distY = Mathf.Min(distBottom, distTop);
+
+                for (int x = 0; x < width; x++)
+                {
+                    float u = x / (float)(width - 1);
+                    int distLeft = x;
+                    int distRight = (width - 1) - x;
+                    int distX = Mathf.Min(distLeft, distRight);
+                    int edgeDist = Mathf.Min(distX, distY);
+
+                    // 1px outer forged silhouette shadow
+                    if (edgeDist == 0)
+                    {
+                        pixels[y * width + x] = new Color(0.04f, 0.03f, 0.025f, 0.96f);
+                        continue;
+                    }
+
+                    // Corner reinforcement iron L-plates extend 16px inward at each corner
+                    bool inCornerPlate = (distX < 16 && distY < 16) && (distX < 14 || distY < 14);
+                    bool inIronFrame = edgeDist < ironBorder || inCornerPlate;
+
+                    Color pixel;
+                    if (inIronFrame)
+                    {
+                        // Thick dark hammered-iron border with anvil-hammer micro-mottling and forged bevels
+                        float hammer = Mathf.Sin(x * 0.55f + y * 0.37f) * 0.022f
+                                     + Mathf.Sin(x * 1.31f - y * 0.93f) * 0.015f
+                                     + Mathf.Sin((x + y) * 0.21f) * 0.012f;
+                        float baseIron = 0.165f + hammer;
+
+                        // Forged top-left metallic catchlight vs bottom-right dark bevel
+                        if (distTop == 1 || distLeft == 1)
+                        {
+                            baseIron += 0.13f;
+                        }
+                        else if (distTop == 2 || distLeft == 2)
+                        {
+                            baseIron += 0.055f;
+                        }
+                        else if (distBottom == 1 || distRight == 1 || edgeDist == ironBorder - 1)
+                        {
+                            baseIron -= 0.075f;
+                        }
+
+                        if (inCornerPlate && edgeDist >= ironBorder)
+                        {
+                            baseIron += 0.028f;
+                            if (distX == 15 || distY == 15)
+                            {
+                                baseIron -= 0.09f;
+                            }
+                            else if (distX == 14 || distY == 14)
+                            {
+                                baseIron += 0.05f;
+                            }
+                        }
+
+                        pixel = new Color(
+                            Mathf.Clamp01(baseIron * 1.04f),
+                            Mathf.Clamp01(baseIron * 0.98f),
+                            Mathf.Clamp01(baseIron * 0.92f),
+                            0.995f);
+                    }
+                    else if (edgeDist < grooveOuter)
+                    {
+                        // Recessed dark carved channel separating hammered iron from gold filigree
+                        pixel = deepGroove;
+                    }
+                    else if (edgeDist < filigreeOuter)
+                    {
+                        // Warm burnished-gold inner filigree trim with subtle top-lit metallic gradient
+                        float sheen = 0.55f + 0.45f * v + Mathf.Sin(u * Mathf.PI * 10f) * 0.08f;
+                        Color gold = Color.Lerp(goldShadow, goldBright, Mathf.Clamp01(sheen));
+                        if (edgeDist == filigreeOuter - 1)
+                        {
+                            gold = Color.Lerp(gold, goldMid, 0.4f);
+                        }
+                        pixel = gold;
+                    }
+                    else
+                    {
+                        // Rich dark-oak horizontal plank woodgrain interior (4 planks across height)
+                        const int plankHeight = 32;
+                        int interiorY = y - filigreeOuter;
+                        int plankIdx = interiorY / plankHeight;
+                        int plankLocalY = interiorY % plankHeight;
+
+                        // Subtle plank-to-plank oak warmth variation
+                        float plankShade = (plankIdx % 2 == 0) ? 1.04f : 0.93f;
+                        if (plankIdx == 2) plankShade *= 0.97f;
+
+                        // Crisp horizontal plank bevel seam (dark groove + warm upper highlight lip)
+                        float seamDelta = 0f;
+                        if (plankLocalY == 0 && plankIdx > 0)
+                        {
+                            seamDelta = -0.105f;
+                        }
+                        else if (plankLocalY == 1 && plankIdx > 0)
+                        {
+                            seamDelta = 0.036f;
+                        }
+                        else if (plankLocalY == plankHeight - 1)
+                        {
+                            seamDelta = -0.042f;
+                        }
+
+                        // Organic horizontal oak woodgrain fibers & subtle knot swirl
+                        float grainWarp = Mathf.Sin(x * 0.042f + plankIdx * 2.1f) * 2.4f
+                                        + Mathf.Sin(x * 0.115f + plankIdx * 0.7f) * 0.85f;
+                        float knotDx = (x - (98f + plankIdx * 71f)) * 0.045f;
+                        float knotDy = (plankLocalY - 15f) * 0.22f;
+                        float knotDist = Mathf.Sqrt(knotDx * knotDx + knotDy * knotDy);
+                        float knotWave = Mathf.Exp(-knotDist * 1.8f) * Mathf.Sin(knotDist * 7.5f) * 0.022f;
+
+                        float fiber = Mathf.Sin((y * 0.76f) + grainWarp) * 0.028f
+                                    + Mathf.Sin((y * 1.92f) + grainWarp * 1.4f + x * 0.02f) * 0.014f
+                                    + knotWave;
+
+                        // Gentle vignette darkening near the filigree rim so interior wood stays rich & legible
+                        float innerEdgeFade = Mathf.Clamp01((edgeDist - filigreeOuter) / 14f);
+                        float vignette = 0.78f + 0.22f * innerEdgeFade;
+
+                        // Warm roasted dark-oak palette (#2F2117 core)
+                        float r = Mathf.Clamp01((47f / 255f * plankShade + fiber + seamDelta) * vignette);
+                        float g = Mathf.Clamp01((33f / 255f * plankShade + fiber * 0.76f + seamDelta * 0.80f) * vignette);
+                        float b = Mathf.Clamp01((23f / 255f * plankShade + fiber * 0.54f + seamDelta * 0.62f) * vignette);
+                        pixel = new Color(r, g, b, 0.98f);
+
+                        // Ornate burnished-gold inner corner filigree flourishes
+                        int innerCornerX = distX - filigreeOuter;
+                        int innerCornerY = distY - filigreeOuter;
+                        if (innerCornerX >= 0 && innerCornerY >= 0 && innerCornerX < 10 && innerCornerY < 10)
+                        {
+                            bool isFiligreeKnot =
+                                (innerCornerX < 7 && innerCornerY == 0) ||
+                                (innerCornerY < 7 && innerCornerX == 0) ||
+                                (innerCornerX == 3 && innerCornerY <= 3) ||
+                                (innerCornerY == 3 && innerCornerX <= 3) ||
+                                (innerCornerX == 5 && innerCornerY == 5);
+                            if (isFiligreeKnot)
+                            {
+                                pixel = Color.Lerp(goldMid, goldBright, 0.45f);
+                            }
+                        }
+                    }
+
+                    // 3D shaded hemispherical hammered-iron rivets on corners & mid-rails
+                    for (int rIdx = 0; rIdx < rivets.Length; rIdx++)
+                    {
+                        float dx = x - rivets[rIdx].x;
+                        float dy = y - rivets[rIdx].y;
+                        float d2 = dx * dx + dy * dy;
+                        float rivetRad = rIdx < 4 ? 3.8f : 2.9f;
+                        float outerRimRad = rivetRad + 1.2f;
+                        if (d2 <= outerRimRad * outerRimRad)
+                        {
+                            float d = Mathf.Sqrt(d2);
+                            if (d > rivetRad)
+                            {
+                                // Dark recessed rivet socket ring
+                                pixel = new Color(0.06f, 0.055f, 0.05f, 1f);
+                            }
+                            else
+                            {
+                                // 3D shaded dome: top-left specular highlight, warm dark-steel body
+                                float nx = dx / rivetRad;
+                                float ny = dy / rivetRad;
+                                float nz = Mathf.Sqrt(Mathf.Max(0f, 1f - nx * nx - ny * ny));
+                                float lightDot = Mathf.Clamp01((-nx * 0.55f) + (ny * 0.65f) + (nz * 0.72f));
+                                float spec = Mathf.Pow(Mathf.Clamp01((-nx * 0.62f) + (ny * 0.70f) + (nz * 0.45f)), 5f);
+                                float shade = 0.14f + lightDot * 0.34f + spec * 0.42f;
+                                pixel = new Color(
+                                    Mathf.Clamp01(shade * 1.06f),
+                                    Mathf.Clamp01(shade * 1.00f),
+                                    Mathf.Clamp01(shade * 0.92f),
+                                    1f);
+                            }
+                            break;
+                        }
+                    }
+
+                    pixels[y * width + x] = pixel;
+                }
+            }
+
+            tex.SetPixels(pixels);
+            tex.Apply(updateMipmaps: false, makeNoLongerReadable: true);
+            return tex;
+        }
+
+        private static Texture2D BuildCarvedCrestBannerTexture()
+        {
+            const int width = 96;
+            const int height = 224;
+            var tex = new Texture2D(width, height, TextureFormat.RGBA32, mipChain: false)
+            {
+                name = "ValheimTTT_CarvedCrestBannerTex",
+                hideFlags = HideFlags.HideAndDontSave,
+                wrapMode = TextureWrapMode.Clamp,
+                filterMode = FilterMode.Bilinear
+            };
+
+            Color oakRich = new Color(56f / 255f, 38f / 255f, 24f / 255f, 0.995f);
+            Color ironDark = new Color(40f / 255f, 37f / 255f, 34f / 255f, 1f);
+            Color ironHighlight = new Color(96f / 255f, 89f / 255f, 80f / 255f, 1f);
+            Color goldBright = new Color(232f / 255f, 192f / 255f, 98f / 255f, 1f);
+            Color goldMid = new Color(186f / 255f, 140f / 255f, 54f / 255f, 1f);
+            Color groove = DarkOakGroove;
+
+            // Medallion center sits cleanly in the upper-middle of the tall carved oak shield-banner
+            float medallionCx = width * 0.5f;
+            float medallionCy = height * 0.58f;
+            const float medallionOuterR = 30.5f;
+            const float medallionInnerR = 24.5f;
+
+            var pixels = new Color[width * height];
+            for (int y = 0; y < height; y++)
+            {
+                // Unity Texture2D y=0 is bottom; y=height-1 is top
+                float bottomFrac = y / (float)(height - 1);
+
+                // Sharp tapered Viking shield-banner tip across bottom 28% + slight carved top cap bevel
+                float halfWidthFrac;
+                if (bottomFrac < 0.28f)
+                {
+                    float t = bottomFrac / 0.28f;
+                    // Graceful heraldic shield curve tapering to a sharp point at bottom center
+                    halfWidthFrac = Mathf.Pow(t, 0.82f) * 0.94f;
+                }
+                else if (bottomFrac > 0.955f)
+                {
+                    // Carved top cap slightly wider finial lip
+                    halfWidthFrac = 0.98f;
+                }
+                else
+                {
+                    halfWidthFrac = 0.94f;
+                }
+
+                for (int x = 0; x < width; x++)
+                {
+                    float dxPx = Mathf.Abs((x + 0.5f) - width * 0.5f);
+                    float maxHalfPx = halfWidthFrac * (width * 0.5f);
+                    float distInsidePx = maxHalfPx - dxPx;
+
+                    if (distInsidePx < 0f)
+                    {
+                        pixels[y * width + x] = new Color(0f, 0f, 0f, 0f);
+                        continue;
+                    }
+
+                    float distTopPx = (height - 1) - y;
+                    float edgeDistPx = Mathf.Min(distInsidePx, distTopPx);
+
+                    // Sharp metallic spear-finial point at the very bottom tip
+                    bool isBottomFinial = bottomFrac < 0.095f;
+
+                    Color pixel;
+                    if (edgeDistPx < 1.3f)
+                    {
+                        // Crisp dark outline silhouette
+                        pixel = new Color(0.05f, 0.04f, 0.03f, 0.98f);
+                    }
+                    else if (isBottomFinial)
+                    {
+                        // Gleaming burnished-gold & forged-iron tapered finial point
+                        float centerRidge = 1f - Mathf.Clamp01(dxPx / Mathf.Max(1f, maxHalfPx));
+                        pixel = Color.Lerp(goldMid, goldBright, centerRidge * 0.85f);
+                    }
+                    else if (edgeDistPx < 5.5f)
+                    {
+                        // Thick hammered-iron outer rim tracing the shield-banner silhouette
+                        float hammer = Mathf.Sin(x * 0.65f + y * 0.41f) * 0.04f;
+                        float bevel = edgeDistPx < 2.8f ? 0.45f : 0.0f;
+                        pixel = Color.Lerp(ironDark, ironHighlight, Mathf.Clamp01(bevel + hammer + bottomFrac * 0.18f));
+                    }
+                    else if (edgeDistPx < 7.5f)
+                    {
+                        // Deep carved dark groove
+                        pixel = groove;
+                    }
+                    else if (edgeDistPx < 9.5f)
+                    {
+                        // Warm burnished-gold inner filigree trim following the full shield taper
+                        float sheen = 0.50f + 0.50f * bottomFrac;
+                        pixel = Color.Lerp(goldMid, goldBright, sheen);
+                    }
+                    else
+                    {
+                        // Rich carved vertical oak timber with beveled vertical center ridge & deep grain
+                        float grainWarp = Mathf.Sin(y * 0.075f) * 1.4f;
+                        float grain = Mathf.Sin((x * 0.62f) + grainWarp) * 0.032f
+                                    + Mathf.Sin((x * 1.55f) - y * 0.04f) * 0.014f;
+                        float centerHighlight = 1.08f - (dxPx / Mathf.Max(1f, maxHalfPx)) * 0.28f;
+                        float verticalLight = 0.86f + 0.18f * bottomFrac;
+                        pixel = new Color(
+                            Mathf.Clamp01((oakRich.r + grain) * centerHighlight * verticalLight),
+                            Mathf.Clamp01((oakRich.g + grain * 0.78f) * centerHighlight * verticalLight),
+                            Mathf.Clamp01((oakRich.b + grain * 0.58f) * centerHighlight * verticalLight),
+                            0.995f);
+
+                        // Top carved iron crossbar mounting strap & twin burnished-gold rivets
+                        if (distTopPx >= 9.5f && distTopPx <= 19.5f)
+                        {
+                            float strapShade = 0.22f + (1f - Mathf.Abs(distTopPx - 14.5f) / 5f) * 0.12f;
+                            pixel = new Color(strapShade * 1.04f, strapShade * 0.98f, strapShade * 0.90f, 1f);
+                            if (distTopPx <= 11f || distTopPx >= 18.2f)
+                            {
+                                pixel = goldMid;
+                            }
+                        }
+
+                        // Decorative burnished-gold horizontal filigree bar below the emblem medallion
+                        float dividerY = height * 0.36f;
+                        if (Mathf.Abs(y - dividerY) <= 1.6f && dxPx < maxHalfPx - 12f)
+                        {
+                            pixel = Mathf.Abs(y - dividerY) < 0.7f ? goldBright : goldMid;
+                        }
+
+                        // Embossed metallic medallion boss framing the role emblem
+                        float mdx = (x + 0.5f) - medallionCx;
+                        float mdy = (y + 0.5f) - medallionCy;
+                        float md = Mathf.Sqrt(mdx * mdx + mdy * mdy);
+                        if (md <= medallionOuterR + 1.5f)
+                        {
+                            if (md > medallionOuterR)
+                            {
+                                pixel = groove;
+                            }
+                            else if (md > medallionInnerR)
+                            {
+                                // Hammered burnished-gold & bronze outer emblem ring with directional sheen
+                                float angSheen = Mathf.Clamp01(0.55f + (-mdx * 0.45f + mdy * 0.55f) / medallionOuterR);
+                                bool isInnerBead = Mathf.Abs(md - (medallionInnerR + 1.2f)) < 0.9f;
+                                pixel = isInnerBead
+                                    ? groove
+                                    : Color.Lerp(goldMid, goldBright, angSheen);
+                            }
+                            else
+                            {
+                                // Recessed dark-iron metallic emblem well with soft radial polish
+                                float wellNorm = md / medallionInnerR;
+                                float metalGlow = 0.18f - wellNorm * 0.08f + ((-mdx + mdy) / medallionInnerR) * 0.04f;
+                                pixel = new Color(
+                                    Mathf.Clamp01(metalGlow * 1.05f),
+                                    Mathf.Clamp01(metalGlow * 0.98f),
+                                    Mathf.Clamp01(metalGlow * 0.90f),
+                                    0.995f);
+                            }
+                        }
+                    }
+
+                    // Twin burnished-gold rivets on the top iron mounting strap
+                    if (distTopPx >= 10f && distTopPx <= 19f)
+                    {
+                        float r1 = Mathf.Sqrt((x - 24f) * (x - 24f) + (distTopPx - 14.5f) * (distTopPx - 14.5f));
+                        float r2 = Mathf.Sqrt((x - (width - 25f)) * (x - (width - 25f)) + (distTopPx - 14.5f) * (distTopPx - 14.5f));
+                        float rd = Mathf.Min(r1, r2);
+                        if (rd <= 3.6f)
+                        {
+                            pixel = rd > 2.6f ? groove : Color.Lerp(goldBright, goldMid, rd / 2.6f);
+                        }
+                    }
+
+                    pixels[y * width + x] = pixel;
+                }
+            }
+
+            tex.SetPixels(pixels);
+            tex.Apply(updateMipmaps: false, makeNoLongerReadable: true);
+            return tex;
+        }
+
         private void EnsureStyles()
         {
             if (_panelStyle != null)
@@ -1723,9 +2385,12 @@ namespace ValheimTTT.UI
                 return;
             }
 
-            // High-Contrast Obsidian-Oak UI Theme (#0D0906 @ 98.5%, #16100B wells, #A67C37 bronze, 2px #FFE082 outer gold)
+            // High-Contrast Obsidian-Oak UI Theme + Authentic Dark-Oak & Riveted-Iron Status Card
             _bgTex = TttObsidianOakTheme.CreateSolidTexture(TttObsidianOakTheme.PanelBackground);
-            _oakInsetTex = TttObsidianOakTheme.CreateSolidTexture(TttObsidianOakTheme.CardWellBackground);
+            _oakInsetTex = TttObsidianOakTheme.CreateSolidTexture(DarkOakRecessedWell);
+            _darkOakWoodTex = BuildDarkOakWoodTexture();
+            _statusCardPanelTex = BuildStatusCardPanelTexture();
+            _carvedCrestBannerTex = BuildCarvedCrestBannerTexture();
             _whiteTex = TttObsidianOakTheme.CreateSolidTexture(Color.white);
             _eclipseVignetteTex = BuildEclipseVignetteTexture();
 
@@ -1800,12 +2465,42 @@ namespace ValheimTTT.UI
 
             _legendLabelStyle = new GUIStyle(GUI.skin.label)
             {
+                fontSize = TttTacticalRadar.RadarLegendPrimaryFontSize,
+                fontStyle = FontStyle.Bold,
+                richText = false,
+                wordWrap = false,
+                clipping = TextClipping.Overflow,
+                alignment = TextAnchor.MiddleLeft,
+                normal = { textColor = TttTacticalRadar.RadarLegendTextColor },
+                padding = new RectOffset(0, 0, 0, 0),
+                margin = new RectOffset(0, 0, 0, 0)
+            };
+
+            _legendLabelCompactStyle = new GUIStyle(_legendLabelStyle)
+            {
+                fontSize = TttTacticalRadar.RadarLegendCompactFontSize
+            };
+
+            _radarLegendContents = new[]
+            {
+                new GUIContent("You"),
+                new GUIContent("Shrine"),
+                new GUIContent("Fire"),
+                new GUIContent("Body"),
+                new GUIContent("Ping"),
+                new GUIContent("Ally")
+            };
+
+            _crestGlyphStyle = new GUIStyle(GUI.skin.label)
+            {
                 fontSize = 10,
                 fontStyle = FontStyle.Bold,
                 richText = false,
-                alignment = TextAnchor.MiddleLeft,
-                normal = { textColor = primaryText },
-                padding = new RectOffset(0, 0, 0, 0)
+                wordWrap = false,
+                alignment = TextAnchor.MiddleCenter,
+                normal = { textColor = brightGold },
+                padding = new RectOffset(0, 0, 0, 0),
+                margin = new RectOffset(0, 0, 0, 0)
             };
 
             _bannerTitleStyle = new GUIStyle(GUI.skin.label)
@@ -2095,7 +2790,7 @@ namespace ValheimTTT.UI
                     DrawSpectatorRespawnRoleBanner(virtualWidth);
                     DrawActiveGadgetPrompt(virtualWidth, virtualHeight);
                     DrawPassiveStatusIconStrip(virtualHeight);
-                    DrawTacticalRadarLegendStrip(virtualWidth);
+                    DrawTacticalRadarLegendStrip(virtualWidth, scale);
                 }
 
                 DrawRoleRevealBanner(virtualWidth, virtualHeight);
@@ -2471,7 +3166,7 @@ namespace ValheimTTT.UI
 
         private float ComputeBottomLeftCrestHeight(bool showVoiceLine, bool hasContextLine)
         {
-            float height = 112f;
+            float height = 122f;
             if (hasContextLine)
             {
                 height += 16f;
@@ -2598,6 +3293,66 @@ namespace ValheimTTT.UI
             }
         }
 
+        private static string ResolveRoleCrestIconId(bool isDead, TttRole role, TttGameMode mode)
+        {
+            if (isDead)
+            {
+                return TttShopItemIds.Binoculars;
+            }
+
+            if (mode == TttGameMode.Murder)
+            {
+                if (role == TttRole.Traitor) return TttWeaponIds.MurderKnife;
+                if (role == TttRole.Detective) return TttWeaponIds.MurderCrossbow;
+                return TttWeaponIds.RuneShard;
+            }
+
+            return role switch
+            {
+                TttRole.Traitor => TttShopItemIds.AssassinDagger,
+                TttRole.Detective => TttShopItemIds.DnaScanner,
+                TttRole.Deputy => TttShopItemIds.WardStone,
+                TttRole.Jester => TttShopItemIds.Disguiser,
+                TttRole.Glitch => TttShopItemIds.Decoy,
+                TttRole.Phantom => TttShopItemIds.OdinRavenHorn,
+                TttRole.Swapper => TttShopItemIds.Teleporter,
+                TttRole.Jackal => TttShopItemIds.SilencedBow,
+                TttRole.Medium => TttShopItemIds.OdinRavenHorn,
+                TttRole.Infected => TttWeaponIds.DraugrClaws,
+                TttRole.Hunter => TttShopItemIds.SilencedBow,
+                TttRole.Innocent => TttShopItemIds.BodyArmor,
+                _ => TttWeaponIds.Crowbar
+            };
+        }
+
+        private static string ResolveRoleCrestShortTag(bool isDead, TttRole role, TttGameMode mode)
+        {
+            if (isDead) return "SPEC";
+            if (mode == TttGameMode.Murder)
+            {
+                if (role == TttRole.Traitor) return "MRD";
+                if (role == TttRole.Detective) return "LAW";
+                return "BYST";
+            }
+
+            return role switch
+            {
+                TttRole.Traitor => "TRT",
+                TttRole.Detective => "DET",
+                TttRole.Innocent => "INN",
+                TttRole.Jester => "JST",
+                TttRole.Glitch => "GLT",
+                TttRole.Phantom => "PHM",
+                TttRole.Swapper => "SWP",
+                TttRole.Deputy => "DEP",
+                TttRole.Jackal => "JKL",
+                TttRole.Medium => "MED",
+                TttRole.Infected => "INF",
+                TttRole.Hunter => "HNT",
+                _ => "TTT"
+            };
+        }
+
         private void DrawBottomLeftHudPanel(float virtualHeight)
         {
             RefreshBottomLeftCrestCaches(
@@ -2607,48 +3362,123 @@ namespace ValheimTTT.UI
                 out bool showVoiceLine,
                 out bool hasContextLine);
 
-            const float width = 310f;
+            const float crestStripW = 54f;
+            const float width = 362f;
             float height = ComputeBottomLeftCrestHeight(showVoiceLine, hasContextLine);
 
             float x = 18f;
-            float y = virtualHeight - height - 18f;
+            float y = virtualHeight - height - 22f;
             Rect outerRect = new Rect(x, y, width, height);
             Color roleAccentColor = ResolveRoleTrimColor(_roundState.LocalIsDead, _role);
 
-            // High-Contrast Obsidian-Oak panel (#0D0906 @ 98.5%) + recessed #16100B well with #A67C37 bronze border + 2px #FFE082 bright gold outer frame
-            if (_bgTex != null)
+            // Native Valheim dark-oak horizontal plank woodgrain panel with thick hammered-iron border,
+            // corner iron rivets, and warm burnished-gold inner filigree trim (no opaque flat fill covering woodgrain)
+            if (_statusCardPanelTex != null)
+            {
+                GUI.DrawTexture(outerRect, _statusCardPanelTex, ScaleMode.StretchToFill, alphaBlend: true);
+            }
+            else if (_darkOakWoodTex != null)
+            {
+                GUI.DrawTexture(outerRect, _darkOakWoodTex);
+                DrawBorderRect(outerRect, 3f, HammeredIronFrame);
+                DrawBorderRect(new Rect(x + 4f, y + 4f, width - 8f, height - 8f), 1.5f, BurnishedGoldFiligree);
+            }
+            else if (_bgTex != null)
             {
                 GUI.DrawTexture(outerRect, _bgTex);
             }
-            if (_oakInsetTex != null)
-            {
-                GUI.DrawTexture(new Rect(x + 4f, y + 4f, width - 8f, height - 8f), _oakInsetTex);
-            }
-            DrawBorderRect(new Rect(x + 4f, y + 4f, width - 8f, height - 8f), 1f, TttObsidianOakTheme.BronzeBorder);
-            DrawBorderRect(outerRect, 2f, TttObsidianOakTheme.OuterGoldBorder);
 
-            GUILayout.BeginArea(new Rect(x + 11f, y + 8f, width - 22f, height - 16f));
+            // Taller carved vertical wooden TTT Role Crest mounted proudly over the left edge
+            // with a sharp tapered shield-banner tip dipping cleanly below the iron lower frame
+            Rect crestRect = new Rect(x + 6f, y - 7f, crestStripW, height + 19f);
+            if (_carvedCrestBannerTex != null)
+            {
+                GUI.DrawTexture(crestRect, _carvedCrestBannerTex, ScaleMode.StretchToFill, alphaBlend: true);
+            }
+
+            // Role-colored metallic heraldic top accent strip inside the carved crest cap
+            if (_whiteTex != null)
+            {
+                Color prevAccent = GUI.color;
+                GUI.color = roleAccentColor;
+                GUI.DrawTexture(new Rect(crestRect.x + 8f, crestRect.y + 4f, crestRect.width - 16f, 2.5f), _whiteTex);
+                GUI.color = prevAccent;
+            }
+
+            // Crisp metallic role emblem centered inside the embossed medallion (medallion center at yNorm = 1 - 0.58 = 0.42 from top)
+            string crestIconId = ResolveRoleCrestIconId(_roundState.LocalIsDead, _role, _roundState.ActiveMode);
+            Texture2D? crestIconTex = TttIconAtlas.TryGetItemTexture(crestIconId);
+            const float crestIconSize = 28f;
+            float medallionCenterY = crestRect.y + crestRect.height * 0.42f;
+            float crestIconX = crestRect.x + (crestRect.width - crestIconSize) * 0.5f;
+            float crestIconY = medallionCenterY - crestIconSize * 0.5f;
+            if (crestIconTex != null)
+            {
+                Color prevIconCol = GUI.color;
+                GUI.color = new Color(0.04f, 0.03f, 0.02f, 0.72f);
+                GUI.DrawTexture(
+                    new Rect(crestIconX + 1f, crestIconY + 1.5f, crestIconSize, crestIconSize),
+                    crestIconTex,
+                    ScaleMode.ScaleToFit,
+                    alphaBlend: true);
+                GUI.color = Color.white;
+                GUI.DrawTexture(
+                    new Rect(crestIconX, crestIconY, crestIconSize, crestIconSize),
+                    crestIconTex,
+                    ScaleMode.ScaleToFit,
+                    alphaBlend: true);
+                GUI.color = prevIconCol;
+            }
+
+            // Crisp metallic role short-tag tucked cleanly below the horizontal filigree bar
+            if (_crestGlyphStyle != null)
+            {
+                string shortTag = ResolveRoleCrestShortTag(_roundState.LocalIsDead, _role, _roundState.ActiveMode);
+                float tagY = crestRect.y + crestRect.height * 0.65f;
+                Color prevCrestCol = GUI.color;
+                GUI.color = TttObsidianOakTheme.EspressoShadow;
+                GUI.Label(new Rect(crestRect.x + 3f, tagY + 1f, crestRect.width - 4f, 14f), shortTag, _crestGlyphStyle);
+                GUI.color = roleAccentColor;
+                GUI.Label(new Rect(crestRect.x + 2f, tagY, crestRect.width - 4f, 14f), shortTag, _crestGlyphStyle);
+                GUI.color = prevCrestCol;
+            }
+
+            // Vertical forged-iron & burnished-gold divider separating the carved Role Crest from the telemetry column
+            if (_whiteTex != null)
+            {
+                Color prevDiv = GUI.color;
+                GUI.color = DarkOakGroove;
+                GUI.DrawTexture(new Rect(crestRect.xMax + 3f, y + 11f, 2f, height - 22f), _whiteTex);
+                GUI.color = BurnishedGoldFiligree;
+                GUI.DrawTexture(new Rect(crestRect.xMax + 5f, y + 12f, 1f, height - 24f), _whiteTex);
+                GUI.color = prevDiv;
+            }
+
+            float contentX = crestRect.xMax + 11f;
+            float contentW = (x + width - 13f) - contentX;
+
+            GUILayout.BeginArea(new Rect(contentX, y + 11f, contentW, height - 22f));
 
             // Row 1: Crisp Role Crest Title + Warm Gold Round Timer
             GUILayout.BeginHorizontal();
-            GUILayout.Label(_cachedHeaderRoleLabel, _titleStyle, GUILayout.Height(21f));
+            GUILayout.Label(_cachedHeaderRoleLabel, _titleStyle, LayoutOptions.Height21);
             GUILayout.FlexibleSpace();
-            GUILayout.Label(_cachedHeaderTimerLabel, _timerStyle, GUILayout.Height(21f));
+            GUILayout.Label(_cachedHeaderTimerLabel, _timerStyle, LayoutOptions.Height21);
             GUILayout.EndHorizontal();
 
             // Thin role-accented rule separating crest title from vitals
             GUILayout.Space(4f);
-            Rect sepRect = GUILayoutUtility.GetRect(width - 22f, 1.5f);
+            Rect sepRect = GUILayoutUtility.GetRect(contentW, 1.5f);
             if (_whiteTex != null)
             {
                 Color prevSep = GUI.color;
-                GUI.color = new Color(roleAccentColor.r, roleAccentColor.g, roleAccentColor.b, 0.85f);
+                GUI.color = new Color(roleAccentColor.r, roleAccentColor.g, roleAccentColor.b, 0.88f);
                 GUI.DrawTexture(sepRect, _whiteTex);
                 GUI.color = prevSep;
             }
             GUILayout.Space(6f);
 
-            // Row 2: Compact HP Bar + Warm-White HP/Stamina readout (+ Credits when relevant)
+            // Row 2 & Row 3: Matching HP (crimson) & Stamina (golden-amber) progress bars + readouts (+ Credits when relevant)
             Player local = Player.m_localPlayer;
             float hpClamped = Mathf.Clamp(local.GetHealth(), 0f, CombatMath.NormalizedHp);
             float stamClamped = Mathf.Clamp(local.GetStamina(), 0f, CombatMath.NormalizedStamina);
@@ -2659,66 +3489,68 @@ namespace ValheimTTT.UI
                 _lastHpInt = hpInt;
                 _lastStamInt = stamInt;
                 _cachedHpReadout = $"<b>{hpInt}</b> <color=#EADBC0>HP</color>";
-                _cachedStamReadout = $"<color=#EADBC0>STM</color> <b>{stamInt}</b>";
+                _cachedStamReadout = $"<b>{stamInt}</b> <color=#EADBC0>STM</color>";
             }
+
+            float hpFrac = ComputeVitalBarFillFractionCore(hpClamped, CombatMath.NormalizedHp);
+            float stamFrac = ComputeVitalBarFillFractionCore(stamClamped, CombatMath.NormalizedStamina);
 
             GUILayout.BeginHorizontal();
-            Rect barRect = GUILayoutUtility.GetRect(112f, 10f, GUILayout.Width(112f), GUILayout.Height(10f));
-            barRect.y += 4f;
-            if (_whiteTex != null)
-            {
-                Color prevBar = GUI.color;
-                GUI.color = TttObsidianOakTheme.PanelBackground; // #0D0906 trough
-                GUI.DrawTexture(barRect, _whiteTex);
-
-                float hpFrac = Mathf.Clamp01(hpClamped / CombatMath.NormalizedHp);
-                float fillW = Mathf.Max(0f, (barRect.width - 2f) * hpFrac);
-                if (fillW > 0.5f)
-                {
-                    GUI.color = hpFrac <= 0.30f
-                        ? new Color(0.92f, 0.24f, 0.20f, 1f)
-                        : TttObsidianOakTheme.BloodCrimsonButton;
-                    GUI.DrawTexture(new Rect(barRect.x + 1f, barRect.y + 1f, fillW, barRect.height - 2f), _whiteTex);
-                }
-
-                GUI.color = prevBar;
-                DrawBorderRect(barRect, 1f, TttObsidianOakTheme.BronzeBorder);
-            }
+            Rect hpBarRect = GUILayoutUtility.GetRect(124f, 10f, LayoutOptions.HpBar);
+            hpBarRect.y += 3f;
+            DrawVitalProgressBar(
+                hpBarRect,
+                hpFrac,
+                hpFrac <= 0.30f ? VitalBarHpLowFill : VitalBarHpFill,
+                new Color(1f, 0.72f, 0.68f, 0.28f));
             GUILayout.Space(8f);
-            GUILayout.Label(_cachedHpReadout, _bodyStyle, GUILayout.Width(56f), GUILayout.Height(18f));
-            GUILayout.Label(_cachedStamReadout, _smallStyle, GUILayout.Width(58f), GUILayout.Height(18f));
+            GUILayout.Label(_cachedHpReadout, _bodyStyle, LayoutOptions.VitalReadout);
             if (showShopCredits)
             {
                 GUILayout.FlexibleSpace();
-                GUILayout.Label(_cachedCreditsPill, _bodyStyle, GUILayout.Height(18f));
+                GUILayout.Label(_cachedCreditsPill, _bodyStyle, LayoutOptions.Height17);
             }
+            GUILayout.EndHorizontal();
+
+            GUILayout.Space(2f);
+
+            GUILayout.BeginHorizontal();
+            Rect stamBarRect = GUILayoutUtility.GetRect(124f, 10f, LayoutOptions.StaminaBar);
+            stamBarRect.y += 3f;
+            DrawVitalProgressBar(
+                stamBarRect,
+                stamFrac,
+                stamFrac <= 0.20f ? VitalBarStaminaLowFill : VitalBarStaminaFill,
+                new Color(1f, 0.94f, 0.68f, 0.34f));
+            GUILayout.Space(8f);
+            GUILayout.Label(_cachedStamReadout, _bodyStyle, LayoutOptions.VitalReadout);
             GUILayout.EndHorizontal();
 
             // Row 3 (Optional): Murder Shards / Active DNA Trace / Role Badge
             if (showMurderShards)
             {
                 GUILayout.Space(3f);
-                GUILayout.Label(_cachedShardsLine, _smallStyle, GUILayout.Height(16f));
+                GUILayout.Label(_cachedShardsLine, _smallStyle, LayoutOptions.Height16);
             }
             else if (showDnaLine)
             {
                 GUILayout.Space(3f);
-                GUILayout.Label(_dnaStatus, _smallStyle, GUILayout.Height(16f));
+                GUILayout.Label(_dnaStatus, _smallStyle, LayoutOptions.Height16);
             }
             else if (!string.IsNullOrEmpty(_cachedBadgesLine))
             {
                 GUILayout.Space(3f);
-                GUILayout.Label(_cachedBadgesLine, _smallStyle, GUILayout.Height(16f));
+                GUILayout.Label(_cachedBadgesLine, _smallStyle, LayoutOptions.Height16);
             }
 
             // Row 4 (Optional): Voice status ONLY while PTT held, transmitting, or [F1]/[F6] menu is open
             if (showVoiceLine)
             {
                 GUILayout.Space(2f);
-                GUILayout.Label(_cachedVoiceLine, _smallStyle, GUILayout.Height(15f));
+                GUILayout.Label(_cachedVoiceLine, _smallStyle, LayoutOptions.Height15);
             }
 
-            // Row 5: Compact Single-Line Keybind Footer in Crisp Parchment (#EADBC0)
+            // Row 5: Compact Single-Line Keybind Footer in Warm Gold/Parchment
             bool radioEnabled = TttEffectiveConfig.Current.TraitorRadioEnabled;
             if (_lastKeybindRole != _role ||
                 _lastKeybindMode != _roundState.ActiveMode ||
@@ -2761,7 +3593,7 @@ namespace ValheimTTT.UI
             }
 
             GUILayout.FlexibleSpace();
-            GUILayout.Label(_cachedKeybindLine, _footerStyle, GUILayout.Height(15f));
+            GUILayout.Label(_cachedKeybindLine, _footerStyle, LayoutOptions.Height15);
 
             GUILayout.EndArea();
         }
@@ -2816,11 +3648,12 @@ namespace ValheimTTT.UI
             const float stripH = 24f;
             float stripW = 8f + (_passiveBadgeScratch.Count * chipW) + ((_passiveBadgeScratch.Count - 1) * chipGap);
             float x = 18f;
-            float y = virtualHeight - crestHeight - 18f - stripH - 6f;
+            float y = virtualHeight - crestHeight - 22f - stripH - 11f;
 
             Rect stripRect = new Rect(x, y, stripW, stripH);
-            GUI.DrawTexture(stripRect, _bgTex);
-            DrawBorderRect(stripRect, 1f, TttObsidianOakTheme.BronzeBorder);
+            GUI.DrawTexture(stripRect, _darkOakWoodTex != null ? _darkOakWoodTex : _bgTex);
+            DrawBorderRect(stripRect, 2f, HammeredIronFrame);
+            DrawBorderRect(new Rect(x + 2f, y + 2f, stripW - 4f, stripH - 4f), 1f, BurnishedGoldFiligree);
 
             float cursorX = x + 6f;
             float iconY = y + (stripH - iconSize) * 0.5f;
@@ -2845,9 +3678,88 @@ namespace ValheimTTT.UI
             }
         }
 
-        private void DrawTacticalRadarLegendStrip(float virtualWidth)
+        private static bool TryResolveMinimapVirtualRect(float virtualWidth, float scale, out Rect minimapVirtualRect)
         {
-            if (!TttTacticalRadar.IsRadarActive || _bgTex == null)
+            minimapVirtualRect = default;
+            if (scale <= 0.001f || Minimap.instance == null || Minimap.instance.m_mapImageSmall == null)
+            {
+                return false;
+            }
+
+            RectTransform? rt = Minimap.instance.m_mapImageSmall.rectTransform;
+            if (rt == null)
+            {
+                return false;
+            }
+
+            rt.GetWorldCorners(_minimapCornersScratch);
+            Canvas? canvas = rt.GetComponentInParent<Canvas>();
+            Camera? uiCam = (canvas != null && canvas.renderMode != RenderMode.ScreenSpaceOverlay)
+                ? canvas.worldCamera
+                : null;
+
+            float minX = float.PositiveInfinity;
+            float maxX = float.NegativeInfinity;
+            float minY = float.PositiveInfinity;
+            float maxY = float.NegativeInfinity;
+
+            for (int i = 0; i < 4; i++)
+            {
+                Vector2 sp = RectTransformUtility.WorldToScreenPoint(uiCam, _minimapCornersScratch[i]);
+                if (sp.x < minX) minX = sp.x;
+                if (sp.x > maxX) maxX = sp.x;
+                if (sp.y < minY) minY = sp.y;
+                if (sp.y > maxY) maxY = sp.y;
+            }
+
+            float vLeft = minX / scale;
+            float vRight = maxX / scale;
+            float vTop = (Screen.height - maxY) / scale;
+            float vBottom = (Screen.height - minY) / scale;
+            float vWidth = vRight - vLeft;
+            float vHeight = vBottom - vTop;
+
+            if (vWidth < 100f || vWidth > virtualWidth * 0.42f || vHeight < 80f)
+            {
+                return false;
+            }
+
+            minimapVirtualRect = new Rect(vLeft, vTop, vWidth, vHeight);
+            return true;
+        }
+
+        private void DrawVitalProgressBar(Rect barRect, float fillFrac, Color fillSrgb, Color topSheenSrgb)
+        {
+            if (_whiteTex == null)
+            {
+                return;
+            }
+
+            Color prevBar = GUI.color;
+            GUI.color = ToImGuiLinearColor(TttObsidianOakTheme.PanelBackground); // deep #0D0906 recessed trough
+            GUI.DrawTexture(barRect, _whiteTex);
+
+            float fillW = Mathf.Max(0f, (barRect.width - 2f) * Mathf.Clamp01(fillFrac));
+            if (fillW > 0.5f)
+            {
+                float innerH = barRect.height - 2f;
+                GUI.color = ToImGuiLinearColor(fillSrgb);
+                GUI.DrawTexture(new Rect(barRect.x + 1f, barRect.y + 1f, fillW, innerH), _whiteTex);
+
+                if (innerH >= 4f)
+                {
+                    GUI.color = ToImGuiLinearColor(topSheenSrgb);
+                    GUI.DrawTexture(new Rect(barRect.x + 1f, barRect.y + 1f, fillW, 1.5f), _whiteTex);
+                }
+            }
+
+            GUI.color = prevBar;
+            DrawBorderRect(barRect, 1f, ToImGuiLinearColor(WarmBronzeTrim));
+        }
+
+        private void DrawTacticalRadarLegendStrip(float virtualWidth, float scale)
+        {
+            if (!TttTacticalRadar.IsRadarActive || _whiteTex == null || _legendLabelStyle == null || _radarLegendContents == null)
             {
                 return;
             }
@@ -2855,25 +3767,121 @@ namespace ValheimTTT.UI
             bool showTraitorAlly = TttTacticalRadar.CanViewTraitorTeamIntel(_role, _roundState.LocalIsDead);
             int totalEntries = BaseRadarLegendEntries.Length + (showTraitorAlly ? 1 : 0);
 
-            const float iconSize = 14f;
-            const float cellW = 46f;
-            const float stripH = 22f;
-            float stripW = 10f + (totalEntries * cellW);
-            float x = Mathf.Max(16f, virtualWidth - stripW - 18f);
-            const float y = 228f;
+            // Strictly match the exact minimap width & horizontal edges (never overhang left or right)
+            float stripW;
+            float x;
+            float y;
+            if (TryResolveMinimapVirtualRect(virtualWidth, scale, out Rect minimapRect))
+            {
+                stripW = minimapRect.width;
+                x = minimapRect.x;
+                y = minimapRect.yMax + 3f;
+            }
+            else
+            {
+                stripW = 200f;
+                x = Mathf.Max(16f, virtualWidth - stripW - 18f);
+                y = 226f;
+            }
+
+            // Use readable 11px -> 10px typography; if even 10px exceeds radar width (e.g. 6 entries),
+            // split cleanly onto 2 balanced rows rather than shrinking to tiny illegible text.
+            GUIStyle activeStyle = _legendLabelStyle;
+            float iconSize = 10.5f;
+            float iconTextGap = 2f;
+            float padX = 5f;
+            float minItemGap = 3f;
+
+            float innerW = Mathf.Max(40f, stripW - padX * 2f);
+            float contentSum = MeasureRadarLegendEntries(activeStyle, totalEntries, iconSize, iconTextGap);
+            float minTotalNeeded = contentSum + Mathf.Max(0, totalEntries - 1) * minItemGap;
+
+            if (minTotalNeeded > innerW && _legendLabelCompactStyle != null)
+            {
+                activeStyle = _legendLabelCompactStyle;
+                iconSize = 9.5f;
+                iconTextGap = 1.5f;
+                padX = 4f;
+                minItemGap = 2f;
+                innerW = Mathf.Max(40f, stripW - padX * 2f);
+                contentSum = MeasureRadarLegendEntries(activeStyle, totalEntries, iconSize, iconTextGap);
+                minTotalNeeded = contentSum + Mathf.Max(0, totalEntries - 1) * minItemGap;
+            }
+
+            bool twoRows = minTotalNeeded > innerW && totalEntries > 3;
+            float rowH = twoRows ? 18f : 24f;
+            float stripH = twoRows ? (rowH * 2f + 4f) : rowH;
 
             Rect legendRect = new Rect(x, y, stripW, stripH);
-            GUI.DrawTexture(legendRect, _bgTex);
-            DrawBorderRect(legendRect, 1f, TttObsidianOakTheme.BronzeBorder);
 
-            float cursorX = x + 6f;
-            float iconY = y + (stripH - iconSize) * 0.5f;
-            for (int i = 0; i < BaseRadarLegendEntries.Length; i++)
+            // Dark charred-oak fill (linear-corrected so it renders rich #1C160F, never washed-out beige/grey)
+            Color prevColor = GUI.color;
+            GUI.color = ToImGuiLinearColor(TttTacticalRadar.RadarLegendBackgroundColor);
+            GUI.DrawTexture(legendRect, _whiteTex);
+            GUI.color = prevColor;
+
+            // Crisp thin warm-bronze #C89B4C border matching Valheim's charred-oak & minimap bezel
+            DrawBorderRect(legendRect, 1.5f, ToImGuiLinearColor(TttTacticalRadar.RadarLegendBorderColor));
+
+            if (!twoRows)
             {
-                var entry = BaseRadarLegendEntries[i];
-                Texture2D? tex = TttIconAtlas.TryGetRadarLegendTexture(entry.Kind);
+                DrawRadarLegendRow(0, totalEntries, x, y, stripW, rowH, padX, iconSize, iconTextGap, activeStyle);
+            }
+            else
+            {
+                int firstRowCount = (totalEntries + 1) / 2;
+                DrawRadarLegendRow(0, firstRowCount, x, y + 2f, stripW, rowH, padX, iconSize, iconTextGap, activeStyle);
+                DrawRadarLegendRow(firstRowCount, totalEntries - firstRowCount, x, y + 2f + rowH, stripW, rowH, padX, iconSize, iconTextGap, activeStyle);
+            }
+        }
+
+        private void DrawRadarLegendRow(
+            int startIndex,
+            int count,
+            float stripX,
+            float rowY,
+            float stripW,
+            float rowH,
+            float padX,
+            float iconSize,
+            float iconTextGap,
+            GUIStyle activeStyle)
+        {
+            if (_radarLegendContents == null || count <= 0)
+            {
+                return;
+            }
+
+            float innerW = Mathf.Max(40f, stripW - padX * 2f);
+            float rowSum = 0f;
+            for (int k = 0; k < count; k++)
+            {
+                rowSum += _radarLegendWidthScratch[startIndex + k];
+            }
+
+            float itemGap = count > 1
+                ? Mathf.Clamp((innerW - rowSum) / (count - 1), 1.5f, 10f)
+                : 0f;
+            float usedRowW = rowSum + Mathf.Max(0, count - 1) * itemGap;
+            float cursorX = stripX + Mathf.Max(padX, (stripW - usedRowW) * 0.5f);
+            float iconY = rowY + (rowH - iconSize) * 0.5f;
+
+            Color prevCol = GUI.color;
+            Color shadowCol = TttTacticalRadar.RadarLegendTextShadowColor;
+
+            for (int k = 0; k < count; k++)
+            {
+                int i = startIndex + k;
+                TttRadarLegendKind kind = i < BaseRadarLegendEntries.Length
+                    ? BaseRadarLegendEntries[i].Kind
+                    : TttRadarLegendKind.Traitor;
+                GUIContent content = _radarLegendContents[i];
+                float entryW = _radarLegendWidthScratch[i];
+
+                Texture2D? tex = TttIconAtlas.TryGetRadarLegendTexture(kind);
                 if (tex != null)
                 {
+                    GUI.color = Color.white;
                     GUI.DrawTexture(
                         new Rect(cursorX, iconY, iconSize, iconSize),
                         tex,
@@ -2881,30 +3889,36 @@ namespace ValheimTTT.UI
                         alphaBlend: true);
                 }
 
-                GUI.Label(
-                    new Rect(cursorX + iconSize + 2f, y, cellW - iconSize - 2f, stripH),
-                    entry.Label,
-                    _legendLabelStyle);
-                cursorX += cellW;
+                float labelW = Mathf.Max(8f, entryW - iconSize - iconTextGap);
+                Rect labelRect = new Rect(cursorX + iconSize + iconTextGap, rowY, labelW + 2f, rowH);
+                GUI.color = shadowCol;
+                GUI.Label(new Rect(labelRect.x + 1f, labelRect.y + 1f, labelRect.width, labelRect.height), content, activeStyle);
+                GUI.color = Color.white;
+                GUI.Label(labelRect, content, activeStyle);
+
+                cursorX += entryW + itemGap;
             }
 
-            if (showTraitorAlly)
+            GUI.color = prevCol;
+        }
+
+        private float MeasureRadarLegendEntries(GUIStyle style, int count, float iconSize, float iconTextGap)
+        {
+            if (_radarLegendContents == null)
             {
-                Texture2D? allyTex = TttIconAtlas.TryGetRadarLegendTexture(TttRadarLegendKind.Traitor);
-                if (allyTex != null)
-                {
-                    GUI.DrawTexture(
-                        new Rect(cursorX, iconY, iconSize, iconSize),
-                        allyTex,
-                        ScaleMode.ScaleToFit,
-                        alphaBlend: true);
-                }
-
-                GUI.Label(
-                    new Rect(cursorX + iconSize + 2f, y, cellW - iconSize - 2f, stripH),
-                    "Ally",
-                    _legendLabelStyle);
+                return 0f;
             }
+
+            float sum = 0f;
+            for (int i = 0; i < count; i++)
+            {
+                float textW = style.CalcSize(_radarLegendContents[i]).x;
+                float entryW = iconSize + iconTextGap + textW;
+                _radarLegendWidthScratch[i] = entryW;
+                sum += entryW;
+            }
+
+            return sum;
         }
 
         private void DrawSpectatorBar(float virtualWidth)
@@ -3275,13 +4289,12 @@ namespace ValheimTTT.UI
 
         private void DrawWorldMarkers(float virtualWidth, float virtualHeight, float scale)
         {
-            Camera? cam = GameCamera.instance != null && GameCamera.instance.m_camera != null
-                ? GameCamera.instance.m_camera
-                : Camera.main;
-            if (cam == null || _roundState.Phase != RoundPhase.Active)
+            if (GameCamera.instance == null || GameCamera.instance.m_camera == null || _roundState.Phase != RoundPhase.Active)
             {
                 return;
             }
+
+            Camera cam = GameCamera.instance.m_camera;
 
             Player? local = Player.m_localPlayer;
             Vector3 localPos = local != null ? local.transform.position : cam.transform.position;

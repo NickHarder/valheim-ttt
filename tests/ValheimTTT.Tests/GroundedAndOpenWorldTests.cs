@@ -810,8 +810,10 @@ namespace ValheimTTT.Tests
             string traitorCue = TttHudOverlay.FormatNewcomerRoleCue(TttRole.Traitor);
             Assert.Contains("TRAITOR", traitorCue);
             Assert.Contains("[M]", traitorCue);
-            Assert.Contains("[Y]", traitorCue);
-            Assert.Contains("/ttt_fog", traitorCue);
+            Assert.Contains("[B]", traitorCue);
+            Assert.Contains("sabotage", traitorCue, StringComparison.OrdinalIgnoreCase);
+            Assert.DoesNotContain("/ttt_fog", traitorCue);
+            Assert.DoesNotContain("Eliminate all Innocents", traitorCue);
 
             string detectiveCue = TttHudOverlay.FormatNewcomerRoleCue(TttRole.Detective);
             Assert.Contains("DETECTIVE", detectiveCue);

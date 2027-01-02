@@ -1,6 +1,8 @@
+using System;
 using System.Collections.Generic;
 using System.Linq;
 using System.Reflection;
+using ValheimTTT.Arena;
 using ValheimTTT.Core;
 using ValheimTTT.Server;
 using ValheimTTT.UI;
@@ -242,6 +244,101 @@ namespace ValheimTTT.Tests
             Assert.Equal("#1B733E", TttObsidianOakTheme.PineEmeraldHex);
             Assert.Equal("#962424", TttObsidianOakTheme.BloodCrimsonHex);
             Assert.Equal("#14110E", TttObsidianOakTheme.DisabledDarkHex);
+        }
+
+        [Fact]
+        public void TacticalRadarLegendPalette_AndStaminaVitalBarMath_MatchDarkCharredOakPolishSpec()
+        {
+            // Dark charred-oak legend fill Color(0.11f, 0.085f, 0.06f, 0.90f), warm-bronze #C89B4C border, 10-11px text
+            Assert.Equal(0.11f, TttTacticalRadar.RadarLegendBackgroundColor.r, precision: 3);
+            Assert.Equal(0.085f, TttTacticalRadar.RadarLegendBackgroundColor.g, precision: 3);
+            Assert.Equal(0.06f, TttTacticalRadar.RadarLegendBackgroundColor.b, precision: 3);
+            Assert.Equal(0.90f, TttTacticalRadar.RadarLegendBackgroundColor.a, precision: 3);
+
+            Assert.Equal(200f / 255f, TttTacticalRadar.RadarLegendBorderColor.r, precision: 3);
+            Assert.Equal(155f / 255f, TttTacticalRadar.RadarLegendBorderColor.g, precision: 3);
+            Assert.Equal(76f / 255f, TttTacticalRadar.RadarLegendBorderColor.b, precision: 3);
+
+            Assert.InRange(TttTacticalRadar.RadarLegendPrimaryFontSize, 10, 11);
+            Assert.InRange(TttTacticalRadar.RadarLegendCompactFontSize, 10, 11);
+            Assert.True(TttTacticalRadar.RadarLegendTextColor.r >= 0.95f && TttTacticalRadar.RadarLegendTextColor.g >= 0.92f);
+
+            // Linear IMGUI correction darkens sRGB 0.11 into deep charred-oak ~0.0116 instead of pale washed-out grey
+            float linearDarkR = TttHudOverlay.SrgbChannelToImGuiLinear(TttTacticalRadar.RadarLegendBackgroundColor.r);
+            Assert.InRange(linearDarkR, 0.008f, 0.016f);
+            Assert.Equal(0f, TttHudOverlay.SrgbChannelToImGuiLinear(-0.5f), precision: 4);
+            Assert.Equal(1f, TttHudOverlay.SrgbChannelToImGuiLinear(1.5f), precision: 4);
+
+            // Vital bar fill fraction math for HP & golden-amber Stamina bars
+            Assert.Equal(0f, TttHudOverlay.ComputeVitalBarFillFractionCore(-10f, 100f), precision: 4);
+            Assert.Equal(0f, TttHudOverlay.ComputeVitalBarFillFractionCore(float.NaN, 100f), precision: 4);
+            Assert.Equal(0f, TttHudOverlay.ComputeVitalBarFillFractionCore(50f, 0f), precision: 4);
+            Assert.Equal(0.5f, TttHudOverlay.ComputeVitalBarFillFractionCore(50f, 100f), precision: 4);
+            Assert.Equal(0.75f, TttHudOverlay.ComputeVitalBarFillFractionCore(75f, 100f), precision: 4);
+            Assert.Equal(1f, TttHudOverlay.ComputeVitalBarFillFractionCore(140f, 100f), precision: 4);
+        }
+
+        [Fact]
+        public void FjordKeepCourtyardGeometry_SealsFloatingWallsAndRemovesStrayBeamsRaftersAndOrphanPosts()
+        {
+            ArenaDefinition fjordKeep = BlueprintArenaLoader.LoadArena("FjordKeep");
+            List<BlueprintPieceDef> sanitized = FjordKeepCourtyardGeometry.BuildSanitizedSpawnPieces(
+                fjordKeep.Name,
+                fjordKeep.Pieces);
+
+            bool InHall(BlueprintPieceDef p) =>
+                p.PosX >= FjordKeepCourtyardGeometry.HallMinX &&
+                p.PosX <= FjordKeepCourtyardGeometry.HallMaxX &&
+                p.PosZ >= FjordKeepCourtyardGeometry.HallMinZ &&
+                p.PosZ <= FjordKeepCourtyardGeometry.HallMaxZ;
+
+            // Zero floating mezzanine wood floors, dangling Y=4 parapet cubes, gappy dark rafters,
+            // side wall wood_door gaps, orphan wall-lantern posts, or floor-sunk benches inside the courtyard
+            Assert.DoesNotContain(sanitized, p => InHall(p) && string.Equals(p.Prefab, "wood_floor", StringComparison.OrdinalIgnoreCase) && p.PosY >= 3.5f);
+            Assert.DoesNotContain(sanitized, p => InHall(p) && string.Equals(p.Prefab, "stone_wall_1x1", StringComparison.OrdinalIgnoreCase) && p.PosY >= 3.5f && p.PosY <= 4.5f);
+            Assert.DoesNotContain(sanitized, p => InHall(p) && string.Equals(p.Prefab, "darkwood_roof_45", StringComparison.OrdinalIgnoreCase));
+            Assert.DoesNotContain(sanitized, p => InHall(p) && string.Equals(p.Prefab, "wood_roof_top_45", StringComparison.OrdinalIgnoreCase));
+            Assert.DoesNotContain(sanitized, p => InHall(p) && string.Equals(p.Prefab, "wood_door", StringComparison.OrdinalIgnoreCase));
+            Assert.DoesNotContain(sanitized, p => InHall(p) && string.Equals(p.Prefab, "piece_bench01", StringComparison.OrdinalIgnoreCase));
+            Assert.DoesNotContain(sanitized, p => InHall(p) && string.Equals(p.Prefab, "piece_table", StringComparison.OrdinalIgnoreCase));
+            Assert.DoesNotContain(sanitized, p => InHall(p) && string.IsNullOrWhiteSpace(p.AdditionalInfo) &&
+                (string.Equals(p.Prefab, "piece_dvergr_wall_lantern", StringComparison.OrdinalIgnoreCase) ||
+                 string.Equals(p.Prefab, "piece_dvergr_pole", StringComparison.OrdinalIgnoreCase)));
+
+            // Continuous West (X=-11) & East (X=+11) stone_wall_4x2 coverage at Z={-35,-31,-27,-23} across Y={0,2,4}
+            float[] expectedZ = { -35f, -31f, -27f, -23f };
+            float[] expectedY = { 0f, 2f, 4f };
+            foreach (float x in new[] { -11f, 11f })
+            {
+                foreach (float z in expectedZ)
+                {
+                    foreach (float y in expectedY)
+                    {
+                        Assert.Contains(sanitized, p =>
+                            string.Equals(p.Prefab, "stone_wall_4x2", StringComparison.OrdinalIgnoreCase) &&
+                            Math.Abs(p.PosX - x) < 0.01f &&
+                            Math.Abs(p.PosY - y) < 0.01f &&
+                            Math.Abs(p.PosZ - z) < 0.01f);
+                    }
+                }
+            }
+
+            // Corner pillars seal all 4 courtyard corners across Y={0,2,4}
+            Assert.Equal(12, sanitized.Count(p =>
+                InHall(p) && string.Equals(p.Prefab, "stone_pillar", StringComparison.OrdinalIgnoreCase)));
+
+            // Crenellated battlements crown the Y=4 stone walls at Y=5.45
+            Assert.True(sanitized.Count(p =>
+                InHall(p) && string.Equals(p.Prefab, "stone_wall_1x1", StringComparison.OrdinalIgnoreCase) && Math.Abs(p.PosY - 5.45f) < 0.01f) >= 35);
+
+            // Tagged chandelier_1 trap pieces remain preserved
+            Assert.Contains(sanitized, p => string.Equals(p.AdditionalInfo, "chandelier_1", StringComparison.OrdinalIgnoreCase));
+
+            // Spawn Y normalization seats old mezzanine hall spawns onto the stone courtyard floor
+            Assert.Equal(1.0f, FjordKeepCourtyardGeometry.NormalizeSpawnY("FjordKeep", -8f, 5f, -28f), precision: 3);
+            Assert.Equal(1.0f, FjordKeepCourtyardGeometry.NormalizeSpawnY("FjordKeep", -6f, 1f, -30f), precision: 3);
+            Assert.Equal(5.0f, FjordKeepCourtyardGeometry.NormalizeSpawnY("FjordKeep", -6f, 5f, 26f), precision: 3);
+            Assert.Equal(5.0f, FjordKeepCourtyardGeometry.NormalizeSpawnY("MeadhallVillage", -8f, 5f, -28f), precision: 3);
         }
     }
 }

@@ -328,6 +328,33 @@ namespace ValheimTTT.UI
         private Texture2D? _btnDisableHoverTex;
         private Texture2D? _goldBorderTex;
 
+        private static class LayoutOptions
+        {
+            public static readonly GUILayoutOption[] ExpandHeightTrue = { GUILayout.ExpandHeight(true) };
+            public static readonly GUILayoutOption[] Height26 = { GUILayout.Height(26f) };
+            public static readonly GUILayoutOption[] Height28 = { GUILayout.Height(28f) };
+            public static readonly GUILayoutOption[] Height30 = { GUILayout.Height(30f) };
+            public static readonly GUILayoutOption[] Height32 = { GUILayout.Height(32f) };
+            public static readonly GUILayoutOption[] Width84 = { GUILayout.Width(84f) };
+            public static readonly GUILayoutOption[] Width108 = { GUILayout.Width(108f) };
+            public static readonly GUILayoutOption[] Width420 = { GUILayout.Width(420f) };
+            public static readonly GUILayoutOption[] Width100Height28 = { GUILayout.Width(100f), GUILayout.Height(28f) };
+            public static readonly GUILayoutOption[] Width260Height36 = { GUILayout.Height(36f), GUILayout.Width(260f) };
+            public static readonly GUILayoutOption[] Width280Height36 = { GUILayout.Height(36f), GUILayout.Width(280f) };
+            public static readonly GUILayoutOption[] Width170Height25 = { GUILayout.Width(170f), GUILayout.Height(25f) };
+            public static readonly GUILayoutOption[] Width105Height25 = { GUILayout.Width(105f), GUILayout.Height(25f) };
+            public static readonly GUILayoutOption[] Width118Height25 = { GUILayout.Width(118f), GUILayout.Height(25f) };
+            public static readonly GUILayoutOption[] Width28Height25 = { GUILayout.Width(28f), GUILayout.Height(25f) };
+            public static readonly GUILayoutOption[] Width210Height25 = { GUILayout.Width(210f), GUILayout.Height(25f) };
+            public static readonly GUILayoutOption[] Width72Height25 = { GUILayout.Width(72f), GUILayout.Height(25f) };
+            public static readonly GUILayoutOption[] Width124Height24 = { GUILayout.Width(124f), GUILayout.Height(24f) };
+            public static readonly GUILayoutOption[] Width76Height26 = { GUILayout.Width(76f), GUILayout.Height(26f) };
+            public static readonly GUILayoutOption[] Width145Height24 = { GUILayout.Width(145f), GUILayout.Height(24f) };
+            public static readonly GUILayoutOption[] Width32Height30 = { GUILayout.Width(32f), GUILayout.Height(30f) };
+            public static readonly GUILayoutOption[] Width28Height26 = { GUILayout.Width(28f), GUILayout.Height(26f) };
+            public static readonly GUILayoutOption[] Width138Height26 = { GUILayout.Width(138f), GUILayout.Height(26f) };
+        }
+
         public static bool IsOpen => _isOpen;
         public static int LastEscapeConsumedFrame { get; private set; } = -100;
 
@@ -338,9 +365,26 @@ namespace ValheimTTT.UI
                 return;
             }
 
-            var go = new GameObject("ValheimTTT_HostMenuModal");
+            var go = new GameObject("ValheimTTT_HostMenuModal")
+            {
+                hideFlags = HideFlags.HideAndDontSave
+            };
             DontDestroyOnLoad(go);
             _instance = go.AddComponent<TttHostMenuModal>();
+        }
+
+        internal static void Dispose()
+        {
+            Reset();
+            if (_instance != null)
+            {
+                GameObject go = _instance.gameObject;
+                _instance = null;
+                if (go != null)
+                {
+                    Destroy(go);
+                }
+            }
         }
 
         public static void Toggle()
@@ -1145,7 +1189,7 @@ namespace ValheimTTT.UI
                     GUILayout.BeginHorizontal();
                     GUILayout.Label(TttSessionGate.IsActiveSession ? HeaderTitleActive : HeaderTitleDormant, _titleStyle);
                     GUILayout.FlexibleSpace();
-                    if (GUILayout.Button("Close [Esc]", _buttonStyle, GUILayout.Width(100f), GUILayout.Height(28f)))
+                    if (GUILayout.Button("Close [Esc]", _buttonStyle, LayoutOptions.Width100Height28))
                     {
                         Close();
                     }
@@ -1158,7 +1202,7 @@ namespace ValheimTTT.UI
                     if (GUILayout.Button(
                             "Tab 1 — Host Setup & Live Balance Studio",
                             _activeTab == 0 ? _tabActiveStyle : _tabButtonStyle,
-                            GUILayout.Height(32f)))
+                            LayoutOptions.Height32))
                     {
                         _activeTab = 0;
                     }
@@ -1166,7 +1210,7 @@ namespace ValheimTTT.UI
                     if (GUILayout.Button(
                             "Tab 2 — Role Guide & Keybinds",
                             _activeTab == 1 ? _tabActiveStyle : _tabButtonStyle,
-                            GUILayout.Height(32f)))
+                            LayoutOptions.Height32))
                     {
                         _activeTab = 1;
                     }
@@ -1226,7 +1270,7 @@ namespace ValheimTTT.UI
                 GUILayout.Space(6f);
             }
 
-            _tab1Scroll = GUILayout.BeginScrollView(_tab1Scroll, GUILayout.ExpandHeight(true));
+            _tab1Scroll = GUILayout.BeginScrollView(_tab1Scroll, LayoutOptions.ExpandHeightTrue);
 
             // 1. Session Toggle
             GUILayout.BeginVertical(_sectionStyle);
@@ -1237,7 +1281,7 @@ namespace ValheimTTT.UI
 
             if (!sessionActive)
             {
-                if (GUILayout.Button("Enable TTT Session", _enableButtonStyle, GUILayout.Height(36f), GUILayout.Width(260f)))
+                if (GUILayout.Button("Enable TTT Session", _enableButtonStyle, LayoutOptions.Width260Height36))
                 {
                     RunChatCommand("/ttt enable");
                 }
@@ -1246,7 +1290,7 @@ namespace ValheimTTT.UI
             }
             else
             {
-                if (GUILayout.Button("Disable TTT (Return to Survival)", _disableButtonStyle, GUILayout.Height(36f), GUILayout.Width(280f)))
+                if (GUILayout.Button("Disable TTT (Return to Survival)", _disableButtonStyle, LayoutOptions.Width280Height36))
                 {
                     RunChatCommand("/ttt disable");
                 }
@@ -1284,7 +1328,7 @@ namespace ValheimTTT.UI
             {
                 var preset = PresetOptions[i];
                 bool isCurrent = string.Equals(activePreset, preset.Name, StringComparison.OrdinalIgnoreCase);
-                if (GUILayout.Button(isCurrent ? preset.ActiveLabel : preset.Name, isCurrent ? _activeButtonStyle : _buttonStyle, GUILayout.Height(28f)))
+                if (GUILayout.Button(isCurrent ? preset.ActiveLabel : preset.Name, isCurrent ? _activeButtonStyle : _buttonStyle, LayoutOptions.Height28))
                 {
                     RunChatCommand($"/ttt preset {preset.Name}");
                 }
@@ -1302,9 +1346,9 @@ namespace ValheimTTT.UI
             GUILayout.Space(4f);
             GUI.enabled = isAdmin;
             GUILayout.BeginHorizontal();
-            GUILayout.Label("Profile Name:", _smallStyle, GUILayout.Width(84f));
-            _profileNameInput = GUILayout.TextField(_profileNameInput ?? string.Empty, 32, _textFieldStyle, GUILayout.Width(170f), GUILayout.Height(25f));
-            if (GUILayout.Button("Save Profile", _buttonStyle, GUILayout.Width(105f), GUILayout.Height(25f)))
+            GUILayout.Label("Profile Name:", _smallStyle, LayoutOptions.Width84);
+            _profileNameInput = GUILayout.TextField(_profileNameInput ?? string.Empty, 32, _textFieldStyle, LayoutOptions.Width170Height25);
+            if (GUILayout.Button("Save Profile", _buttonStyle, LayoutOptions.Width105Height25))
             {
                 string safeName = SanitizeProfileName(_profileNameInput);
                 if (string.IsNullOrEmpty(safeName))
@@ -1320,7 +1364,7 @@ namespace ValheimTTT.UI
             }
 
             GUILayout.Space(8f);
-            if (GUILayout.Button("Reset Defaults", _disableSmallButtonStyle, GUILayout.Width(118f), GUILayout.Height(25f)))
+            if (GUILayout.Button("Reset Defaults", _disableSmallButtonStyle, LayoutOptions.Width118Height25))
             {
                 DispatchAdminCommandDirect(AdminCommandType.ManageProfile, "reset", string.Empty);
                 RefreshProfileList();
@@ -1340,7 +1384,7 @@ namespace ValheimTTT.UI
             }
 
             GUILayout.BeginHorizontal();
-            GUILayout.Label("Saved Profiles:", _smallStyle, GUILayout.Width(84f));
+            GUILayout.Label("Saved Profiles:", _smallStyle, LayoutOptions.Width84);
             bool hasProfiles = _cachedProfiles.Count > 0;
             string selectedProfile = (hasProfiles && _selectedProfileIndex >= 0 && _selectedProfileIndex < _cachedProfiles.Count)
                 ? _cachedProfiles[_selectedProfileIndex]
@@ -1359,27 +1403,27 @@ namespace ValheimTTT.UI
             }
 
             GUI.enabled = isAdmin && hasProfiles;
-            if (GUILayout.Button("<", ResolveInteractiveStyle(_buttonStyle, isAdmin && hasProfiles), GUILayout.Width(28f), GUILayout.Height(25f)))
+            if (GUILayout.Button("<", ResolveInteractiveStyle(_buttonStyle, isAdmin && hasProfiles), LayoutOptions.Width28Height25))
             {
                 _selectedProfileIndex = (_selectedProfileIndex - 1 + _cachedProfiles.Count) % _cachedProfiles.Count;
             }
 
             GUI.enabled = prevGui;
-            GUILayout.Label(_cachedProfileSelLabel, _stepperValueStyle, GUILayout.Width(210f), GUILayout.Height(25f));
+            GUILayout.Label(_cachedProfileSelLabel, _stepperValueStyle, LayoutOptions.Width210Height25);
 
             GUI.enabled = isAdmin && hasProfiles;
-            if (GUILayout.Button(">", ResolveInteractiveStyle(_buttonStyle, isAdmin && hasProfiles), GUILayout.Width(28f), GUILayout.Height(25f)))
+            if (GUILayout.Button(">", ResolveInteractiveStyle(_buttonStyle, isAdmin && hasProfiles), LayoutOptions.Width28Height25))
             {
                 _selectedProfileIndex = (_selectedProfileIndex + 1) % _cachedProfiles.Count;
             }
 
-            if (GUILayout.Button("Load", ResolveInteractiveStyle(_activeButtonStyle, isAdmin && hasProfiles), GUILayout.Width(72f), GUILayout.Height(25f)) && !string.IsNullOrEmpty(selectedProfile))
+            if (GUILayout.Button("Load", ResolveInteractiveStyle(_activeButtonStyle, isAdmin && hasProfiles), LayoutOptions.Width72Height25) && !string.IsNullOrEmpty(selectedProfile))
             {
                 DispatchAdminCommandDirect(AdminCommandType.ManageProfile, "load", selectedProfile);
             }
 
             GUI.enabled = isAdmin;
-            if (GUILayout.Button("Refresh", _buttonStyle, GUILayout.Width(72f), GUILayout.Height(25f)))
+            if (GUILayout.Button("Refresh", _buttonStyle, LayoutOptions.Width72Height25))
             {
                 RefreshProfileList();
             }
@@ -1417,7 +1461,7 @@ namespace ValheimTTT.UI
 
                     var opt = GameModeOptions[idx];
                     bool isCurrent = activeMode == opt.Mode;
-                    if (GUILayout.Button(isCurrent ? opt.ActiveLabel : opt.Label, isCurrent ? _activeButtonStyle : _buttonStyle, GUILayout.Height(28f)))
+                    if (GUILayout.Button(isCurrent ? opt.ActiveLabel : opt.Label, isCurrent ? _activeButtonStyle : _buttonStyle, LayoutOptions.Height28))
                     {
                         RunChatCommand($"/ttt mode {opt.CommandArg}");
                     }
@@ -1449,8 +1493,7 @@ namespace ValheimTTT.UI
             if (GUILayout.Button(
                     "Clear Mutators",
                     activeMutator != RoundMutator.None ? _disableSmallButtonStyle : _buttonStyle,
-                    GUILayout.Width(124f),
-                    GUILayout.Height(24f)))
+                    LayoutOptions.Width124Height24))
             {
                 DispatchAdminCommandDirect(AdminCommandType.SetMutator, "None", string.Empty);
             }
@@ -1471,7 +1514,7 @@ namespace ValheimTTT.UI
 
                     var opt = MutatorOptions[idx];
                     bool isCurrent = (activeMutator & opt.Mutator) != 0;
-                    if (GUILayout.Button(isCurrent ? opt.ActiveLabel : opt.Label, isCurrent ? _activeButtonStyle : _buttonStyle, GUILayout.Height(28f)))
+                    if (GUILayout.Button(isCurrent ? opt.ActiveLabel : opt.Label, isCurrent ? _activeButtonStyle : _buttonStyle, LayoutOptions.Height28))
                     {
                         RoundMutator toggled = activeMutator ^ opt.Mutator;
                         DispatchAdminCommandDirect(AdminCommandType.SetMutator, FormatMutatorFlagsArg(toggled), string.Empty);
@@ -1502,7 +1545,7 @@ namespace ValheimTTT.UI
             GUILayout.Label(_cachedArenaHeader, _sectionHeaderStyle);
             GUILayout.FlexibleSpace();
             GUI.enabled = isAdmin;
-            if (GUILayout.Button("Refresh Arenas", _buttonStyle, GUILayout.Width(124f), GUILayout.Height(24f)))
+            if (GUILayout.Button("Refresh Arenas", _buttonStyle, LayoutOptions.Width124Height24))
             {
                 RefreshArenaList();
             }
@@ -1544,7 +1587,7 @@ namespace ValheimTTT.UI
             if (GUILayout.Button(
                     isHereActive ? "★ Play Right Here (Open World)" : "Play Right Here (Open World)",
                     isHereActive ? _activeButtonStyle : _enableButtonStyle,
-                    GUILayout.Height(30f)))
+                    LayoutOptions.Height30))
             {
                 RunChatCommand("/ttt here");
             }
@@ -1553,7 +1596,7 @@ namespace ValheimTTT.UI
             if (GUILayout.Button(
                     isRealVillageActive ? "★ Real Valheim Village" : "Real Valheim Village",
                     isRealVillageActive ? _activeButtonStyle : _buttonStyle,
-                    GUILayout.Height(30f)))
+                    LayoutOptions.Height30))
             {
                 RunChatCommand($"/ttt map {TttGroundedSiteLocator.OpenWorldRealVillage}");
             }
@@ -1563,7 +1606,7 @@ namespace ValheimTTT.UI
             GUILayout.Space(4f);
 
             GUILayout.BeginHorizontal();
-            GUILayout.Label("Placement:", _smallStyle, GUILayout.Width(76f), GUILayout.Height(26f));
+            GUILayout.Label("Placement:", _smallStyle, LayoutOptions.Width76Height26);
             for (int i = 0; i < PlacementModeOptions.Length; i++)
             {
                 var pm = PlacementModeOptions[i];
@@ -1571,7 +1614,7 @@ namespace ValheimTTT.UI
                 if (GUILayout.Button(
                         isCurrentMode ? pm.ActiveLabel : pm.Label,
                         isCurrentMode ? _activeButtonStyle : _buttonStyle,
-                        GUILayout.Height(26f)))
+                        LayoutOptions.Height26))
                 {
                     _lastRequestedPlacementMode = pm.Mode;
                     RunChatCommand($"/ttt config set ArenaPlacementMode {pm.Mode}");
@@ -1594,7 +1637,7 @@ namespace ValheimTTT.UI
 
                     ArenaButtonEntry opt = _cachedArenas[idx];
                     bool isCurrent = string.Equals(activeArena, opt.ArenaId, StringComparison.OrdinalIgnoreCase);
-                    if (GUILayout.Button(isCurrent ? opt.ActiveLabel : opt.Label, isCurrent ? _activeButtonStyle : _buttonStyle, GUILayout.Height(28f)))
+                    if (GUILayout.Button(isCurrent ? opt.ActiveLabel : opt.Label, isCurrent ? _activeButtonStyle : _buttonStyle, LayoutOptions.Height28))
                     {
                         RunChatCommand($"/ttt map {opt.ArenaId}");
                     }
@@ -1620,8 +1663,7 @@ namespace ValheimTTT.UI
             if (GUILayout.Button(
                     cfg.ExtraRolesEnabled ? "Extra Roles: ON" : "Extra Roles: OFF",
                     cfg.ExtraRolesEnabled ? _activeButtonStyle : _buttonStyle,
-                    GUILayout.Width(145f),
-                    GUILayout.Height(24f)))
+                    LayoutOptions.Width145Height24))
             {
                 RunChatCommand(cfg.ExtraRolesEnabled ? "/ttt config set EnableExtraRoles false" : "/ttt config set EnableExtraRoles true");
             }
@@ -1676,27 +1718,27 @@ namespace ValheimTTT.UI
             GUI.enabled = isAdmin;
 
             GUILayout.BeginHorizontal();
-            if (GUILayout.Button("+1 Bot", _buttonStyle, GUILayout.Height(30f)))
+            if (GUILayout.Button("+1 Bot", _buttonStyle, LayoutOptions.Height30))
             {
                 RunChatCommand($"/ttt bots {Math.Min(15, botCount + 1)}");
             }
-            if (GUILayout.Button("Fill to 6 Bots", _buttonStyle, GUILayout.Height(30f)))
+            if (GUILayout.Button("Fill to 6 Bots", _buttonStyle, LayoutOptions.Height30))
             {
                 RunChatCommand("/ttt bots 6");
             }
-            if (GUILayout.Button("Clear Bots", _buttonStyle, GUILayout.Height(30f)))
+            if (GUILayout.Button("Clear Bots", _buttonStyle, LayoutOptions.Height30))
             {
                 RunChatCommand("/ttt bots 0");
             }
 
             GUILayout.Space(12f);
 
-            if (GUILayout.Button("-", _buttonStyle, GUILayout.Width(32f), GUILayout.Height(30f)))
+            if (GUILayout.Button("-", _buttonStyle, LayoutOptions.Width32Height30))
             {
                 RunChatCommand($"/ttt config set MinPlayers {Math.Max(2, minPlayers - 1)}");
             }
-            GUILayout.Label(_cachedMinPlayersLabel, _bodyStyle, GUILayout.Width(108f));
-            if (GUILayout.Button("+", _buttonStyle, GUILayout.Width(32f), GUILayout.Height(30f)))
+            GUILayout.Label(_cachedMinPlayersLabel, _bodyStyle, LayoutOptions.Width108);
+            if (GUILayout.Button("+", _buttonStyle, LayoutOptions.Width32Height30))
             {
                 RunChatCommand($"/ttt config set MinPlayers {Math.Min(32, minPlayers + 1)}");
             }
@@ -1708,12 +1750,12 @@ namespace ValheimTTT.UI
             if (GUILayout.Button(
                     botCombat ? "Bot Combat in Classic: ON" : "Bot Combat in Classic: OFF",
                     botCombat ? _activeButtonStyle : _buttonStyle,
-                    GUILayout.Height(30f)))
+                    LayoutOptions.Height30))
             {
                 RunChatCommand(botCombat ? "/ttt config set BotCombatInClassic false" : "/ttt config set BotCombatInClassic true");
             }
 
-            if (GUILayout.Button("Start / Restart Round", _enableButtonStyle, GUILayout.Height(30f)))
+            if (GUILayout.Button("Start / Restart Round", _enableButtonStyle, LayoutOptions.Height30))
             {
                 RunChatCommand("/ttt round restart");
             }
@@ -1722,7 +1764,7 @@ namespace ValheimTTT.UI
             if (GUILayout.Button(
                     roundPaused ? "Resume Round" : "Pause Round",
                     roundPaused ? _activeButtonStyle : _buttonStyle,
-                    GUILayout.Height(30f)))
+                    LayoutOptions.Height30))
             {
                 RunChatCommand(roundPaused ? "/ttt round resume" : "/ttt round pause");
             }
@@ -1842,7 +1884,7 @@ namespace ValheimTTT.UI
                         ? "Corpse Confirm: <color=#3B9EFF>DetectiveOnly</color>"
                         : "Corpse Confirm: <color=#66FF88>Anyone</color>",
                     detectiveOnly ? _activeButtonStyle : _buttonStyle,
-                    GUILayout.Height(26f)))
+                    LayoutOptions.Height26))
             {
                 RunChatCommand(detectiveOnly
                     ? "/ttt config set CorpseConfirmMode Anyone"
@@ -1860,15 +1902,15 @@ namespace ValheimTTT.UI
 
         private void DrawIntStepper(string cachedLabel, string configKey, int currentValue, int stepDown, int stepUp, int minVal, int maxVal)
         {
-            if (GUILayout.Button("-", _buttonStyle, GUILayout.Width(28f), GUILayout.Height(26f)))
+            if (GUILayout.Button("-", _buttonStyle, LayoutOptions.Width28Height26))
             {
                 int next = Mathf.Clamp(currentValue + stepDown, minVal, maxVal);
                 RunChatCommand($"/ttt config set {configKey} {next.ToString(CultureInfo.InvariantCulture)}");
             }
 
-            GUILayout.Label(cachedLabel, _stepperValueStyle, GUILayout.Width(138f), GUILayout.Height(26f));
+            GUILayout.Label(cachedLabel, _stepperValueStyle, LayoutOptions.Width138Height26);
 
-            if (GUILayout.Button("+", _buttonStyle, GUILayout.Width(28f), GUILayout.Height(26f)))
+            if (GUILayout.Button("+", _buttonStyle, LayoutOptions.Width28Height26))
             {
                 int next = Mathf.Clamp(currentValue + stepUp, minVal, maxVal);
                 RunChatCommand($"/ttt config set {configKey} {next.ToString(CultureInfo.InvariantCulture)}");
@@ -1877,15 +1919,15 @@ namespace ValheimTTT.UI
 
         private void DrawFloatStepper(string cachedLabel, string configKey, float currentValue, float stepDown, float stepUp, float minVal, float maxVal)
         {
-            if (GUILayout.Button("-", _buttonStyle, GUILayout.Width(28f), GUILayout.Height(26f)))
+            if (GUILayout.Button("-", _buttonStyle, LayoutOptions.Width28Height26))
             {
                 float next = (float)Math.Round(Mathf.Clamp(currentValue + stepDown, minVal, maxVal), 2);
                 RunChatCommand($"/ttt config set {configKey} {next.ToString("0.00", CultureInfo.InvariantCulture)}");
             }
 
-            GUILayout.Label(cachedLabel, _stepperValueStyle, GUILayout.Width(138f), GUILayout.Height(26f));
+            GUILayout.Label(cachedLabel, _stepperValueStyle, LayoutOptions.Width138Height26);
 
-            if (GUILayout.Button("+", _buttonStyle, GUILayout.Width(28f), GUILayout.Height(26f)))
+            if (GUILayout.Button("+", _buttonStyle, LayoutOptions.Width28Height26))
             {
                 float next = (float)Math.Round(Mathf.Clamp(currentValue + stepUp, minVal, maxVal), 2);
                 RunChatCommand($"/ttt config set {configKey} {next.ToString("0.00", CultureInfo.InvariantCulture)}");
@@ -1894,7 +1936,7 @@ namespace ValheimTTT.UI
 
         private void RenderRoleGuideTab()
         {
-            _tab2Scroll = GUILayout.BeginScrollView(_tab2Scroll, GUILayout.ExpandHeight(true));
+            _tab2Scroll = GUILayout.BeginScrollView(_tab2Scroll, LayoutOptions.ExpandHeightTrue);
 
             // Section A: Role Cards (2 columns)
             GUILayout.Label("Role Guide — Win Conditions & Special Mechanics", _sectionHeaderStyle);
@@ -1997,7 +2039,7 @@ namespace ValheimTTT.UI
 
         private void DrawConfigToggleButton(string labelOn, string labelOff, string configKey, bool isOn)
         {
-            if (GUILayout.Button(isOn ? labelOn : labelOff, isOn ? _activeButtonStyle : _buttonStyle, GUILayout.Height(26f)))
+            if (GUILayout.Button(isOn ? labelOn : labelOff, isOn ? _activeButtonStyle : _buttonStyle, LayoutOptions.Height26))
             {
                 RunChatCommand($"/ttt config set {configKey} {(!isOn ? "true" : "false")}");
             }
@@ -2005,7 +2047,7 @@ namespace ValheimTTT.UI
 
         private void DrawRoleCard(RoleCardInfo card)
         {
-            GUILayout.BeginVertical(_cardStyle, GUILayout.Width(420f));
+            GUILayout.BeginVertical(_cardStyle, LayoutOptions.Width420);
             GUILayout.Label($"<color={card.HexColor}><b>{card.Title}</b></color>   <color=#EADBC0>[{card.ScopeTag}]</color>", _bodyStyle);
             GUILayout.Label($"<color=#FFFDF7><b>Win:</b></color> {card.WinCondition}", _smallStyle);
             GUILayout.Label($"<color=#FFFDF7><b>Twist:</b></color> {card.SpecialTwist}", _smallStyle);
@@ -2015,8 +2057,8 @@ namespace ValheimTTT.UI
         private void DrawKeybindPair(string keyLeft, string descLeft, string keyRight, string descRight)
         {
             GUILayout.BeginHorizontal();
-            GUILayout.Label($"<color=#FFE082><b>{keyLeft}</b></color> <color=#FFFDF7>{descLeft}</color>", _smallStyle, GUILayout.Width(420f));
-            GUILayout.Label($"<color=#FFE082><b>{keyRight}</b></color> <color=#FFFDF7>{descRight}</color>", _smallStyle, GUILayout.Width(420f));
+            GUILayout.Label($"<color=#FFE082><b>{keyLeft}</b></color> <color=#FFFDF7>{descLeft}</color>", _smallStyle, LayoutOptions.Width420);
+            GUILayout.Label($"<color=#FFE082><b>{keyRight}</b></color> <color=#FFFDF7>{descRight}</color>", _smallStyle, LayoutOptions.Width420);
             GUILayout.EndHorizontal();
         }
 

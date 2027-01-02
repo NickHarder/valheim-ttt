@@ -36,6 +36,13 @@ namespace ValheimTTT.UI
         private const float CalloutPingDurationSec = 4.0f;
 
         public static readonly Color32 OuterCornerMaskColor = new Color32(14, 10, 7, 252);
+        // Dark charred-oak tactical radar legend strip palette (matches Valheim dark-oak UI & minimap bezel)
+        public static readonly Color RadarLegendBackgroundColor = new Color(0.11f, 0.085f, 0.06f, 0.90f);
+        public static readonly Color RadarLegendBorderColor = new Color(200f / 255f, 155f / 255f, 76f / 255f, 0.95f); // #C89B4C warm bronze
+        public static readonly Color RadarLegendTextColor = new Color(0.98f, 0.95f, 0.88f, 1f); // crisp warm ivory
+        public static readonly Color RadarLegendTextShadowColor = new Color(0.02f, 0.015f, 0.01f, 0.96f);
+        public const int RadarLegendPrimaryFontSize = 11;
+        public const int RadarLegendCompactFontSize = 10;
         private static readonly Color32 BezelColor = new Color32(166, 124, 55, 255);
         private static readonly Color32 BackgroundColor = new Color32(14, 20, 28, 228);
         private static readonly Color32 RangeRingColor = new Color32(30, 44, 58, 228);
